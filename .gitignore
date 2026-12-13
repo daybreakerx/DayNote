@@ -1,0 +1,25 @@
+# Dependencies & builds
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.log
+.vite/
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Gemini cloud sync bridge (synced via Google Drive, never commit)
+daynote-sync-bridge/
+
+# Local test notes / user data
+.daynote-dev-notes/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

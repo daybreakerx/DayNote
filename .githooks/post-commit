@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+# 每次提交后自动做两件事：
+#   1. 刷新「本地 → 云端」的 bundle（供 Google Drive 同步）
+#   2. 推送到 GitHub origin（如果有配置）
+#
+# 这个 hook 永远不应该让提交失败，所以任何错误都不向上抛。
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -f "$REPO_ROOT/scripts/make-bundle.mjs" ] || exit 0
+
+# --quiet 抑制正常输出，但保留 stderr 以便打包异常时能及时看见
+node "$REPO_ROOT/scripts/make-bundle.mjs" --quiet || true
+
+# push 的失败信息要能看见（比如网络断了、远程有新提交），所以不重定向输出。
+# --quiet 只抑制成功时的提示。
+if [ -f "$REPO_ROOT/scripts/push.mjs" ]; then
+  node "$REPO_ROOT/scripts/push.mjs" --quiet || true
+fi
+
+exit 0

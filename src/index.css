@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+}
+
+/* CodeMirror 6 Obsidian Live Preview styling */
+.daynote-editor .cm-editor {
+  height: 100%;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.daynote-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.daynote-editor .cm-scroller {
+  padding: 12px 14px 20px;
+  font-family: inherit;
+}
+
+.daynote-editor .cm-content {
+  caret-color: currentColor;
+}
+
+.daynote-editor .cm-lp-heading {
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.daynote-editor .cm-lp-h1 {
+  font-size: 1.38em;
+}
+
+.daynote-editor .cm-lp-h2 {
+  font-size: 1.22em;
+}
+
+.daynote-editor .cm-lp-h3 {
+  font-size: 1.1em;
+}
+
+.daynote-editor .cm-lp-strong {
+  font-weight: 700;
+}
+
+.daynote-editor .cm-lp-em {
+  font-style: italic;
+}
+
+.daynote-editor .cm-lp-strike {
+  text-decoration: line-through;
+  opacity: 0.68;
+}
+
+.daynote-editor .cm-lp-code {
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 0.88em;
+  background-color: rgba(0, 0, 0, 0.08);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.daynote-editor .cm-lp-quote {
+  border-left: 3px solid rgba(0, 0, 0, 0.22);
+  padding-left: 10px;
+  opacity: 0.86;
+}
+
+.daynote-editor .cm-lp-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 0.9;
+}
+
+.daynote-editor .cm-lp-checkbox {
+  vertical-align: middle;
+  margin-right: 4px;
+  cursor: pointer;
+  accent-color: #d97706;
+}
+
+.daynote-editor .cm-lp-task-done {
+  text-decoration: line-through;
+  opacity: 0.58;
+}
+
+/* Subtle scrollbar */
+.daynote-editor ::-webkit-scrollbar {
+  width: 6px;
+}
+
+.daynote-editor ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.16);
+  border-radius: 9999px;
+}

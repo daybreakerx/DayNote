@@ -1,0 +1,106 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteColor {
+    #[default]
+    Yellow,
+    Pink,
+    Mint,
+    Sky,
+    Lavender,
+    Graphite,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteMeta {
+    pub id: String,
+    #[serde(default = "default_x")]
+    pub x: f64,
+    #[serde(default = "default_y")]
+    pub y: f64,
+    #[serde(default = "default_width")]
+    pub width: f64,
+    #[serde(default = "default_height")]
+    pub height: f64,
+    #[serde(default)]
+    pub color: NoteColor,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default = "default_visible")]
+    pub visible: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+fn default_x() -> f64 {
+    120.0
+}
+fn default_y() -> f64 {
+    120.0
+}
+fn default_width() -> f64 {
+    320.0
+}
+fn default_height() -> f64 {
+    360.0
+}
+fn default_visible() -> bool {
+    true
+}
+
+impl NoteMeta {
+    pub fn new(id: String) -> Self {
+        let now = Utc::now();
+        Self {
+            id,
+            x: default_x(),
+            y: default_y(),
+            width: default_width(),
+            height: default_height(),
+            color: NoteColor::Yellow,
+            pinned: false,
+            collapsed: false,
+            visible: true,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub meta: NoteMeta,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateNoteInput {
+    pub content: Option<String>,
+    pub color: Option<NoteColor>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotePatch {
+    pub content: Option<String>,
+    pub color: Option<NoteColor>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub pinned: Option<bool>,
+    pub collapsed: Option<bool>,
+    pub visible: Option<bool>,
+}

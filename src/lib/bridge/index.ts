@@ -1,0 +1,179 @@
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import type { CreateNoteInput, Note, NotePatch } from "../../types/note";
+
+export const isTauriRuntime = (): boolean =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+const MOCK_STORAGE_KEY = "daynote.mock.notes";
+
+const DEFAULT_MOCK_NOTE: Note = {
+  meta: {
+    id: "welcome-preview",
+    x: 120,
+    y: 120,
+    width: 340,
+    height: 400,
+    color: "yellow",
+    pinned: false,
+    collapsed: false,
+    visible: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+  content:
+    "# 欢迎使用 DayNote\n\n" +
+    "点击任意文字即可像 **Obsidian** 一样展开原始 Markdown 语法，移开光标自动恢复渲染。\n\n" +
+    "- [ ] 试试点击前面的复选框勾选待办\n" +
+    "- [x] 本地 `.md` 文件自动实时保存\n" +
+    "- [ ] 试试 *斜体*、~~删除线~~ 与 [链接](https://tauri.app)\n\n" +
+    "> 快捷键 `Ctrl+Alt+N` 可随时新建一张便签。\n",
+};
+
+function loadMockNotes(): Note[] {
+  if (typeof window === "undefined") return [DEFAULT_MOCK_NOTE];
+  try {
+    const raw = window.localStorage.getItem(MOCK_STORAGE_KEY);
+    if (!raw) return [DEFAULT_MOCK_NOTE];
+    const parsed = JSON.parse(raw) as Note[];
+    return parsed.length > 0 ? parsed : [DEFAULT_MOCK_NOTE];
+  } catch {
+    return [DEFAULT_MOCK_NOTE];
+  }
+}
+
+function saveMockNotes(notes: Note[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(notes));
+  } catch {
+    // ignore storage errors in preview mode
+  }
+}
+
+export const noteBridge = {
+  async listNotes(): Promise<Note[]> {
+    if (isTauriRuntime()) {
+      return invoke<Note[]>("list_notes");
+    }
+    return loadMockNotes();
+  },
+
+  async getNote(id: string): Promise<Note> {
+    if (isTauriRuntime()) {
+      return invoke<Note>("get_note", { id });
+    }
+    const notes = loadMockNotes();
+    return notes.find((n) => n.meta.id === id) ?? notes[0];
+  },
+
+  async createNote(input?: CreateNoteInput): Promise<Note> {
+    if (isTauriRuntime()) {
+      return invoke<Note>("create_note", { input: input ?? null });
+    }
+    const notes = loadMockNotes();
+    const now = new Date().toISOString();
+    const note: Note = {
+      meta: {
+        id: `mock-${Date.now()}`,
+        x: input?.x ?? 140,
+        y: input?.y ?? 140,
+        width: input?.width ?? 320,
+        height: input?.height ?? 360,
+        color: input?.color ?? "yellow",
+        pinned: input?.pinned ?? false,
+        collapsed: false,
+        visible: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      content: input?.content ?? "",
+    };
+    saveMockNotes([note, ...notes]);
+    return note;
+  },
+
+  async patchNote(id: string, patch: NotePatch): Promise<Note> {
+    if (isTauriRuntime()) {
+      return invoke<Note>("patch_note", { id, patch });
+    }
+    const notes = loadMockNotes();
+    const idx = notes.findIndex((n) => n.meta.id === id);
+    const base = idx >= 0 ? notes[idx] : DEFAULT_MOCK_NOTE;
+    const updated: Note = {
+      meta: {
+        ...base.meta,
+        color: patch.color ?? base.meta.color,
+        x: patch.x ?? base.meta.x,
+        y: patch.y ?? base.meta.y,
+        width: patch.width ?? base.meta.width,
+        height: patch.height ?? base.meta.height,
+        pinned: patch.pinned ?? base.meta.pinned,
+        collapsed: patch.collapsed ?? base.meta.collapsed,
+        visible: patch.visible ?? base.meta.visible,
+        updatedAt: new Date().toISOString(),
+      },
+      content: patch.content ?? base.content,
+    };
+    if (idx >= 0) {
+      notes[idx] = updated;
+    } else {
+      notes.unshift(updated);
+    }
+    saveMockNotes(notes);
+    return updated;
+  },
+
+  async deleteNote(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("delete_note", { id });
+      return;
+    }
+    const notes = loadMockNotes().filter((n) => n.meta.id !== id);
+    saveMockNotes(notes);
+  },
+
+  async setWindowHeight(width: number, height: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    const win = getCurrentWindow();
+    await win.setSize(new LogicalSize(Math.max(240, width), Math.max(44, height)));
+  },
+
+  async subscribeGeometry(
+    onGeometry: (geom: { x: number; y: number; width: number; height: number }) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    const win = getCurrentWindow();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const emit = async () => {
+      try {
+        const factor = await win.scaleFactor();
+        const pos = await win.outerPosition();
+        const size = await win.innerSize();
+        onGeometry({
+          x: Math.round(pos.x / factor),
+          y: Math.round(pos.y / factor),
+          width: Math.round(size.width / factor),
+          height: Math.round(size.height / factor),
+        });
+      } catch {
+        // window may already be closing
+      }
+    };
+
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void emit(), 400);
+    };
+
+    const unlistenMove = await win.onMoved(schedule);
+    const unlistenResize = await win.onResized(schedule);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      unlistenMove();
+      unlistenResize();
+    };
+  },
+};
