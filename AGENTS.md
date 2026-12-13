@@ -71,7 +71,7 @@ fi
 ```
 
 ### 开工步骤
-1. **先按目录名定位**：在 Google Drive 搜索文件夹 `daynote-sync-bridge` 拿到父文件夹 ID，列出目录内文件；检查是否已有未消费的 `daynote-to-local.bundle`——若有，先提醒用户本地运行 `sync.cmd`。下载 `daynote-to-cloud.bundle` 到 `$HOME` 下。
+1. **先按目录名定位**：在 Google Drive 搜索文件夹 `daynote-sync-bridge` 拿到父文件夹 ID，列出目录内文件；检查是否已有未消费的 `daynote-to-local.bundle`（或分卷 `daynote-to-local.bundle.part*`）——若有，先提醒用户本地运行 `sync.cmd`。下载 `daynote-to-cloud.bundle` 到 `$HOME` 下（若已自动分卷为 `.part000`、`part001`…，下载全部后先执行 `cat daynote-to-cloud.bundle.part* > daynote-to-cloud.bundle`）。
 2. **校验并完整克隆**（**严禁 `--depth` 浅克隆**；克隆到 `$HOME` 下的 `work/`）：
 
 ```bash
@@ -88,7 +88,7 @@ git log --oneline -n 5
    - **留待本地验证**：`pnpm tauri dev` 多浮窗实机交互、系统托盘、全局快捷键、Windows WebView2 渲染与安装包打包。
 
 ### 收工回传（必做）
-1. 上传前确认 Drive 的 `daynote-sync-bridge` 目录内**没有**未消费的同名 `daynote-to-local.bundle`。
+1. 上传前确认 Drive 的 `daynote-sync-bridge` 目录内**既没有**未消费的 `daynote-to-local.bundle`，**也没有**残留的 `daynote-to-local.bundle.part*`。
 2. 使用**增量打包**（单次 Drive 上传因 base64-over-HTTP 传输限制建议 ≤ 5 MB，严禁提交 `node_modules/`、`target/` 或大体积二进制）：
 
 ```bash
@@ -99,7 +99,9 @@ git bundle create ../daynote-to-local.bundle HEAD main ^origin/main
 git bundle verify ../daynote-to-local.bundle
 ```
 
-3. 校验通过且确认包含 `refs/heads/main` 后，上传至 Drive 的 `daynote-sync-bridge` 文件夹（固定文件名 `daynote-to-local.bundle`），并提醒用户在本地双击 `sync.cmd` 合并。
+3. 校验通过且确认包含 `refs/heads/main` 后：
+   - 若 `≤ 5 MB`：直接上传为 `daynote-to-local.bundle`。
+   - 若需全量回传（`git bundle create ../daynote-to-local.bundle HEAD --branches --tags`）或单包超过 `5 MB`：先执行 `split -b 4M -d -a 3 ../daynote-to-local.bundle ../daynote-to-local.bundle.part` 切片并上传全部 `.part*`，然后提醒用户在本地双击 `sync.cmd` 自动合并。
 
 ### Git 与同步红线
 1. 严禁浅克隆（`--depth`）或改写已回传的提交历史（`reset --hard` / `rebase` / `--amend`）。

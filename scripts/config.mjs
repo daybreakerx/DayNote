@@ -10,3 +10,7 @@ export const NEXT_STEPS = [
   "开发   pnpm tauri dev",
   "构建   pnpm tauri build",
 ];
+
+// 本地 → 云端分卷阈值与单卷大小（避开 Gemini 从 Google Drive 下载 10 MB 上限）
+export const CLOUD_SPLIT_THRESHOLD_BYTES = 9 * 1024 * 1024;
+export const CLOUD_PART_BYTES = 8 * 1024 * 1024;
