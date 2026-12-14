@@ -46,7 +46,10 @@ try {
   Copy-Item $exePath -Destination (Join-Path $stageDir "daynote-desktop.exe") -Force
   Copy-Item (Join-Path $repoRoot "packaging\msix\Assets\*") -Destination (Join-Path $stageDir "Assets") -Force
 
-  $manifestTemplate = Get-Content -Raw (Join-Path $repoRoot "packaging\msix\AppxManifest.xml")
+  $manifestTemplate = [System.IO.File]::ReadAllText(
+    (Join-Path $repoRoot "packaging\msix\AppxManifest.xml"),
+    [System.Text.Encoding]::UTF8
+  )
   $manifestContent = $manifestTemplate.Replace("{{VERSION}}", $version)
   [System.IO.File]::WriteAllText(
     (Join-Path $stageDir "AppxManifest.xml"),
