@@ -27,47 +27,56 @@ fn resolve_notes_dir(app: &AppHandle) -> PathBuf {
         .join("notes")
 }
 
+/// Spawns a new note off the Win32 main UI thread so tray/shortcut callbacks never
+/// deadlock WebView2 window creation (`wry#583`).
 fn spawn_new_note(app: &AppHandle) {
-    let note = {
-        let state = app.state::<AppState>();
-        let Ok(store) = state.store.lock() else {
-            return;
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let note = {
+            let state = app_handle.state::<AppState>();
+            let Ok(store) = state.store.lock() else {
+                return;
+            };
+            let count = store.list_notes().map(|n| n.len()).unwrap_or(0) as f64;
+            let offset = (count % 8.0) * 28.0;
+            store
+                .create_note(Some(CreateNoteInput {
+                    x: Some(120.0 + offset),
+                    y: Some(120.0 + offset),
+                    ..Default::default()
+                }))
+                .ok()
         };
-        let count = store.list_notes().map(|n| n.len()).unwrap_or(0) as f64;
-        let offset = (count % 8.0) * 28.0;
-        store
-            .create_note(Some(CreateNoteInput {
-                x: Some(120.0 + offset),
-                y: Some(120.0 + offset),
-                ..Default::default()
-            }))
-            .ok()
-    };
-    if let Some(note) = note {
-        let _ = open_note_window(app, &note);
-    }
+        if let Some(note) = note {
+            let _ = open_note_window(&app_handle, &note);
+        }
+    });
 }
 
+/// Restores all visible notes and expands docked notes off the main UI thread.
 fn show_all_notes(app: &AppHandle) {
-    let notes = {
-        let state = app.state::<AppState>();
-        let Ok(store) = state.store.lock() else {
-            return;
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let notes = {
+            let state = app_handle.state::<AppState>();
+            let Ok(store) = state.store.lock() else {
+                return;
+            };
+            store.ensure_welcome_note().unwrap_or_default()
         };
-        store.ensure_welcome_note().unwrap_or_default()
-    };
-    for note in notes {
-        if note.meta.visible {
-            let _ = open_note_window(app, &note);
+        for note in notes {
+            if note.meta.visible {
+                let _ = open_note_window(&app_handle, &note);
+            }
         }
-    }
-    let dock = app.state::<DockManager>();
-    dock.expand_all_docked(app);
+        let dock = app_handle.state::<DockManager>();
+        dock.expand_all_docked(&app_handle);
+    });
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let new_item = MenuItem::with_id(app, "new_note", "新建便签 (Ctrl+Alt+N)", true, None::<&str>)?;
-    let show_item = MenuItem::with_id(app, "show_all", "显示全部便签", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show_all", "显示全部便签 (Ctrl+Alt+S)", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出 DayNote", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&new_item, &show_item, &quit_item])?;
 
@@ -106,9 +115,12 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(
         tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(|app, _shortcut, event| {
+            .with_handler(|app, shortcut, event| {
                 if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                    spawn_new_note(app);
+                    match shortcut.key {
+                        tauri_plugin_global_shortcut::Code::KeyS => show_all_notes(app),
+                        _ => spawn_new_note(app),
+                    }
                 }
             })
             .build(),
@@ -142,6 +154,9 @@ pub fn run() {
                 let _ = app
                     .global_shortcut()
                     .register("CommandOrControl+Alt+N");
+                let _ = app
+                    .global_shortcut()
+                    .register("CommandOrControl+Alt+S");
             }
 
             Ok(())
@@ -150,6 +165,7 @@ pub fn run() {
             commands::list_notes,
             commands::get_note,
             commands::create_note,
+            commands::reveal_note_window,
             commands::patch_note,
             commands::delete_note,
             commands::get_notes_dir,

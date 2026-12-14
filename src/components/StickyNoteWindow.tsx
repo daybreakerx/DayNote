@@ -15,6 +15,7 @@ import {
   NOTE_COLORS,
   NOTE_THEMES,
   type DockEdge,
+  type DockStatePayload,
   type DockVisualState,
   type Note,
   type NoteColor,
@@ -23,6 +24,7 @@ import { MarkdownEditor } from "./MarkdownEditor";
 
 interface StickyNoteWindowProps {
   initialNote: Note;
+  initialDockState?: DockStatePayload;
 }
 
 const DOCK_EDGE_LABEL: Record<DockEdge, string> = {
@@ -31,12 +33,16 @@ const DOCK_EDGE_LABEL: Record<DockEdge, string> = {
   top: "顶部",
 };
 
-export function StickyNoteWindow({ initialNote }: StickyNoteWindowProps) {
+export function StickyNoteWindow({
+  initialNote,
+  initialDockState,
+}: StickyNoteWindowProps) {
   const [note, setNote] = useState<Note>(initialNote);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [dockVisualState, setDockVisualState] = useState<DockVisualState>(
-    initialNote.meta.dockEdge ? "expanded" : "normal"
+    initialDockState?.visualState ??
+      (initialNote.meta.dockEdge ? "expanded" : "normal")
   );
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -46,6 +52,7 @@ export function StickyNoteWindow({ initialNote }: StickyNoteWindowProps) {
   const lastActivitySentRef = useRef(0);
   const paletteContainerRef = useRef<HTMLDivElement | null>(null);
   const expandedHeightRef = useRef<number>(Math.max(initialNote.meta.height, 260));
+  const hasInitialDockStateRef = useRef(Boolean(initialDockState));
 
   const theme = NOTE_THEMES[note.meta.color] ?? NOTE_THEMES.yellow;
   const dockEdge = note.meta.dockEdge ?? null;
@@ -114,15 +121,19 @@ export function StickyNoteWindow({ initialNote }: StickyNoteWindowProps) {
     let mounted = true;
     let unsub: (() => void) | undefined;
 
-    void noteBridge.getDockState(note.meta.id).then((state) => {
-      if (!mounted) return;
-      setDockVisualState(state.visualState);
-      setNote((prev) =>
-        prev.meta.dockEdge === state.dockEdge
-          ? prev
-          : { ...prev, meta: { ...prev.meta, dockEdge: state.dockEdge } }
-      );
-    });
+    if (!hasInitialDockStateRef.current) {
+      void noteBridge.getDockState(note.meta.id).then((state) => {
+        if (!mounted) return;
+        setDockVisualState(state.visualState);
+        setNote((prev) =>
+          prev.meta.dockEdge === state.dockEdge
+            ? prev
+            : { ...prev, meta: { ...prev.meta, dockEdge: state.dockEdge } }
+        );
+      });
+    } else {
+      hasInitialDockStateRef.current = false;
+    }
 
     void noteBridge
       .subscribeDockState(note.meta.id, (payload) => {

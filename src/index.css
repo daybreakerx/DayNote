@@ -12,6 +12,11 @@ body,
     "Microsoft YaHei", sans-serif;
 }
 
+body,
+#root {
+  background: inherit;
+}
+
 /* CodeMirror 6 Obsidian Live Preview styling */
 .daynote-editor {
   --dn-code-bg: rgba(0, 0, 0, 0.08);

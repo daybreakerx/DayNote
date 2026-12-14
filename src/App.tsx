@@ -1,15 +1,33 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StickyNoteWindow } from "./components/StickyNoteWindow";
-import { isTauriRuntime, noteBridge } from "./lib/bridge";
-import type { Note } from "./types/note";
+import {
+  isTauriRuntime,
+  noteBridge,
+  type WindowBootstrapPayload,
+} from "./lib/bridge";
+import type { DockStatePayload, Note } from "./types/note";
+
+function readQueryNoteId(): string | null {
+  if (typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get("noteId");
+}
 
 export function App() {
-  const [note, setNote] = useState<Note | null>(null);
+  const initialQueryIdRef = useRef<string | null>(readQueryNoteId());
+  const [bootstrap] = useState<WindowBootstrapPayload | null>(() =>
+    noteBridge.consumeBootstrap(initialQueryIdRef.current)
+  );
+  const [note, setNote] = useState<Note | null>(() => bootstrap?.note ?? null);
+  const [initialDockState] = useState<DockStatePayload | undefined>(
+    () => bootstrap?.dockState
+  );
   const [error, setError] = useState<string | null>(null);
+  const revealedRef = useRef(false);
 
+  // Fallback async load only when bootstrap snapshot was not consumed (e.g. F5 reload or browser preview).
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const noteId = params.get("noteId");
+    if (note) return;
+    const noteId = initialQueryIdRef.current;
 
     const load = async () => {
       try {
@@ -31,7 +49,36 @@ export function App() {
     };
 
     void load();
-  }, []);
+  }, [note]);
+
+  // Reveal the native window as soon as the first real frame paints (or after 60ms if
+  // Chromium throttles rAF while WS_VISIBLE is false).
+  useEffect(() => {
+    if (revealedRef.current) return;
+    if (!note && !error) return;
+    const targetId = note?.meta.id ?? initialQueryIdRef.current;
+    if (!targetId) return;
+
+    let done = false;
+    let raf2 = 0;
+    const reveal = () => {
+      if (done) return;
+      done = true;
+      revealedRef.current = true;
+      void noteBridge.revealCurrentWindow(targetId);
+    };
+
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(reveal);
+    });
+    const timer = window.setTimeout(reveal, 60);
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [error, note]);
 
   if (error) {
     return (
@@ -42,24 +89,28 @@ export function App() {
   }
 
   if (!note) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-[#FEF7C3] text-xs text-[#7A6D42]">
-        正在打开便签…
-      </div>
-    );
+    return <div className="h-screen w-screen" />;
   }
 
   if (!isTauriRuntime()) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
         <div className="h-[460px] w-[360px] overflow-hidden rounded-xl shadow-xl">
-          <StickyNoteWindow initialNote={note} />
+          <StickyNoteWindow
+            initialNote={note}
+            initialDockState={initialDockState}
+          />
         </div>
       </div>
     );
   }
 
-  return <StickyNoteWindow initialNote={note} />;
+  return (
+    <StickyNoteWindow
+      initialNote={note}
+      initialDockState={initialDockState}
+    />
+  );
 }
 
 export default App;

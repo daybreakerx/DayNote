@@ -79,10 +79,38 @@ impl NoteStore {
         let id = Uuid::new_v4().to_string();
         let mut meta = NoteMeta::new(id);
 
+        if let Some(width) = input.width {
+            meta.width = width;
+        }
+        if let Some(height) = input.height {
+            meta.height = height;
+        }
+
         if let Some(anchor_id) = input.anchor_note_id.as_deref() {
             if let Ok(anchor) = self.get_note(anchor_id) {
-                meta.x = anchor.meta.x + 28.0;
-                meta.y = anchor.meta.y + 28.0;
+                match anchor.meta.dock_edge {
+                    Some(DockEdge::Right) => {
+                        // Offset inward from the right edge accounting for width differences.
+                        let aligned_x = anchor
+                            .meta
+                            .x
+                            .min(anchor.meta.x + anchor.meta.width - meta.width);
+                        meta.x = aligned_x - 28.0;
+                        meta.y = anchor.meta.y + 28.0;
+                    }
+                    Some(DockEdge::Left) => {
+                        meta.x = anchor.meta.x + 28.0;
+                        meta.y = anchor.meta.y + 28.0;
+                    }
+                    Some(DockEdge::Top) => {
+                        meta.x = anchor.meta.x + 28.0;
+                        meta.y = anchor.meta.y + 40.0;
+                    }
+                    None => {
+                        meta.x = anchor.meta.x + 28.0;
+                        meta.y = anchor.meta.y + 28.0;
+                    }
+                }
                 if input.color.is_none() {
                     meta.color = anchor.meta.color;
                 }
@@ -97,12 +125,6 @@ impl NoteStore {
         }
         if let Some(y) = input.y {
             meta.y = y;
-        }
-        if let Some(width) = input.width {
-            meta.width = width;
-        }
-        if let Some(height) = input.height {
-            meta.height = height;
         }
         if let Some(pinned) = input.pinned {
             meta.pinned = pinned;
@@ -242,5 +264,68 @@ impl NoteStore {
             ..Default::default()
         }))?;
         Ok(vec![welcome])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_note_from_right_docked_narrow_anchor_offsets_inward() {
+        let dir = std::env::temp_dir().join(format!("daynote-test-{}", Uuid::new_v4()));
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let anchor = store
+            .create_note(Some(CreateNoteInput {
+                x: Some(1680.0),
+                y: Some(200.0),
+                width: Some(240.0),
+                dock_edge: Some(DockEdge::Right),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        // Default new note width is 320.0; aligned_x = min(1680, 1680+240-320) = 1600 -> 1572
+        let child = store
+            .create_note(Some(CreateNoteInput {
+                anchor_note_id: Some(anchor.meta.id.clone()),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        assert_eq!(child.meta.x, 1572.0);
+        assert_eq!(child.meta.y, 228.0);
+        assert_eq!(child.meta.dock_edge, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_note_preserves_negative_monitor_coordinates() {
+        let dir = std::env::temp_dir().join(format!("daynote-test-{}", Uuid::new_v4()));
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let anchor = store
+            .create_note(Some(CreateNoteInput {
+                x: Some(-320.0),
+                y: Some(100.0),
+                width: Some(320.0),
+                dock_edge: Some(DockEdge::Right),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let child = store
+            .create_note(Some(CreateNoteInput {
+                anchor_note_id: Some(anchor.meta.id.clone()),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        assert_eq!(child.meta.x, -348.0);
+        assert_eq!(child.meta.y, 128.0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

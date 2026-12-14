@@ -9,11 +9,28 @@ import type {
   NotePatch,
 } from "../../types/note";
 
+export interface WindowBootstrapPayload {
+  note: Note;
+  dockState: DockStatePayload;
+}
+
+declare global {
+  interface Window {
+    __DAYNOTE_BOOTSTRAP__?: WindowBootstrapPayload | null;
+  }
+}
+
 export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const MOCK_STORAGE_KEY = "daynote.mock.notes";
+const BOOTSTRAP_CONSUMED_KEY = "daynote.bootstrap.consumed";
 const DOCK_STATE_EVENT = "daynote://dock-state";
+
+// Module-scoped cache so React 19 <StrictMode> double-invocations of useState initializers
+// within the same document lifecycle receive the exact same consumed payload, while a true
+// reload (F5 / Ctrl+R) resets this module variable and falls back to `sessionStorage`.
+let cachedBootstrap: WindowBootstrapPayload | null | undefined;
 
 const DEFAULT_MOCK_NOTE: Note = {
   meta: {
@@ -62,6 +79,60 @@ function saveMockNotes(notes: Note[]): void {
 }
 
 export const noteBridge = {
+  /**
+   * Synchronously consumes the one-time bootstrap payload injected by Rust `initialization_script`.
+   * Safe under React 19 `<StrictMode>` via module-level caching, while `sessionStorage` ensures
+   * a manual page reload (F5 / Ctrl+R) skips the stale snapshot and fetches fresh disk state.
+   */
+  consumeBootstrap(expectedNoteId: string | null): WindowBootstrapPayload | null {
+    if (typeof window === "undefined" || !isTauriRuntime()) return null;
+    if (cachedBootstrap !== undefined) {
+      if (
+        cachedBootstrap &&
+        expectedNoteId &&
+        cachedBootstrap.note.meta.id !== expectedNoteId
+      ) {
+        return null;
+      }
+      return cachedBootstrap;
+    }
+
+    const payload = window.__DAYNOTE_BOOTSTRAP__;
+    delete window.__DAYNOTE_BOOTSTRAP__;
+
+    if (!payload || !payload.note?.meta?.id) {
+      cachedBootstrap = null;
+      return null;
+    }
+    if (expectedNoteId && payload.note.meta.id !== expectedNoteId) {
+      cachedBootstrap = null;
+      return null;
+    }
+
+    try {
+      const key = `${BOOTSTRAP_CONSUMED_KEY}:${payload.note.meta.id}`;
+      if (window.sessionStorage.getItem(key) === "1") {
+        cachedBootstrap = null;
+        return null;
+      }
+      window.sessionStorage.setItem(key, "1");
+    } catch {
+      // sessionStorage may be unavailable; still allow initial bootstrap
+    }
+
+    cachedBootstrap = payload;
+    return payload;
+  },
+
+  async revealCurrentWindow(noteId: string | null): Promise<void> {
+    if (!isTauriRuntime() || !noteId) return;
+    try {
+      await invoke<void>("reveal_note_window", { id: noteId });
+    } catch {
+      // Rust fallback timer guarantees visibility if IPC fails
+    }
+  },
+
   async listNotes(): Promise<Note[]> {
     if (isTauriRuntime()) {
       return invoke<Note[]>("list_notes");

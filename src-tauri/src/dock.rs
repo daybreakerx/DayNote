@@ -27,6 +27,7 @@ const TYPING_GRACE_MS: u64 = 2000;
 const ANIM_STEPS: usize = 12;
 const ANIM_STEP_MS: u64 = 13;
 const POST_ANIM_IGNORE_MS: u64 = 200;
+const POST_REVEAL_IGNORE_MS: u64 = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,6 +68,20 @@ pub fn ease_out_cubic(t: f64) -> f64 {
     1.0 - (1.0 - clamped).powi(3)
 }
 
+/// Checks whether a settled geometry change represents an actual user drag (position changed
+/// while window size stayed effectively constant), filtering out resizes from the left/top
+/// border and spurious OS move notifications.
+pub fn is_user_drag_move(prev: Option<RectPx>, current: RectPx) -> bool {
+    let Some(prev) = prev else {
+        return false;
+    };
+    let dx = (current.x - prev.x).abs();
+    let dy = (current.y - prev.y).abs();
+    let dw = (current.width - prev.width).abs();
+    let dh = (current.height - prev.height).abs();
+    (dx > 2 || dy > 2) && dw <= 2 && dh <= 2
+}
+
 /// Checks whether another monitor directly touches `current` along `edge`,
 /// so dragging across a multi-monitor seam does not falsely auto-dock.
 pub fn has_adjacent_monitor(current: RectPx, edge: DockEdge, all: &[RectPx]) -> bool {
@@ -103,6 +118,7 @@ pub fn has_adjacent_monitor(current: RectPx, edge: DockEdge, all: &[RectPx]) -> 
 }
 
 /// Detects whether a normal window stopped close enough to an outer screen edge to auto-dock.
+/// Rejects extreme off-screen coordinates (such as Windows minimized `(-32000, -32000)`).
 pub fn detect_snap_edge(
     win: RectPx,
     work: RectPx,
@@ -110,15 +126,22 @@ pub fn detect_snap_edge(
     scale: f64,
 ) -> Option<DockEdge> {
     let thresh = (SNAP_THRESHOLD_LOGICAL * scale).round() as i32;
+    let half_w = (win.width / 2).max(1);
+    let half_h = (win.height / 2).max(1);
+
     let dist_left = (win.x - work.x).abs();
     let dist_right = (work.right() - win.right()).abs();
     let dist_top = (win.y - work.y).abs();
 
+    let near_left = win.x <= work.x + thresh && win.x >= work.x - half_w;
+    let near_right = win.right() >= work.right() - thresh && win.right() <= work.right() + half_w;
+    let near_top = win.y <= work.y + thresh && win.y >= work.y - half_h;
+
     let mut best: Option<(DockEdge, i32)> = None;
     let candidates = [
-        (DockEdge::Left, dist_left, win.x <= work.x + thresh),
-        (DockEdge::Right, dist_right, win.right() >= work.right() - thresh),
-        (DockEdge::Top, dist_top, win.y <= work.y + thresh),
+        (DockEdge::Left, dist_left, near_left),
+        (DockEdge::Right, dist_right, near_right),
+        (DockEdge::Top, dist_top, near_top),
     ];
 
     for (edge, dist, near) in candidates {
@@ -280,6 +303,9 @@ struct NoteWindowRuntime {
     visual_state: DockVisualState,
     pinned: bool,
     collapsed: bool,
+    effective_topmost: bool,
+    revealed: bool,
+    last_known_rect: Option<RectPx>,
     animating: bool,
     anim_gen: u64,
     ignore_moved_until: Option<Instant>,
@@ -310,6 +336,7 @@ impl DockManager {
         dock_edge: Option<DockEdge>,
         pinned: bool,
         collapsed: bool,
+        initial_rect: Option<RectPx>,
     ) {
         let visual_state = if dock_edge.is_some() {
             DockVisualState::Expanded
@@ -324,9 +351,12 @@ impl DockManager {
                     visual_state,
                     pinned,
                     collapsed,
+                    effective_topmost: pinned || dock_edge.is_some(),
+                    revealed: false,
+                    last_known_rect: initial_rect,
                     animating: false,
                     anim_gen: 0,
-                    ignore_moved_until: Some(Instant::now() + Duration::from_millis(350)),
+                    ignore_moved_until: Some(Instant::now() + Duration::from_millis(POST_REVEAL_IGNORE_MS)),
                     last_user_move_at: None,
                     mouse_left_at: None,
                     last_typing_at: None,
@@ -336,9 +366,70 @@ impl DockManager {
         }
     }
 
+    pub fn is_revealed(&self, note_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.windows.get(note_id).map(|rt| rt.revealed))
+            .unwrap_or(false)
+    }
+
+    /// Marks the window as revealed (idempotent). Returns `true` on the first transition
+    /// from hidden-during-boot to visible, seeding `last_known_rect` and resetting grace timers.
+    pub fn mark_revealed(&self, note_id: &str, rect: Option<RectPx>) -> bool {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(rt) = guard.windows.get_mut(note_id) {
+                let first_time = !rt.revealed;
+                rt.revealed = true;
+                if let Some(r) = rect {
+                    rt.last_known_rect = Some(r);
+                }
+                if first_time {
+                    rt.ignore_moved_until =
+                        Some(Instant::now() + Duration::from_millis(POST_REVEAL_IGNORE_MS));
+                    rt.last_user_move_at = None;
+                    rt.mouse_left_at = None;
+                }
+                return first_time;
+            }
+        }
+        false
+    }
+
+    pub fn set_last_known_rect(&self, note_id: &str, rect: RectPx) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(rt) = guard.windows.get_mut(note_id) {
+                rt.last_known_rect = Some(rect);
+            }
+        }
+    }
+
     pub fn unregister_window(&self, note_id: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.windows.remove(note_id);
+        }
+    }
+
+    /// Updates `always_on_top` only when the effective topmost flag actually changed,
+    /// avoiding redundant `SetWindowPos(HWND_TOPMOST / HWND_NOTOPMOST)` calls on Windows.
+    fn sync_effective_topmost(&self, note_id: &str, win: &WebviewWindow, desired: bool) {
+        let should_apply = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                let rt = guard.windows.get_mut(note_id)?;
+                if rt.effective_topmost == desired {
+                    Some(false)
+                } else {
+                    rt.effective_topmost = desired;
+                    Some(true)
+                }
+            })
+            .unwrap_or(false);
+
+        if should_apply {
+            let _ = win.set_always_on_top(desired);
         }
     }
 
@@ -349,7 +440,7 @@ impl DockManager {
         pinned: Option<bool>,
         collapsed: Option<bool>,
     ) {
-        let effective_topmost = if let Ok(mut guard) = self.inner.lock() {
+        let desired_topmost = if let Ok(mut guard) = self.inner.lock() {
             if let Some(rt) = guard.windows.get_mut(note_id) {
                 if let Some(p) = pinned {
                     rt.pinned = p;
@@ -366,10 +457,10 @@ impl DockManager {
             None
         };
 
-        if let Some(topmost) = effective_topmost {
+        if let Some(topmost) = desired_topmost {
             let label = window_label_for_note(note_id);
             if let Some(win) = app.get_webview_window(&label) {
-                let _ = win.set_always_on_top(topmost);
+                self.sync_effective_topmost(note_id, &win, topmost);
             }
         }
     }
@@ -392,7 +483,7 @@ impl DockManager {
         let now = Instant::now();
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(rt) = guard.windows.get_mut(note_id) {
-                if rt.animating {
+                if !rt.revealed || rt.animating {
                     return;
                 }
                 if let Some(until) = rt.ignore_moved_until {
@@ -440,16 +531,17 @@ impl DockManager {
             return Ok(());
         };
 
-        let prev_edge = self
+        let (prev_edge, pinned) = self
             .inner
             .lock()
             .ok()
-            .and_then(|g| g.windows.get(note_id).and_then(|rt| rt.dock_edge));
+            .and_then(|g| g.windows.get(note_id).map(|rt| (rt.dock_edge, rt.pinned)))
+            .unwrap_or((None, false));
 
         match target_edge {
             Some(edge) => {
                 let (exp_x, exp_y) = compute_expanded_position(win_rect, work_rect, edge);
-                let _ = win.set_always_on_top(true);
+                self.sync_effective_topmost(note_id, &win, true);
 
                 persist_geometry_and_dock(app, note_id, exp_x, exp_y, win_rect, scale, Some(edge));
                 self.animate_to(app, note_id, exp_x, exp_y, Some(edge), DockVisualState::Expanded);
@@ -461,14 +553,7 @@ impl DockManager {
                     (win_rect.x, win_rect.y)
                 };
 
-                let pinned = self
-                    .inner
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.windows.get(note_id).map(|rt| rt.pinned))
-                    .unwrap_or(false);
-
-                let _ = win.set_always_on_top(pinned);
+                self.sync_effective_topmost(note_id, &win, pinned);
 
                 persist_geometry_and_dock(app, note_id, target_x, target_y, win_rect, scale, None);
                 self.animate_to(app, note_id, target_x, target_y, None, DockVisualState::Normal);
@@ -559,7 +644,8 @@ impl DockManager {
     }
 
     /// Smoothly animates the window to `(target_x, target_y)`, preempting any earlier in-flight
-    /// animation via `anim_gen`, toggling `resizable` safely inside the animation lock window.
+    /// animation via `anim_gen`. Never toggles Win32 `GWL_STYLE` (`set_resizable`) or broadcasts
+    /// globally to sibling windows.
     fn animate_to(
         &self,
         app: &AppHandle,
@@ -593,10 +679,8 @@ impl DockManager {
             rt.anim_gen
         };
 
-        // Toggle resizable after `animating = true` so OS WS_THICKFRAME resize events are ignored.
-        let _ = win.set_resizable(target_state != DockVisualState::Hidden);
-
-        let _ = win.emit(
+        let _ = app.emit_to(
+            &label,
             DOCK_STATE_EVENT,
             DockStatePayload {
                 note_id: note_id.to_string(),
@@ -635,11 +719,15 @@ impl DockManager {
                 }
             }
 
+            let final_rect = read_window_rect(&win);
             if let Ok(mut guard) = inner.lock() {
                 if let Some(rt) = guard.windows.get_mut(&note_id_owned) {
                     if rt.anim_gen == my_gen {
                         rt.animating = false;
                         rt.last_user_move_at = None;
+                        if let Some(r) = final_rect {
+                            rt.last_known_rect = Some(r);
+                        }
                         rt.ignore_moved_until =
                             Some(Instant::now() + Duration::from_millis(POST_ANIM_IGNORE_MS));
                     }
@@ -656,7 +744,7 @@ impl DockManager {
             let (has_active_work, snapshot) = match manager.inner.lock() {
                 Ok(guard) => {
                     let active = guard.windows.values().any(|rt| {
-                        rt.dock_edge.is_some() || rt.last_user_move_at.is_some()
+                        rt.revealed && (rt.dock_edge.is_some() || rt.last_user_move_at.is_some())
                     });
                     let snap: Vec<(String, NoteWindowRuntime)> = guard
                         .windows
@@ -678,7 +766,7 @@ impl DockManager {
             let cursor = app.cursor_position().ok();
 
             for (note_id, rt) in snapshot {
-                if rt.animating {
+                if rt.animating || !rt.revealed {
                     continue;
                 }
                 let label = window_label_for_note(&note_id);
@@ -700,6 +788,7 @@ impl DockManager {
                                 .map(|mut guard| {
                                     if let Some(entry) = guard.windows.get_mut(&note_id) {
                                         if entry.last_user_move_at == Some(moved_at)
+                                            && entry.revealed
                                             && !entry.animating
                                             && entry.visual_state != DockVisualState::Hidden
                                         {
@@ -819,19 +908,25 @@ impl DockManager {
             return;
         };
         let all_monitors = read_all_monitor_work_areas(app);
+        let label = window_label_for_note(note_id);
 
         if let Some(edge) = rt.dock_edge {
             if should_detach_dock(win_rect, work_rect, edge, scale) {
                 // User dragged the docked window away from the screen edge -> auto-undock.
-                let _ = win.set_resizable(true);
-                let _ = win.set_always_on_top(rt.pinned);
-                if let Ok(mut guard) = self.inner.lock() {
+                let latest_pinned = if let Ok(mut guard) = self.inner.lock() {
                     if let Some(entry) = guard.windows.get_mut(note_id) {
                         entry.dock_edge = None;
                         entry.visual_state = DockVisualState::Normal;
                         entry.mouse_left_at = None;
+                        entry.last_known_rect = Some(win_rect);
+                        entry.pinned
+                    } else {
+                        rt.pinned
                     }
-                }
+                } else {
+                    rt.pinned
+                };
+                self.sync_effective_topmost(note_id, win, latest_pinned);
                 persist_geometry_and_dock(
                     app,
                     note_id,
@@ -841,7 +936,8 @@ impl DockManager {
                     scale,
                     None,
                 );
-                let _ = win.emit(
+                let _ = app.emit_to(
+                    &label,
                     DOCK_STATE_EVENT,
                     DockStatePayload {
                         note_id: note_id.to_string(),
@@ -854,6 +950,10 @@ impl DockManager {
                 let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
                 if (ex - win_rect.x).abs() > 1 || (ey - win_rect.y).abs() > 1 {
                     self.animate_to(app, note_id, ex, ey, Some(edge), DockVisualState::Expanded);
+                } else if let Ok(mut guard) = self.inner.lock() {
+                    if let Some(entry) = guard.windows.get_mut(note_id) {
+                        entry.last_known_rect = Some(win_rect);
+                    }
                 }
                 persist_geometry_and_dock(
                     app,
@@ -865,22 +965,40 @@ impl DockManager {
                     Some(edge),
                 );
             }
-        } else if let Some(edge) = detect_snap_edge(win_rect, work_rect, &all_monitors, scale) {
-            // User dragged a normal window to an outer screen edge -> auto-dock!
+        } else if let Some(edge) = is_user_drag_move(rt.last_known_rect, win_rect)
+            .then(|| detect_snap_edge(win_rect, work_rect, &all_monitors, scale))
+            .flatten()
+        {
+            // User dragged a normal window to an outer screen edge -> auto-dock.
             let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
-            let _ = win.set_always_on_top(true);
+            self.sync_effective_topmost(note_id, win, true);
             persist_geometry_and_dock(app, note_id, ex, ey, win_rect, scale, Some(edge));
             self.animate_to(app, note_id, ex, ey, Some(edge), DockVisualState::Expanded);
         } else {
-            // Normal window move/resize -> persist logical geometry.
+            // Normal window move/resize -> persist logical geometry and update baseline rect.
+            if let Ok(mut guard) = self.inner.lock() {
+                if let Some(entry) = guard.windows.get_mut(note_id) {
+                    entry.last_known_rect = Some(win_rect);
+                }
+            }
             persist_normal_geometry(app, note_id, win_rect, scale, rt.collapsed);
         }
     }
 }
 
-pub fn read_window_and_work_area(win: &WebviewWindow) -> Option<(RectPx, RectPx, f64)> {
+pub fn read_window_rect(win: &WebviewWindow) -> Option<RectPx> {
     let pos = win.outer_position().ok()?;
     let size = win.outer_size().ok()?;
+    Some(RectPx {
+        x: pos.x,
+        y: pos.y,
+        width: size.width as i32,
+        height: size.height as i32,
+    })
+}
+
+pub fn read_window_and_work_area(win: &WebviewWindow) -> Option<(RectPx, RectPx, f64)> {
+    let win_rect = read_window_rect(win)?;
     let scale = win.scale_factor().ok().unwrap_or(1.0).max(0.5);
     let monitor = win
         .current_monitor()
@@ -888,12 +1006,6 @@ pub fn read_window_and_work_area(win: &WebviewWindow) -> Option<(RectPx, RectPx,
         .flatten()
         .or_else(|| win.primary_monitor().ok().flatten())?;
     let wa = monitor.work_area();
-    let win_rect = RectPx {
-        x: pos.x,
-        y: pos.y,
-        width: size.width as i32,
-        height: size.height as i32,
-    };
     let work_rect = RectPx {
         x: wa.position.x,
         y: wa.position.y,
@@ -998,7 +1110,6 @@ mod tests {
         };
         let both = vec![left_mon, right_mon];
 
-        // Window near right edge of left_mon (seam with right_mon) -> should NOT auto-dock
         let seam_win = RectPx {
             x: 1600,
             y: 200,
@@ -1006,10 +1117,8 @@ mod tests {
             height: 360,
         };
         assert_eq!(detect_snap_edge(seam_win, left_mon, &both, 1.0), None);
-        // Manual nearest_dock_edge should also skip the right seam and pick Top (200 < 1600)
         assert_eq!(nearest_dock_edge(seam_win, left_mon, &both), DockEdge::Top);
 
-        // Window near left outer edge of left_mon -> should auto-dock Left
         let left_win = RectPx {
             x: 10,
             y: 200,
@@ -1021,7 +1130,6 @@ mod tests {
             Some(DockEdge::Left)
         );
 
-        // Window near top edge -> should auto-dock Top
         let top_win = RectPx {
             x: 500,
             y: 8,
@@ -1032,6 +1140,84 @@ mod tests {
             detect_snap_edge(top_win, left_mon, &both, 1.0),
             Some(DockEdge::Top)
         );
+    }
+
+    #[test]
+    fn minimized_windows_offscreen_coords_never_trigger_auto_dock() {
+        let work = work_1080p();
+        let minimized = RectPx {
+            x: -32000,
+            y: -32000,
+            width: 320,
+            height: 360,
+        };
+        assert_eq!(detect_snap_edge(minimized, work, &[work], 1.0), None);
+    }
+
+    #[test]
+    fn user_drag_move_distinguishes_drag_from_left_border_resize_and_noop() {
+        let base = RectPx {
+            x: 100,
+            y: 120,
+            width: 320,
+            height: 360,
+        };
+        assert!(!is_user_drag_move(None, base));
+        assert!(!is_user_drag_move(Some(base), base));
+
+        // Left-border resize shifts both x and width -> NOT a drag
+        let resized = RectPx {
+            x: 10,
+            y: 120,
+            width: 410,
+            height: 360,
+        };
+        assert!(!is_user_drag_move(Some(base), resized));
+
+        // Genuine drag shifts x/y while width/height stay constant -> drag
+        let dragged = RectPx {
+            x: 8,
+            y: 125,
+            width: 320,
+            height: 360,
+        };
+        assert!(is_user_drag_move(Some(base), dragged));
+    }
+
+    #[test]
+    fn unrevealed_window_ignores_move_events_and_sibling_state_stays_isolated() {
+        let mgr = DockManager::new();
+        let rect_a = RectPx {
+            x: 1600,
+            y: 100,
+            width: 320,
+            height: 360,
+        };
+        let rect_b = RectPx {
+            x: 300,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        mgr.register_window("note-a", Some(DockEdge::Right), false, false, Some(rect_a));
+        mgr.register_window("note-b", None, false, false, Some(rect_b));
+
+        assert!(!mgr.is_revealed("note-a"));
+        mgr.on_window_moved_or_resized("note-b");
+        {
+            let guard = mgr.inner.lock().unwrap();
+            assert!(guard.windows["note-b"].last_user_move_at.is_none());
+        }
+
+        // First mark_revealed returns true, second is idempotent false
+        assert!(mgr.mark_revealed("note-a", Some(rect_a)));
+        assert!(!mgr.mark_revealed("note-a", Some(rect_a)));
+        assert!(mgr.is_revealed("note-a"));
+        assert!(!mgr.is_revealed("note-b"));
+
+        let state_b = mgr.get_dock_state("note-b");
+        assert_eq!(state_b.dock_edge, None);
+        assert_eq!(state_b.visual_state, DockVisualState::Normal);
     }
 
     #[test]
