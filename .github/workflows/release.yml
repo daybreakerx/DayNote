@@ -120,3 +120,14 @@ jobs:
           keep_files: true
           enable_jekyll: false
           commit_message: "chore: publish DayNote ${{ steps.meta.outputs.tag }} installer"
+
+      - name: Build Microsoft Store MSIX package
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/build-msix.ps1 -SkipBuild
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DayNote-MSIX-${{ steps.meta.outputs.tag }}
+          path: target/release/bundle/msix/*.msix
+          if-no-files-found: error
