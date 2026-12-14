@@ -94,3 +94,29 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: --bundles nsis
+
+      - name: Stage NSIS installer for GitHub Pages
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $destDir = "gh-pages-stage/downloads/$tag"
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          $installers = Get-ChildItem "target/release/bundle/nsis" -Filter "*-setup.exe" -File
+          if (-not $installers) {
+            Write-Error "No NSIS setup.exe found in target/release/bundle/nsis"
+            exit 1
+          }
+          foreach ($file in $installers) {
+            Copy-Item $file.FullName -Destination (Join-Path $destDir $file.Name) -Force
+            Write-Output "Staged: $destDir/$($file.Name)"
+          }
+
+      - name: Sync installer to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: ./gh-pages-stage
+          keep_files: true
+          enable_jekyll: false
+          commit_message: "chore: publish DayNote ${{ steps.meta.outputs.tag }} installer"
