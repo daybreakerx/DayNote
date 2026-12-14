@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { noteBridge } from "../lib/bridge";
+import { extractNoteTitle } from "../lib/markdownTitle";
 import {
   NOTE_COLORS,
   NOTE_THEMES,
@@ -258,11 +259,7 @@ export function StickyNoteWindow({
     void noteBridge.openExternalUrl(url);
   }, []);
 
-  const firstLineTitle =
-    note.content
-      .split("\n")
-      .map((l) => l.replace(/^#+\s*/, "").trim())
-      .find(Boolean) ?? "新便签";
+  const firstLineTitle = extractNoteTitle(note.content);
 
   const themeVars = {
     backgroundColor: theme.bg,
