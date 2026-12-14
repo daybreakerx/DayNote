@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { StickyNoteWindow } from "./components/StickyNoteWindow";
+import { UpdaterWindow } from "./components/UpdaterWindow";
 import {
   isTauriRuntime,
   noteBridge,
@@ -12,7 +13,12 @@ function readQueryNoteId(): string | null {
   return new URLSearchParams(window.location.search).get("noteId");
 }
 
-export function App() {
+function readQueryView(): string | null {
+  if (typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get("view");
+}
+
+function NoteApp() {
   const initialQueryIdRef = useRef<string | null>(readQueryNoteId());
   const [bootstrap] = useState<WindowBootstrapPayload | null>(() =>
     noteBridge.consumeBootstrap(initialQueryIdRef.current)
@@ -111,6 +117,22 @@ export function App() {
       initialDockState={initialDockState}
     />
   );
+}
+
+export function App() {
+  if (readQueryView() === "updater") {
+    if (isTauriRuntime()) {
+      return <UpdaterWindow />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+        <div className="h-[320px] w-[360px] overflow-hidden rounded-xl shadow-xl">
+          <UpdaterWindow />
+        </div>
+      </div>
+    );
+  }
+  return <NoteApp />;
 }
 
 export default App;

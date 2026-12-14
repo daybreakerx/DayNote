@@ -28,7 +28,7 @@ pub fn window_label_for_note(id: &str) -> String {
 
 fn note_background_color(color: NoteColor) -> (Color, &'static str) {
     match color {
-        NoteColor::Yellow => (Color(0xFE, 0xF7, 0xC3, 0xFF), "#FEF7C3"),
+        NoteColor::Yellow => (Color(0xFC, 0xF6, 0xCE, 0xFF), "#FCF6CE"),
         NoteColor::Pink => (Color(0xFC, 0xE4, 0xEC, 0xFF), "#FCE4EC"),
         NoteColor::Mint => (Color(0xE0, 0xF5, 0xEA, 0xFF), "#E0F5EA"),
         NoteColor::Sky => (Color(0xE1, 0xF2, 0xFE, 0xFF), "#E1F2FE"),

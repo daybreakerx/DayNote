@@ -22,7 +22,7 @@ body,
   --dn-code-bg: rgba(0, 0, 0, 0.08);
   --dn-quote-border: rgba(0, 0, 0, 0.22);
   --dn-scrollbar: rgba(0, 0, 0, 0.16);
-  --dn-accent: #d97706;
+  --dn-accent: #e8844e;
 }
 
 .daynote-editor .cm-editor {

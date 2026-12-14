@@ -8,6 +8,7 @@ import type {
   Note,
   NotePatch,
 } from "../../types/note";
+import type { UpdateStatusPayload } from "../../types/updater";
 
 export interface WindowBootstrapPayload {
   note: Note;
@@ -26,6 +27,7 @@ export const isTauriRuntime = (): boolean =>
 const MOCK_STORAGE_KEY = "daynote.mock.notes";
 const BOOTSTRAP_CONSUMED_KEY = "daynote.bootstrap.consumed";
 const DOCK_STATE_EVENT = "daynote://dock-state";
+const UPDATER_STATE_EVENT = "daynote://updater-state";
 
 // Module-scoped cache so React 19 <StrictMode> double-invocations of useState initializers
 // within the same document lifecycle receive the exact same consumed payload, while a true
@@ -320,5 +322,63 @@ export const noteBridge = {
       return;
     }
     window.open(trimmed, "_blank", "noopener,noreferrer");
+  },
+};
+
+function createMockAvailableStatus(): UpdateStatusPayload {
+  return {
+    status: "available",
+    currentVersion: "0.1.0",
+    version: "0.2.0",
+    date: new Date().toISOString(),
+    body: "- 新增软件内一键检查与更新功能\n- 便签主色优化为图标奶油米黄底色",
+  };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export const updaterBridge = {
+  async getStatus(): Promise<UpdateStatusPayload> {
+    if (isTauriRuntime()) {
+      return invoke<UpdateStatusPayload>("get_update_status");
+    }
+    return createMockAvailableStatus();
+  },
+
+  async checkForUpdates(): Promise<UpdateStatusPayload> {
+    if (isTauriRuntime()) {
+      return invoke<UpdateStatusPayload>("check_for_updates");
+    }
+    await delay(450);
+    return createMockAvailableStatus();
+  },
+
+  async installUpdate(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("install_available_update");
+      return;
+    }
+    await delay(300);
+  },
+
+  async subscribeStatus(
+    onStatus: (payload: UpdateStatusPayload) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    const unlisten = await listen<UpdateStatusPayload>(
+      UPDATER_STATE_EVENT,
+      (event) => onStatus(event.payload)
+    );
+    return unlisten;
+  },
+
+  async closeWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("close_updater_window");
+    }
   },
 };

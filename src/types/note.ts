@@ -74,15 +74,15 @@ export interface NoteTheme {
 
 export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
   yellow: {
-    label: "暖黄",
+    label: "米黄",
     isDark: false,
-    bg: "#FEF7C3",
-    headerBg: "#FBEAA0",
-    border: "#ECD374",
-    text: "#2B2616",
-    muted: "#7A6D42",
-    swatch: "#F7D96B",
-    accent: "#D97706",
+    bg: "#FCF6CE",
+    headerBg: "#F5EDC0",
+    border: "#E7DDB0",
+    text: "#23201A",
+    muted: "#7A725A",
+    swatch: "#F3E6AC",
+    accent: "#E8844E",
   },
   pink: {
     label: "樱粉",

@@ -5,6 +5,7 @@ use tauri::{AppHandle, State};
 
 use crate::dock::{DockManager, DockStatePayload};
 use crate::platform;
+use crate::updater::{self, UpdateStatusPayload, UpdaterManager};
 use crate::windows::{close_note_window, open_note_window, reveal_window_once};
 
 pub struct AppState {
@@ -145,4 +146,33 @@ pub async fn get_dock_state(
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
     platform::open_external_url(&url)
+}
+
+#[tauri::command]
+pub async fn get_update_status(
+    manager: State<'_, UpdaterManager>,
+) -> Result<UpdateStatusPayload, String> {
+    Ok(manager.get_status())
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    manager: State<'_, UpdaterManager>,
+) -> Result<UpdateStatusPayload, String> {
+    Ok(manager.check_for_updates(&app, false).await)
+}
+
+#[tauri::command]
+pub async fn install_available_update(
+    app: AppHandle,
+    manager: State<'_, UpdaterManager>,
+) -> Result<(), String> {
+    manager.install_available_update(&app).await
+}
+
+#[tauri::command]
+pub async fn close_updater_window(app: AppHandle) -> Result<(), String> {
+    updater::close_updater_window(&app);
+    Ok(())
 }

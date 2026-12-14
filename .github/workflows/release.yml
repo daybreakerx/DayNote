@@ -1,0 +1,90 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g. 0.2.0). Leave empty for a draft placeholder."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Resolve and verify version
+        id: meta
+        shell: pwsh
+        run: |
+          $rawInput = "${{ inputs.version }}".Trim()
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and $rawInput -ne "") {
+            node scripts/bump-version.mjs $rawInput
+          }
+          $conf = Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json
+          $pkgVersion = "$($conf.version)".Trim()
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            $tagVersion = $tag.TrimStart("v")
+            if ($tagVersion -ne $pkgVersion) {
+              Write-Error "Tag version ($tag) does not match src-tauri/tauri.conf.json ($pkgVersion). Run 'pnpm bump $tagVersion' before tagging."
+              exit 1
+            }
+          } else {
+            $tag = "v$pkgVersion"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_name=DayNote $tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Frontend tests
+        run: pnpm test
+
+      - name: Core Rust tests
+        run: cargo test -p daynote-core
+
+      - name: Build and release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: "${{ steps.meta.outputs.tag }}"
+          releaseName: "${{ steps.meta.outputs.release_name }}"
+          releaseBody: "DayNote 新版本已发布，包含功能优化与问题修复。"
+          releaseDraft: true
+          prerelease: false
+          args: --bundles nsis

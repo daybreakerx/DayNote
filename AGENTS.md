@@ -106,3 +106,4 @@ git bundle verify ../daynote-to-local.bundle
 ### Git 与同步红线
 1. 严禁浅克隆（`--depth`）或改写已回传的提交历史（`reset --hard` / `rebase` / `--amend`）。
 2. 严禁把 `daynote-sync-bridge/`、`node_modules/`、`target/`、构建产物、密钥或大体积媒体提交入库。
+3. **日常提交与推送免确认**：完成校验后可直接 `git commit` 并推送至 `origin main`，无需向用户二次确认；**仅在发布新 Release（执行 `pnpm bump`、打 `v*` tag 或触发正式构建发布）前必须先征得用户确认**。
