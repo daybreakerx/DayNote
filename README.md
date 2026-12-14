@@ -11,6 +11,8 @@
 
 ## 快速开始
 
+Windows 下可直接双击根目录的 `start.cmd` 一键启动（首次运行会自动安装前端依赖）；也可通过命令行启动：
+
 ```bash
 pnpm install
 pnpm tauri dev

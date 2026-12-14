@@ -80,7 +80,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit_item = MenuItem::with_id(app, "quit", "退出 DayNote", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&new_item, &show_item, &quit_item])?;
 
-    let mut builder = TrayIconBuilder::new()
+    TrayIconBuilder::new()
+        .icon(tauri::include_image!("icons/32x32.png"))
         .menu(&menu)
         .tooltip("DayNote 便签")
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -98,13 +99,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             {
                 show_all_notes(tray.app_handle());
             }
-        });
-
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
-
-    builder.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
 

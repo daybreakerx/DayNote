@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%" role="img" aria-label="DayNote">
+  <defs>
+    <clipPath id="daybreaker-frame-clip">
+      <path d="M 64 0 L 448 0 Q 512 0 512 64 L 512 372 L 372 512 L 64 512 Q 0 512 0 448 L 0 64 Q 0 0 64 0 Z" />
+    </clipPath>
+    <linearGradient id="daybreaker-bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FDF7CE" />
+      <stop offset="100%" stop-color="#FBF5D0" />
+    </linearGradient>
+    <clipPath id="daybreaker-hard-horizon">
+      <rect x="0" y="0" width="512" height="300.85" />
+    </clipPath>
+    <radialGradient id="daybreaker-glow" cx="256" cy="295" r="145" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF9A5C" stop-opacity="0.15" />
+      <stop offset="52%" stop-color="#FFC291" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFC291" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="daybreaker-top" x1="50.0%" y1="0.0%" x2="50.0%" y2="100.0%">
+      <stop offset="0%" stop-color="#FFA866" />
+      <stop offset="100%" stop-color="#FFB375" />
+    </linearGradient>
+    <linearGradient id="daybreaker-base" x1="50.0%" y1="0.0%" x2="50.0%" y2="100.0%">
+      <stop offset="0%" stop-color="#1C1C1C" />
+      <stop offset="50%" stop-color="#1A1A1A" />
+      <stop offset="100%" stop-color="#171717" />
+    </linearGradient>
+    <linearGradient id="daybreaker-flap" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D3B012" />
+      <stop offset="100%" stop-color="#E4C155" />
+    </linearGradient>
+    <filter id="daybreaker-flap-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="-6" dy="-4" stdDeviation="10" flood-color="#2B2616" flood-opacity="0.18" />
+    </filter>
+  </defs>
+  <g clip-path="url(#daybreaker-frame-clip)">
+    <rect width="512" height="512" fill="url(#daybreaker-bg)" />
+    <rect width="512" height="512" fill="url(#daybreaker-glow)" clip-path="url(#daybreaker-hard-horizon)" />
+    <g transform="translate(256 256) scale(1.15) translate(-257 -256.0)">
+    <path d="M 136 277 L 136 128 Q 136 112 152 112 L 242 112 A 144 144 0 0 1 384.46 277 L 335.67 277 A 96 96 0 0 0 242 160 L 190 160 Q 184 160 184 166 L 184 277 Z" fill="url(#daybreaker-top)" />
+    <path d="M 209 295 A 50 50 0 0 1 309 295 Z" fill="#F4935E" />
+    <path d="M 136 295 L 184 295 L 184 346 Q 184 352 190 352 L 242 352 A 96 96 0 0 0 329.72 295 L 380.62 295 A 144 144 0 0 1 242 400 L 152 400 Q 136 400 136 384 Z" fill="url(#daybreaker-base)" />
+  </g>
+    <path d="M 512 372 L 407.2 372 Q 372 372 372 407.2 L 372 512 Z" fill="url(#daybreaker-flap)" filter="url(#daybreaker-flap-shadow)" />
+    <path d="M 512 372 L 407.2 372 Q 372 372 372 407.2 L 372 512 Z" fill="none" stroke="#E6C964" stroke-width="3" stroke-linejoin="round" stroke-opacity="0.55" />
+  </g>
+</svg>
