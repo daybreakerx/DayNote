@@ -84,7 +84,13 @@ jobs:
         with:
           tagName: "${{ steps.meta.outputs.tag }}"
           releaseName: "${{ steps.meta.outputs.release_name }}"
-          releaseBody: "DayNote 新版本已发布，包含功能优化与问题修复。"
+          releaseBody: |
+            ## 更新亮点
+            - 持续优化桌面便签使用体验与稳定性，修复已知问题。
+
+            ## 安装与升级方式
+            - **已安装旧版本**：右键系统托盘 DayNote 图标 → 点击「检查更新」，即可在应用内一键更新并重启（本地便签数据完整保留）。
+            - **首次安装（Windows）**：下载下方 `DayNote_*_x64-setup.exe` 安装包运行即可。
           releaseDraft: true
           prerelease: false
           args: --bundles nsis
