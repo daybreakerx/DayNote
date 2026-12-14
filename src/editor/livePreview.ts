@@ -1,5 +1,5 @@
 import { syntaxTree } from "@codemirror/language";
-import type { EditorState, Range } from "@codemirror/state";
+import type { EditorState, Extension, Range } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -33,6 +33,14 @@ export function toggleTaskMarkerText(marker: string): string {
   return marker.toLowerCase() === "[x]" ? "[ ]" : "[x]";
 }
 
+/**
+ * Validates whether a URL is a safe external HTTP/HTTPS link.
+ */
+export function isSafeHttpUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return /^https?:\/\/[^\s]+$/i.test(trimmed);
+}
+
 class CheckboxWidget extends WidgetType {
   constructor(
     private readonly checked: boolean,
@@ -58,6 +66,7 @@ class CheckboxWidget extends WidgetType {
     input.setAttribute("aria-label", this.checked ? "已完成" : "待办事项");
     input.addEventListener("mousedown", (e) => {
       e.preventDefault();
+      e.stopPropagation();
       const current = view.state.sliceDoc(this.from, this.to);
       view.dispatch({
         changes: {
@@ -100,11 +109,16 @@ function buildDecorations(view: EditorView): DecorationSet {
               )
             );
           }
-          if (!selectionIntersects(state, node.from, node.to)) {
+          // When cursor is not touching the marker or leading list bullet, replace `- [ ]` cleanly with checkbox
+          const listItem = node.node.parent?.parent;
+          const listMark = listItem?.getChild("ListMark");
+          const replaceFrom =
+            listMark && listMark.to <= node.from ? listMark.from : node.from;
+          if (!selectionIntersects(state, replaceFrom, node.to)) {
             decos.push(
               Decoration.replace({
                 widget: new CheckboxWidget(checked, node.from, node.to),
-              }).range(node.from, node.to)
+              }).range(replaceFrom, node.to)
             );
           }
           return;
@@ -197,14 +211,17 @@ function buildDecorations(view: EditorView): DecorationSet {
             if (marks.length >= 2 && urlNode) {
               const openBracket = marks[0];
               const closeBracket = marks[1];
+              const rawUrl = state.sliceDoc(urlNode.from, urlNode.to);
               decos.push(
                 Decoration.replace({}).range(openBracket.from, openBracket.to)
               );
               decos.push(
-                Decoration.mark({ class: "cm-lp-link" }).range(
-                  openBracket.to,
-                  closeBracket.from
-                )
+                Decoration.mark({
+                  class: "cm-lp-link",
+                  attributes: isSafeHttpUrl(rawUrl)
+                    ? { "data-href": rawUrl, title: `Ctrl+点击打开 ${rawUrl}` }
+                    : undefined,
+                }).range(openBracket.to, closeBracket.from)
               );
               decos.push(
                 Decoration.replace({}).range(closeBracket.from, node.to)
@@ -219,25 +236,48 @@ function buildDecorations(view: EditorView): DecorationSet {
   return Decoration.set(decos, true);
 }
 
-export const livePreviewExtension = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
+export function createLivePreviewExtension(
+  onOpenLink?: (url: string) => void
+): Extension {
+  const plugin = ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
 
-    constructor(view: EditorView) {
-      this.decorations = buildDecorations(view);
-    }
-
-    update(update: ViewUpdate) {
-      if (
-        update.docChanged ||
-        update.viewportChanged ||
-        update.selectionSet
-      ) {
-        this.decorations = buildDecorations(update.view);
+      constructor(view: EditorView) {
+        this.decorations = buildDecorations(view);
       }
+
+      update(update: ViewUpdate) {
+        if (
+          update.docChanged ||
+          update.viewportChanged ||
+          update.selectionSet
+        ) {
+          this.decorations = buildDecorations(update.view);
+        }
+      }
+    },
+    {
+      decorations: (v) => v.decorations,
     }
-  },
-  {
-    decorations: (v) => v.decorations,
-  }
-);
+  );
+
+  const linkHandler = EditorView.domEventHandlers({
+    mousedown(event) {
+      if (!onOpenLink || !(event.ctrlKey || event.metaKey)) return false;
+      const target = event.target as HTMLElement | null;
+      const linkEl = target?.closest<HTMLElement>("[data-href]");
+      const href = linkEl?.dataset.href;
+      if (href && isSafeHttpUrl(href)) {
+        event.preventDefault();
+        onOpenLink(href);
+        return true;
+      }
+      return false;
+    },
+  });
+
+  return [plugin, linkHandler];
+}
+
+export const livePreviewExtension = createLivePreviewExtension();

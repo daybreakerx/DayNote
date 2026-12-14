@@ -1,23 +1,32 @@
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { selectionIntersects, toggleTaskMarkerText } from "./livePreview";
+import {
+  isSafeHttpUrl,
+  selectionIntersects,
+  toggleTaskMarkerText,
+} from "./livePreview";
 
-describe("Obsidian Live Preview helpers", () => {
-  it("detects when cursor intersects a syntax range", () => {
-    const state = EditorState.create({
-      doc: "# Title\n\n**bold** text",
-      selection: EditorSelection.cursor(12),
-    });
-
-    // Heading range [0, 7] does not intersect cursor at 12
-    expect(selectionIntersects(state, 0, 7)).toBe(false);
-    // Bold range [9, 17] intersects cursor at 12
-    expect(selectionIntersects(state, 9, 17)).toBe(true);
-  });
-
-  it("toggles markdown task markers losslessly", () => {
+describe("livePreview helpers", () => {
+  it("toggles markdown task checkbox markers cleanly", () => {
     expect(toggleTaskMarkerText("[ ]")).toBe("[x]");
     expect(toggleTaskMarkerText("[x]")).toBe("[ ]");
     expect(toggleTaskMarkerText("[X]")).toBe("[ ]");
+  });
+
+  it("detects cursor intersection for Obsidian-style syntax reveal", () => {
+    const state = EditorState.create({
+      doc: "Hello **world**!",
+      selection: { anchor: 9 },
+    });
+    expect(selectionIntersects(state, 6, 15)).toBe(true);
+    expect(selectionIntersects(state, 0, 5)).toBe(false);
+  });
+
+  it("validates only safe http/https URLs for external link opening", () => {
+    expect(isSafeHttpUrl("https://tauri.app/v2")).toBe(true);
+    expect(isSafeHttpUrl("http://localhost:1420")).toBe(true);
+    expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeHttpUrl("file:///C:/Windows/system32/cmd.exe")).toBe(false);
+    expect(isSafeHttpUrl("https://example.com/bad url")).toBe(false);
   });
 });

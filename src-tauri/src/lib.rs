@@ -1,4 +1,5 @@
 mod commands;
+mod dock;
 mod platform;
 mod windows;
 
@@ -8,9 +9,10 @@ use std::sync::Mutex;
 use daynote_core::{CreateNoteInput, NoteStore};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::commands::AppState;
+use crate::dock::DockManager;
 use crate::windows::open_note_window;
 
 fn resolve_notes_dir(app: &AppHandle) -> PathBuf {
@@ -26,31 +28,41 @@ fn resolve_notes_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn spawn_new_note(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    if let Ok(store) = state.store.lock() {
+    let note = {
+        let state = app.state::<AppState>();
+        let Ok(store) = state.store.lock() else {
+            return;
+        };
         let count = store.list_notes().map(|n| n.len()).unwrap_or(0) as f64;
         let offset = (count % 8.0) * 28.0;
-        if let Ok(note) = store.create_note(Some(CreateNoteInput {
-            x: Some(120.0 + offset),
-            y: Some(120.0 + offset),
-            ..Default::default()
-        })) {
-            let _ = open_note_window(app, &note);
-        }
+        store
+            .create_note(Some(CreateNoteInput {
+                x: Some(120.0 + offset),
+                y: Some(120.0 + offset),
+                ..Default::default()
+            }))
+            .ok()
     };
+    if let Some(note) = note {
+        let _ = open_note_window(app, &note);
+    }
 }
 
 fn show_all_notes(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    if let Ok(store) = state.store.lock() {
-        if let Ok(notes) = store.ensure_welcome_note() {
-            for note in notes {
-                if note.meta.visible {
-                    let _ = open_note_window(app, &note);
-                }
-            }
-        }
+    let notes = {
+        let state = app.state::<AppState>();
+        let Ok(store) = state.store.lock() else {
+            return;
+        };
+        store.ensure_welcome_note().unwrap_or_default()
     };
+    for note in notes {
+        if note.meta.visible {
+            let _ = open_note_window(app, &note);
+        }
+    }
+    let dock = app.state::<DockManager>();
+    dock.expand_all_docked(app);
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -102,21 +114,25 @@ pub fn run() {
             .build(),
     );
 
-    builder
+    let app = builder
         .setup(|app| {
             let notes_dir = resolve_notes_dir(app.handle());
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
             let notes = store.ensure_welcome_note().map_err(|e| e.to_string())?;
 
+            let dock_manager = DockManager::new();
             app.manage(AppState {
                 store: Mutex::new(store),
             });
+            app.manage(dock_manager.clone());
 
             for note in notes {
                 if note.meta.visible {
                     let _ = open_note_window(app.handle(), &note);
                 }
             }
+
+            dock_manager.start_coordinator(app.handle().clone());
 
             let _ = setup_tray(app.handle());
 
@@ -137,7 +153,22 @@ pub fn run() {
             commands::patch_note,
             commands::delete_note,
             commands::get_notes_dir,
+            commands::set_note_dock,
+            commands::toggle_note_dock,
+            commands::hide_docked_note,
+            commands::notify_note_activity,
+            commands::get_dock_state,
+            commands::open_external_url,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running DayNote");
+        .build(tauri::generate_context!())
+        .expect("error while building DayNote");
+
+    // Keep DayNote resident in the system tray when the last sticky note window closes.
+    app.run(|_app_handle, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
 }

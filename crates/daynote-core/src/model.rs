@@ -13,6 +13,14 @@ pub enum NoteColor {
     Graphite,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockEdge {
+    Left,
+    Right,
+    Top,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteMeta {
@@ -33,6 +41,8 @@ pub struct NoteMeta {
     pub collapsed: bool,
     #[serde(default = "default_visible")]
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_edge: Option<DockEdge>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -66,6 +76,7 @@ impl NoteMeta {
             pinned: false,
             collapsed: false,
             visible: true,
+            dock_edge: None,
             created_at: now,
             updated_at: now,
         }
@@ -89,6 +100,8 @@ pub struct CreateNoteInput {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub pinned: Option<bool>,
+    pub dock_edge: Option<DockEdge>,
+    pub anchor_note_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

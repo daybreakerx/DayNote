@@ -1,5 +1,18 @@
+use std::process::Command;
 use tauri::WebviewWindow;
 
 pub fn apply_sticky_window_style(_window: &WebviewWindow) {
     // Reserved for macOS NSVisualEffect / NSWindowCollectionBehavior tuning during macOS port.
+}
+
+pub fn is_primary_mouse_down() -> bool {
+    false
+}
+
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    Command::new("open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }

@@ -1,12 +1,15 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use chrono::Utc;
 use uuid::Uuid;
 
 use crate::error::CoreError;
 use crate::markdown::{parse_note_markdown, serialize_note_markdown};
-use crate::model::{CreateNoteInput, Note, NoteColor, NoteMeta, NotePatch};
+use crate::model::{CreateNoteInput, DockEdge, Note, NoteColor, NoteMeta, NotePatch};
 
 #[derive(Debug, Clone)]
 pub struct NoteStore {
@@ -41,7 +44,9 @@ impl NoteStore {
         fs::create_dir_all(&self.notes_dir)?;
         let mut notes = Vec::new();
         for entry in fs::read_dir(&self.notes_dir)? {
-            let entry = entry?;
+            let Ok(entry) = entry else {
+                continue;
+            };
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) != Some("md") {
                 continue;
@@ -49,7 +54,9 @@ impl NoteStore {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let raw = fs::read_to_string(&path)?;
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
             if let Ok(note) = parse_note_markdown(stem, &raw) {
                 notes.push(note);
             }
@@ -71,6 +78,17 @@ impl NoteStore {
         let input = input.unwrap_or_default();
         let id = Uuid::new_v4().to_string();
         let mut meta = NoteMeta::new(id);
+
+        if let Some(anchor_id) = input.anchor_note_id.as_deref() {
+            if let Ok(anchor) = self.get_note(anchor_id) {
+                meta.x = anchor.meta.x + 28.0;
+                meta.y = anchor.meta.y + 28.0;
+                if input.color.is_none() {
+                    meta.color = anchor.meta.color;
+                }
+            }
+        }
+
         if let Some(color) = input.color {
             meta.color = color;
         }
@@ -89,6 +107,8 @@ impl NoteStore {
         if let Some(pinned) = input.pinned {
             meta.pinned = pinned;
         }
+        meta.dock_edge = input.dock_edge;
+
         let note = Note {
             meta,
             content: input.content.unwrap_or_default(),
@@ -97,14 +117,41 @@ impl NoteStore {
         Ok(note)
     }
 
-    /// Atomically writes the note file (`<id>.md.tmp` -> `<id>.md`) to prevent half-written files.
+    /// Atomically writes the note file (`<id>.<nonce>.md.tmp` -> `<id>.md`) to prevent half-written files.
+    /// Includes brief retry on `PermissionDenied` for transient Windows file locks (antivirus / sync tools).
     pub fn save_note(&self, note: &Note) -> Result<Note, CoreError> {
         fs::create_dir_all(&self.notes_dir)?;
         let path = self.note_path(&note.meta.id)?;
-        let tmp_path = self.notes_dir.join(format!("{}.md.tmp", note.meta.id));
+        let nonce = Uuid::new_v4().simple().to_string();
+        let tmp_path = self
+            .notes_dir
+            .join(format!(".{}.{}.md.tmp", note.meta.id, &nonce[..8]));
         let serialized = serialize_note_markdown(note)?;
         fs::write(&tmp_path, serialized)?;
-        fs::rename(&tmp_path, &path)?;
+
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match fs::rename(&tmp_path, &path) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(err) if err.kind() == ErrorKind::PermissionDenied && attempt < 2 => {
+                    last_err = Some(err);
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    break;
+                }
+            }
+        }
+
+        if let Some(err) = last_err {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(CoreError::Io(err));
+        }
+
         Ok(note.clone())
     }
 
@@ -141,6 +188,32 @@ impl NoteStore {
         self.save_note(&note)
     }
 
+    /// Updates persisted window geometry without altering note content or content timestamps.
+    pub fn update_geometry(
+        &self,
+        id: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: Option<f64>,
+    ) -> Result<Note, CoreError> {
+        let mut note = self.get_note(id)?;
+        note.meta.x = x;
+        note.meta.y = y;
+        note.meta.width = width;
+        if let Some(h) = height {
+            note.meta.height = h;
+        }
+        self.save_note(&note)
+    }
+
+    /// Explicitly sets or clears `dock_edge` (avoids Option<Option<T>> ambiguity in NotePatch).
+    pub fn set_dock_edge(&self, id: &str, dock_edge: Option<DockEdge>) -> Result<Note, CoreError> {
+        let mut note = self.get_note(id)?;
+        note.meta.dock_edge = dock_edge;
+        self.save_note(&note)
+    }
+
     pub fn delete_note(&self, id: &str) -> Result<(), CoreError> {
         let path = self.note_path(id)?;
         if !path.exists() {
@@ -162,7 +235,7 @@ impl NoteStore {
                  点击任意文字即可像 **Obsidian** 一样展开原始 Markdown 语法，移开光标自动恢复渲染。\n\n\
                  - [ ] 试试点击前面的复选框勾选待办\n\
                  - [x] 本地 `.md` 文件自动实时保存\n\
-                 - [ ] 点击顶部 `+` 新建多张桌面浮窗便签\n\n\
+                 - [ ] 拖到屏幕左/右/上边缘可自动贴边隐藏，鼠标靠近即滑出\n\n\
                  > 快捷键 `Ctrl+Alt+N` 可随时新建一张便签。\n"
                     .to_string(),
             ),

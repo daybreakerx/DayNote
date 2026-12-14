@@ -13,6 +13,13 @@ body,
 }
 
 /* CodeMirror 6 Obsidian Live Preview styling */
+.daynote-editor {
+  --dn-code-bg: rgba(0, 0, 0, 0.08);
+  --dn-quote-border: rgba(0, 0, 0, 0.22);
+  --dn-scrollbar: rgba(0, 0, 0, 0.16);
+  --dn-accent: #d97706;
+}
+
 .daynote-editor .cm-editor {
   height: 100%;
   background: transparent;
@@ -66,13 +73,13 @@ body,
 .daynote-editor .cm-lp-code {
   font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
   font-size: 0.88em;
-  background-color: rgba(0, 0, 0, 0.08);
+  background-color: var(--dn-code-bg);
   border-radius: 4px;
   padding: 1px 4px;
 }
 
 .daynote-editor .cm-lp-quote {
-  border-left: 3px solid rgba(0, 0, 0, 0.22);
+  border-left: 3px solid var(--dn-quote-border);
   padding-left: 10px;
   opacity: 0.86;
 }
@@ -80,14 +87,15 @@ body,
 .daynote-editor .cm-lp-link {
   text-decoration: underline;
   text-underline-offset: 2px;
-  opacity: 0.9;
+  opacity: 0.92;
+  cursor: pointer;
 }
 
 .daynote-editor .cm-lp-checkbox {
   vertical-align: middle;
-  margin-right: 4px;
+  margin-right: 6px;
   cursor: pointer;
-  accent-color: #d97706;
+  accent-color: var(--dn-accent);
 }
 
 .daynote-editor .cm-lp-task-done {
@@ -101,6 +109,6 @@ body,
 }
 
 .daynote-editor ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.16);
+  background: var(--dn-scrollbar);
   border-radius: 9999px;
 }
