@@ -9,6 +9,9 @@
 </p>
 
 <p align="center">
+  <a href="https://apps.microsoft.com/detail/9P3XSNWM5Q2J">
+    <img src="https://img.shields.io/badge/Microsoft%20Store-DayNote%20%E4%BE%BF%E7%AD%BE-0078D4?logo=windows" alt="Microsoft Store" />
+  </a>
   <a href="https://github.com/daybreakerx/DayNote/releases/latest">
     <img src="https://img.shields.io/github/v/release/daybreakerx/DayNote?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=E8844E" alt="Latest Release" />
   </a>
@@ -48,22 +51,25 @@
 
 ## 下载与安装（Windows）
 
-### 方式一：安装包直接安装（推荐）
+### 方式一：Microsoft Store（推荐）
+- 前往 [**Microsoft Store — DayNote 便签**](https://apps.microsoft.com/detail/9P3XSNWM5Q2J) 一键安装（微软官方签名、零安全弹窗警告，随商店自动推送更新）。
+  > 注：新版本审核通过后即可在商店直接获取。
+
+### 方式二：GitHub Releases 安装包
 1. 前往 [**Releases 页面**](https://github.com/daybreakerx/DayNote/releases/latest) 下载最新的 Windows 安装包（`DayNote_x.x.x_x64-setup.exe`）。
 2. 双击安装包按提示完成安装即可使用。
-   > 若首次安装时 Windows SmartScreen 弹出“Windows 已保护你的电脑”提示，点击**「更多信息」→「仍要运行」**即可（个人开源软件暂未购买商业代码签名证书，后续应用内一键更新不受影响）。
-
-### 方式二：使用 Scoop 安装
-```powershell
-scoop bucket add daynote https://github.com/daybreakerx/DayNote
-scoop install daynote/daynote
-```
+   > 若首次安装时 Windows SmartScreen 弹出“Windows 已保护你的电脑”提示，点击**「更多信息」→「仍要运行」**即可（后续应用内一键更新不受影响）。
 
 ### 方式三：使用 WinGet 安装
 ```powershell
 winget install Daybreaker.DayNote
 ```
-> 注：WinGet 包随官方审核通过后即可直接使用。
+
+### 方式四：使用 Scoop 安装
+```powershell
+scoop bucket add daynote https://github.com/daybreakerx/DayNote
+scoop install daynote/daynote
+```
 
 ### 如何更新到最新版
 
@@ -87,10 +93,11 @@ winget install Daybreaker.DayNote
 
 ---
 
-## 便签数据保存在哪里？
+## 便签数据与隐私
 
-- **Windows 默认目录**：`%APPDATA%\com.daybreaker.daynote\notes\`
+- **Windows 默认数据目录**：`%APPDATA%\com.daybreaker.daynote\notes\`
 - **自定义目录**：如需将便签存放在 Obsidian 仓库或同步网盘目录中，可设置系统环境变量 `DAYNOTE_DIR` 指向目标文件夹后重启 DayNote。
+- **隐私承诺**：DayNote 不需要账号、不收集任何个人数据或便签内容，详见 [隐私策略（PRIVACY.md）](PRIVACY.md)。
 
 ---
 

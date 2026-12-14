@@ -10,12 +10,23 @@
 DayNote/
 ├── crates/
 │   └── daynote-core/          # 纯 Rust 核心库：Markdown + YAML Frontmatter 读写、原子保存、数据模型（零 GUI 依赖）
-├── src-tauri/                 # Tauri v2 薄壳：多浮窗管理、系统托盘、全局快捷键、平台隔离层
-│   └── src/platform/          # windows.rs / macos.rs / linux.rs 按平台隔离窗口特效与置顶/贴桌面行为
+├── src-tauri/                 # Tauri v2 薄壳：多浮窗管理、系统托盘、全局快捷键、应用内更新、平台隔离层
+│   ├── capabilities/          # 窗口权限清单（default.json 便签窗口 / updater.json 独立更新浮窗）
+│   └── src/
+│       ├── platform/          # windows.rs / macos.rs / linux.rs 按平台隔离窗口特效与置顶/贴桌面行为
+│       └── updater.rs         # tauri-plugin-updater 状态机、30s 超时防重入检查、独立更新浮窗与进度事件
 ├── src/                       # React 19 + TypeScript + Tailwind + CodeMirror 6 (Obsidian Live Preview)
-│   ├── lib/bridge/            # Tauri IPC 抽象层（含浏览器 Mock 降级，支持纯 Vite 预览与单测）
+│   ├── components/            # StickyNoteWindow / MarkdownEditor / UpdaterWindow（?view=updater）
+│   ├── lib/bridge/            # Tauri IPC 抽象层（noteBridge / updaterBridge，含浏览器 Mock 降级）
 │   └── editor/                # CodeMirror 6 实时预览插件与样式
-├── scripts/                   # Gemini-Cloud-Sync 同步脚本
+├── packaging/
+│   └── msix/                  # Microsoft Store MSIX 清单模板（AppxManifest.xml）与规范图标资产
+├── bucket/
+│   └── daynote.json           # Scoop 个人 Bucket 清单（发版后由 Actions 自动更新版本与 SHA256）
+├── .github/workflows/
+│   ├── release.yml            # 推送 v* tag 自动构建 Windows NSIS + 签名 + Draft Release + gh-pages + MSIX
+│   └── publish-packages.yml   # Release 发布后自动同步更新 Scoop 清单与提交 WinGet PR
+├── scripts/                   # 发版版本号同步（bump-version.mjs）、MSIX 打包（build-msix.ps1）与云端同步脚本
 ├── .githooks/                 # post-commit 自动刷新出站 bundle 与推 origin
 └── sync.cmd                   # Windows 本地一键同步入口
 ```
@@ -27,6 +38,23 @@ DayNote/
 - Rust 核心单测：`cargo test -p daynote-core`
 - Rust 全工作区检查：`cargo check --workspace`
 - 本地桌面开发预览（Windows / macOS）：`pnpm tauri dev`
+- 同步三处版本号（`package.json` / `tauri.conf.json` / `Cargo.toml`）：`pnpm bump <x.y.z>`
+- 本地打包 Microsoft Store MSIX：`powershell -ExecutionPolicy Bypass -File scripts/build-msix.ps1`
+
+## 发布与多渠道分发流水线
+
+- **GitHub 远端**：`https://github.com/daybreakerx/DayNote.git`（Public）
+- **Microsoft Store**：MSIX 应用（Product Identity `Daybreaker.DayNote`，Store ID `9P3XSNWM5Q2J`，`https://apps.microsoft.com/detail/9P3XSNWM5Q2J`）
+- **应用内更新**：`tauri-plugin-updater` 读取 `https://github.com/daybreakerx/DayNote/releases/latest/download/latest.json`，公钥已写入 `src-tauri/tauri.conf.json`，签名私钥保存在本地仓库外及 GitHub Actions Secret `TAURI_SIGNING_PRIVATE_KEY`（严禁入库）。
+- **标准发版流程**（执行前必须先征得用户确认）：
+  1. `pnpm bump <x.y.z>` 同步版本号，提交并推送至 `origin main`。
+  2. 打 `v<x.y.z>` tag 并推送，触发 `.github/workflows/release.yml`：
+     - 自动校验、构建 Windows NSIS `.exe` + `.sig` + `latest.json` 并生成 **Draft Release**；
+     - 自动同步 `.exe` 到独立 `gh-pages` 分支；
+     - 自动打包 `DayNote_<x.y.z>_x64.msix` 并上传为 Workflow Artifact（供上传微软商店更新）。
+  3. 在 GitHub Releases 核对 Draft 更新说明并点击 **Publish release**，自动触发 `.github/workflows/publish-packages.yml`：
+     - 自动计算 SHA256 并更新 `bucket/daynote.json`（Scoop）；
+     - 使用 `WINGET_TOKEN` Secret 自动向 `microsoft/winget-pkgs` 提 PR 更新 WinGet（`Daybreaker.DayNote`）。
 
 ## 架构红线
 
