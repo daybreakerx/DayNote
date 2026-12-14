@@ -1,0 +1,85 @@
+name: Publish Packages (Scoop & WinGet)
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  update-scoop:
+    name: Update Scoop Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update bucket/daynote.json
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          ASSET_URL="https://github.com/daybreakerx/DayNote/releases/download/${RELEASE_TAG}/DayNote_${VERSION}_x64-setup.exe"
+
+          echo "Downloading ${ASSET_URL}..."
+          curl -fsSL "${ASSET_URL}" -o /tmp/daynote-setup.exe
+          SHA256="$(sha256sum /tmp/daynote-setup.exe | awk '{print $1}')"
+          echo "SHA256=${SHA256}"
+
+          VERSION="${VERSION}" ASSET_URL="${ASSET_URL}" SHA256="${SHA256}" node -e '
+            const fs = require("node:fs");
+            const file = "bucket/daynote.json";
+            const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+            manifest.version = process.env.VERSION;
+            manifest.architecture["64bit"].url = `${process.env.ASSET_URL}#/dl.7z`;
+            manifest.architecture["64bit"].hash = process.env.SHA256;
+            fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+          '
+
+          if git diff --quiet bucket/daynote.json; then
+            echo "Scoop manifest already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/daynote.json
+          git commit -m "chore(scoop): update daynote to v${VERSION} [skip ci]"
+          git push origin main
+
+  publish-winget:
+    name: Publish to WinGet
+    runs-on: windows-latest
+    steps:
+      - name: Check WINGET_TOKEN
+        id: check
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            Write-Output "WINGET_TOKEN secret is not configured; skipping WinGet auto-release."
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Submit WinGet update PR
+        if: steps.check.outputs.enabled == 'true'
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: Daybreaker.DayNote
+          version: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          installers-regex: '\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

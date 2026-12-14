@@ -48,9 +48,22 @@
 
 ## 下载与安装（Windows）
 
+### 方式一：安装包直接安装（推荐）
 1. 前往 [**Releases 页面**](https://github.com/daybreakerx/DayNote/releases/latest) 下载最新的 Windows 安装包（`DayNote_x.x.x_x64-setup.exe`）。
 2. 双击安装包按提示完成安装即可使用。
    > 若首次安装时 Windows SmartScreen 弹出“Windows 已保护你的电脑”提示，点击**「更多信息」→「仍要运行」**即可（个人开源软件暂未购买商业代码签名证书，后续应用内一键更新不受影响）。
+
+### 方式二：使用 Scoop 安装
+```powershell
+scoop bucket add daynote https://github.com/daybreakerx/DayNote
+scoop install daynote/daynote
+```
+
+### 方式三：使用 WinGet 安装
+```powershell
+winget install Daybreaker.DayNote
+```
+> 注：WinGet 包随官方审核通过后即可直接使用。
 
 ### 如何更新到最新版
 
