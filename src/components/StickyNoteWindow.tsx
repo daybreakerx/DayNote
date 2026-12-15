@@ -862,35 +862,30 @@ export function StickyNoteWindow({
             </button>
           </Tooltip>
 
-          {menuOpen && (
-            <div
-              ref={menuPopoverRef}
-              onDoubleClick={(e) => e.stopPropagation()}
-              className="absolute right-0 top-9 z-30 w-44 rounded-xl p-2 shadow-xl"
-              style={{
-                backgroundColor: theme.bg,
-                border: `1px solid ${theme.border}`,
-                color: theme.text,
-              }}
-            >
+          {menuOpen &&
+            (note.meta.collapsed ? (
               <div
-                className="px-1 pb-1.5 text-[10px] font-medium"
-                style={{ color: theme.muted }}
+                ref={menuPopoverRef}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="fixed right-9 top-1/2 z-30 flex -translate-y-1/2 items-center gap-1.5 rounded-lg px-2 py-1 shadow-xl"
+                style={{
+                  backgroundColor: theme.bg,
+                  border: `1px solid ${theme.border}`,
+                  color: theme.text,
+                }}
               >
-                主题颜色
-              </div>
-              <div className="flex items-center justify-between gap-1 px-1 pb-2">
                 {NOTE_COLORS.map((color) => (
                   <Tooltip
                     key={color}
                     content={NOTE_THEMES[color].label}
-                    side="top"
+                    side="left"
                   >
                     <button
                       type="button"
                       aria-label={NOTE_THEMES[color].label}
                       onClick={() => void handleColorChange(color)}
-                      className="h-5 w-5 rounded-full transition hover:scale-110"
+                      className="h-4 w-4 rounded-full transition hover:scale-110"
                       style={{
                         backgroundColor: NOTE_THEMES[color].swatch,
                         outline:
@@ -902,32 +897,100 @@ export function StickyNoteWindow({
                     />
                   </Tooltip>
                 ))}
+                <div
+                  className="mx-0.5 h-4 w-px shrink-0"
+                  style={{ backgroundColor: theme.border }}
+                />
+                <Tooltip
+                  content={confirmDelete ? "再次点击确认删除" : "删除便签"}
+                  side="left"
+                >
+                  <button
+                    type="button"
+                    aria-label={confirmDelete ? "再次点击确认删除" : "删除便签"}
+                    onClick={() => void handleDelete()}
+                    className={`flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition ${
+                      confirmDelete
+                        ? "bg-red-500/15 text-red-500 hover:bg-red-500/20"
+                        : theme.isDark
+                          ? "hover:bg-white/10"
+                          : "hover:bg-black/8"
+                    }`}
+                    style={{
+                      color: confirmDelete ? "#EF4444" : theme.text,
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    {confirmDelete && <span>确认</span>}
+                  </button>
+                </Tooltip>
               </div>
+            ) : (
               <div
-                className="my-1 h-px"
-                style={{ backgroundColor: theme.border }}
-              />
-              <button
-                type="button"
-                onClick={() => void handleDelete()}
-                className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                  confirmDelete
-                    ? "bg-red-500/15 text-red-500 hover:bg-red-500/20"
-                    : theme.isDark
-                      ? "hover:bg-white/10"
-                      : "hover:bg-black/8"
-                }`}
+                ref={menuPopoverRef}
+                onDoubleClick={(e) => e.stopPropagation()}
+                className="absolute right-0 top-9 z-30 w-44 rounded-xl p-2 shadow-xl"
                 style={{
-                  color: confirmDelete ? "#EF4444" : theme.text,
+                  backgroundColor: theme.bg,
+                  border: `1px solid ${theme.border}`,
+                  color: theme.text,
                 }}
               >
-                <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  {confirmDelete ? "再次点击确认删除" : "删除便签"}
-                </span>
-              </button>
-            </div>
-          )}
+                <div
+                  className="px-1 pb-1.5 text-[10px] font-medium"
+                  style={{ color: theme.muted }}
+                >
+                  主题颜色
+                </div>
+                <div className="flex items-center justify-between gap-1 px-1 pb-2">
+                  {NOTE_COLORS.map((color) => (
+                    <Tooltip
+                      key={color}
+                      content={NOTE_THEMES[color].label}
+                      side="top"
+                    >
+                      <button
+                        type="button"
+                        aria-label={NOTE_THEMES[color].label}
+                        onClick={() => void handleColorChange(color)}
+                        className="h-5 w-5 rounded-full transition hover:scale-110"
+                        style={{
+                          backgroundColor: NOTE_THEMES[color].swatch,
+                          outline:
+                            color === note.meta.color
+                              ? `2px solid ${theme.text}`
+                              : "none",
+                          outlineOffset: "1px",
+                        }}
+                      />
+                    </Tooltip>
+                  ))}
+                </div>
+                <div
+                  className="my-1 h-px"
+                  style={{ backgroundColor: theme.border }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleDelete()}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                    confirmDelete
+                      ? "bg-red-500/15 text-red-500 hover:bg-red-500/20"
+                      : theme.isDark
+                        ? "hover:bg-white/10"
+                        : "hover:bg-black/8"
+                  }`}
+                  style={{
+                    color: confirmDelete ? "#EF4444" : theme.text,
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {confirmDelete ? "再次点击确认删除" : "删除便签"}
+                  </span>
+                </button>
+              </div>
+            ))}
         </div>
       </header>
 

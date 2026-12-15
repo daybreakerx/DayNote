@@ -1,14 +1,16 @@
 import {
+  type CSSProperties,
   type ReactNode,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
 export type TooltipAlign = "start" | "center" | "end";
-export type TooltipSide = "bottom" | "top";
+export type TooltipSide = "bottom" | "top" | "left" | "right";
 
 interface TooltipProps {
   content: string;
@@ -20,6 +22,9 @@ interface TooltipProps {
   children: ReactNode;
 }
 
+const VIEWPORT_PADDING = 6;
+const TOOLTIP_GAP = 6;
+
 export function Tooltip({
   content,
   shortcut,
@@ -30,6 +35,11 @@ export function Tooltip({
   children,
 }: TooltipProps) {
   const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ left: number; top: number } | null>(
+    null
+  );
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const tooltipRef = useRef<HTMLSpanElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tooltipId = useId();
 
@@ -52,6 +62,7 @@ export function Tooltip({
   const hide = useCallback(() => {
     clearTimer();
     setOpen(false);
+    setCoords(null);
   }, [clearTimer]);
 
   useEffect(() => {
@@ -62,17 +73,99 @@ export function Tooltip({
 
   useEffect(() => clearTimer, [clearTimer]);
 
-  const sideClass =
-    side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5";
-  const alignClass =
-    align === "start"
-      ? "left-0"
-      : align === "end"
-        ? "right-0"
-        : "left-1/2 -translate-x-1/2";
+  useLayoutEffect(() => {
+    if (!open || disabled || !content) return;
+    const triggerEl = triggerRef.current;
+    const tooltipEl = tooltipRef.current;
+    if (!triggerEl || !tooltipEl) return;
+
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const tipRect = tooltipEl.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const tipW = tipRect.width;
+    const tipH = tipRect.height;
+
+    const clampX = (x: number) => {
+      const maxX = Math.max(VIEWPORT_PADDING, vw - tipW - VIEWPORT_PADDING);
+      return Math.min(Math.max(x, VIEWPORT_PADDING), maxX);
+    };
+    const clampY = (y: number) => {
+      const maxY = Math.max(VIEWPORT_PADDING, vh - tipH - VIEWPORT_PADDING);
+      return Math.min(Math.max(y, VIEWPORT_PADDING), maxY);
+    };
+
+    const spaceBelow = vh - triggerRect.bottom - VIEWPORT_PADDING;
+    const spaceAbove = triggerRect.top - VIEWPORT_PADDING;
+    const canFitBottom = spaceBelow >= tipH + TOOLTIP_GAP;
+    const canFitTop = spaceAbove >= tipH + TOOLTIP_GAP;
+
+    let effectiveSide: TooltipSide = side;
+    if (side === "bottom" && !canFitBottom) {
+      if (canFitTop) {
+        effectiveSide = "top";
+      } else {
+        // Collapsed / very short window (e.g. 44px bar): place beside trigger horizontally.
+        const spaceLeft = triggerRect.left - VIEWPORT_PADDING;
+        const spaceRight = vw - triggerRect.right - VIEWPORT_PADDING;
+        effectiveSide = spaceLeft >= spaceRight ? "left" : "right";
+      }
+    } else if (side === "top" && !canFitTop) {
+      if (canFitBottom) {
+        effectiveSide = "bottom";
+      } else {
+        const spaceLeft = triggerRect.left - VIEWPORT_PADDING;
+        const spaceRight = vw - triggerRect.right - VIEWPORT_PADDING;
+        effectiveSide = spaceLeft >= spaceRight ? "left" : "right";
+      }
+    }
+
+    let left = VIEWPORT_PADDING;
+    let top = VIEWPORT_PADDING;
+
+    if (effectiveSide === "bottom" || effectiveSide === "top") {
+      if (align === "start") {
+        left = triggerRect.left;
+      } else if (align === "end") {
+        left = triggerRect.right - tipW;
+      } else {
+        left = triggerRect.left + triggerRect.width / 2 - tipW / 2;
+      }
+      left = clampX(left);
+      top =
+        effectiveSide === "bottom"
+          ? triggerRect.bottom + TOOLTIP_GAP
+          : triggerRect.top - tipH - TOOLTIP_GAP;
+      top = clampY(top);
+    } else {
+      left =
+        effectiveSide === "left"
+          ? triggerRect.left - tipW - TOOLTIP_GAP
+          : triggerRect.right + TOOLTIP_GAP;
+      left = clampX(left);
+      top = clampY(triggerRect.top + triggerRect.height / 2 - tipH / 2);
+    }
+
+    setCoords({ left: Math.round(left), top: Math.round(top) });
+  }, [align, content, disabled, open, shortcut, side]);
+
+  const floatingStyle: CSSProperties = coords
+    ? {
+        position: "fixed",
+        left: `${coords.left}px`,
+        top: `${coords.top}px`,
+        visibility: "visible",
+      }
+    : {
+        position: "fixed",
+        left: 0,
+        top: 0,
+        visibility: "hidden",
+      };
 
   return (
     <span
+      ref={triggerRef}
       className="relative inline-flex shrink-0"
       onMouseEnter={show}
       onMouseLeave={hide}
@@ -84,9 +177,11 @@ export function Tooltip({
       {children}
       {open && !disabled && content && (
         <span
+          ref={tooltipRef}
           id={tooltipId}
           role="tooltip"
-          className={`pointer-events-none absolute z-50 flex max-w-[230px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#26231E]/95 px-2.5 py-1 text-[11px] font-medium leading-tight text-[#FBF7EC] shadow-[0_6px_18px_rgba(24,20,14,0.28)] backdrop-blur-sm ${sideClass} ${alignClass}`}
+          style={floatingStyle}
+          className="pointer-events-none z-50 flex max-w-[min(230px,calc(100vw-12px))] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#26231E]/95 px-2.5 py-1 text-[11px] font-medium leading-tight text-[#FBF7EC] shadow-[0_6px_18px_rgba(24,20,14,0.28)] backdrop-blur-sm"
         >
           <span className="truncate">{content}</span>
           {shortcut && (
