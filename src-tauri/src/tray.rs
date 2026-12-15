@@ -240,9 +240,14 @@ pub fn prewarm_tray_menu(app: &AppHandle) {
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let tooltip = if cfg!(debug_assertions) {
+        "DayNote 便签 (开发测试)"
+    } else {
+        "DayNote 便签"
+    };
     TrayIconBuilder::new()
         .icon(tauri::include_image!("icons/32x32.png"))
-        .tooltip("DayNote 便签")
+        .tooltip(tooltip)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button,

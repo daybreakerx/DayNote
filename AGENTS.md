@@ -41,7 +41,7 @@ DayNote/
 - 前端检查与单测：`pnpm typecheck && pnpm test && pnpm build`
 - Rust 核心单测：`cargo test -p daynote-core`
 - Rust 全工作区检查：`cargo check --workspace`
-- 本地桌面开发预览（Windows / macOS）：`pnpm tauri dev`
+- 本地桌面开发预览（Windows / macOS，自动隔离至 `.daynote-dev/`，不触碰正式用户数据与系统自启注册表）：`pnpm tauri dev`（或双击 `start.cmd`；加 `--clean` 或运行 `pnpm dev:clean` 可清空测试数据）
 - 同步三处版本号（`package.json` / `tauri.conf.json` / `Cargo.toml`）：`pnpm bump <x.y.z>`
 - 本地打包 Microsoft Store MSIX：`powershell -ExecutionPolicy Bypass -File scripts/build-msix.ps1`
 

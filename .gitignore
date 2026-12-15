@@ -15,6 +15,7 @@ src-tauri/gen/schemas/
 daynote-sync-bridge/
 
 # Local test notes / user data
+.daynote-dev/
 .daynote-dev-notes/
 
 # OS & editor

@@ -11,6 +11,7 @@
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm test && pnpm build",
     "tauri": "tauri",
+    "dev:clean": "node -e \"require('fs').rmSync('.daynote-dev', { recursive: true, force: true })\"",
     "bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {

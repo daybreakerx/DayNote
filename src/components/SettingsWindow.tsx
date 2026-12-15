@@ -661,21 +661,21 @@ export function SettingsWindow() {
                 </button>
               </div>
 
-              {settings.autostartMode === "msix" &&
-                settings.autostartNote && (
-                  <div
-                    className="mt-2 rounded-lg border px-2.5 py-2"
-                    style={{
-                      backgroundColor: "rgba(255, 255, 255, 0.45)",
-                      borderColor: THEME.border,
-                    }}
+              {settings.autostartNote && (
+                <div
+                  className="mt-2 rounded-lg border px-2.5 py-2"
+                  style={{
+                    backgroundColor: "rgba(255, 255, 255, 0.45)",
+                    borderColor: THEME.border,
+                  }}
+                >
+                  <p
+                    className="text-[11px] leading-relaxed"
+                    style={{ color: THEME.muted }}
                   >
-                    <p
-                      className="text-[11px] leading-relaxed"
-                      style={{ color: THEME.muted }}
-                    >
-                      {settings.autostartNote}
-                    </p>
+                    {settings.autostartNote}
+                  </p>
+                  {settings.autostartMode === "msix" && (
                     <button
                       type="button"
                       className={`${SECONDARY_BUTTON_CLASS} mt-1.5`}
@@ -683,8 +683,9 @@ export function SettingsWindow() {
                     >
                       打开系统启动项设置
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
+              )}
 
               {autostartError && (
                 <div

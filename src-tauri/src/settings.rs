@@ -143,6 +143,8 @@ impl ShortcutCheckResult {
 struct PersistedSettings {
     notes_dir: Option<String>,
     shortcuts: ShortcutConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dev_autostart_enabled: Option<bool>,
 }
 
 pub fn resolve_notes_dir(
@@ -242,10 +244,66 @@ fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
         .unwrap_or_else(|| "failed to replace settings.json".to_string()))
 }
 
+fn is_dev_isolated_mode() -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    !matches!(
+        std::env::var("DAYNOTE_USE_PROD_DATA").ok().as_deref(),
+        Some("1" | "true" | "TRUE")
+    )
+}
+
+fn resolve_profile_paths(app: &AppHandle) -> (PathBuf, PathBuf, bool) {
+    if let Some(profile_dir) = std::env::var("DAYNOTE_PROFILE_DIR")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    {
+        return (
+            profile_dir.join("notes"),
+            profile_dir.join("settings.json"),
+            true,
+        );
+    }
+
+    if is_dev_isolated_mode() {
+        let dev_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .filter(|dir| dir.is_dir())
+            .map(|dir| dir.join(".daynote-dev"))
+            .unwrap_or_else(|| {
+                app.path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join("dev")
+            });
+        return (
+            dev_root.join("notes"),
+            dev_root.join("settings.json"),
+            true,
+        );
+    }
+
+    let default_notes_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("notes");
+    let settings_path = app
+        .path()
+        .app_config_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("settings.json");
+    (default_notes_dir, settings_path, false)
+}
+
 pub struct SettingsManager {
     settings_path: PathBuf,
     default_notes_dir: PathBuf,
     env_override_dir: Option<PathBuf>,
+    dev_isolated: bool,
     config: Mutex<PersistedSettings>,
     registered: Mutex<HashMap<Shortcut, ShortcutAction>>,
     status: Mutex<ShortcutRegistrationStatus>,
@@ -253,16 +311,7 @@ pub struct SettingsManager {
 
 impl SettingsManager {
     pub fn new(app: &AppHandle) -> Self {
-        let default_notes_dir = app
-            .path()
-            .app_data_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("notes");
-        let settings_path = app
-            .path()
-            .app_config_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("settings.json");
+        let (default_notes_dir, settings_path, dev_isolated) = resolve_profile_paths(app);
         let env_override_dir = std::env::var("DAYNOTE_DIR")
             .ok()
             .map(|value| value.trim().to_string())
@@ -273,6 +322,7 @@ impl SettingsManager {
             settings_path,
             default_notes_dir,
             env_override_dir,
+            dev_isolated,
             config: Mutex::new(config),
             registered: Mutex::new(HashMap::new()),
             status: Mutex::new(ShortcutRegistrationStatus::default()),
@@ -367,7 +417,16 @@ impl SettingsManager {
             .map(|path| path.to_string_lossy().to_string());
 
         let (autostart_supported, autostart_mode, autostart_note, autostart_enabled) =
-            if crate::platform::is_packaged_msix() {
+            if self.dev_isolated {
+                (
+                    true,
+                    AutostartMode::Registry,
+                    Some(
+                        "开发测试模式已隔离系统开机自启注册表，不会覆盖正式版配置".to_string(),
+                    ),
+                    config.dev_autostart_enabled.unwrap_or(false),
+                )
+            } else if crate::platform::is_packaged_msix() {
                 (
                     false,
                     AutostartMode::Msix,
@@ -406,6 +465,11 @@ impl SettingsManager {
     }
 
     pub fn set_autostart_enabled(&self, app: &AppHandle, enabled: bool) -> Result<(), String> {
+        if self.dev_isolated {
+            let mut next = self.config.lock().map_err(|e| e.to_string())?.clone();
+            next.dev_autostart_enabled = Some(enabled);
+            return self.save_config(next);
+        }
         if crate::platform::is_packaged_msix() {
             // MSIX packaged apps must not write the virtualized Run registry key.
             return Ok(());
@@ -853,6 +917,7 @@ mod tests {
                 show_all: None,
                 hide_all: Some("Ctrl+Alt+H".to_string()),
             },
+            dev_autostart_enabled: None,
         };
         let json = serde_json::to_string_pretty(&persisted).unwrap();
         atomic_write_text(&path, &json).expect("atomic write settings");
