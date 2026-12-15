@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { SettingsWindow } from "./components/SettingsWindow";
 import { StickyNoteWindow } from "./components/StickyNoteWindow";
+import { TrayMenuWindow } from "./components/TrayMenuWindow";
 import { UpdaterWindow } from "./components/UpdaterWindow";
 import {
   isTauriRuntime,
@@ -105,6 +107,8 @@ function NoteApp() {
           <StickyNoteWindow
             initialNote={note}
             initialDockState={initialDockState}
+            autoFocusTitle={bootstrap?.autoFocusTitle}
+            initialShortcuts={bootstrap?.shortcuts}
           />
         </div>
       </div>
@@ -115,12 +119,16 @@ function NoteApp() {
     <StickyNoteWindow
       initialNote={note}
       initialDockState={initialDockState}
+      autoFocusTitle={bootstrap?.autoFocusTitle}
+      initialShortcuts={bootstrap?.shortcuts}
     />
   );
 }
 
 export function App() {
-  if (readQueryView() === "updater") {
+  const view = readQueryView();
+
+  if (view === "updater") {
     if (isTauriRuntime()) {
       return <UpdaterWindow />;
     }
@@ -132,6 +140,33 @@ export function App() {
       </div>
     );
   }
+
+  if (view === "settings") {
+    if (isTauriRuntime()) {
+      return <SettingsWindow />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+        <div className="h-[560px] w-[520px] overflow-hidden rounded-xl shadow-xl">
+          <SettingsWindow />
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "tray") {
+    if (isTauriRuntime()) {
+      return <TrayMenuWindow />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+        <div className="h-[420px] w-[260px] overflow-hidden rounded-xl shadow-xl">
+          <TrayMenuWindow />
+        </div>
+      </div>
+    );
+  }
+
   return <NoteApp />;
 }
 

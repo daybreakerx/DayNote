@@ -1,17 +1,26 @@
 import {
   ChevronDown,
   ChevronUp,
-  Palette,
+  Lock,
+  LockOpen,
+  MoreHorizontal,
   PanelLeftClose,
   PanelRightClose,
   PanelTopClose,
   Pin,
   Plus,
   Trash2,
+  X,
 } from "lucide-react";
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
-import { noteBridge } from "../lib/bridge";
-import { extractNoteTitle } from "../lib/markdownTitle";
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import { noteBridge, settingsBridge, trayBridge } from "../lib/bridge";
 import {
   NOTE_COLORS,
   NOTE_THEMES,
@@ -21,11 +30,19 @@ import {
   type Note,
   type NoteColor,
 } from "../types/note";
+import {
+  DEFAULT_SHORTCUTS,
+  formatShortcutLabel,
+  type ShortcutConfig,
+} from "../types/settings";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { Tooltip } from "./Tooltip";
 
 interface StickyNoteWindowProps {
   initialNote: Note;
   initialDockState?: DockStatePayload;
+  autoFocusTitle?: boolean;
+  initialShortcuts?: ShortcutConfig;
 }
 
 const DOCK_EDGE_LABEL: Record<DockEdge, string> = {
@@ -34,29 +51,62 @@ const DOCK_EDGE_LABEL: Record<DockEdge, string> = {
   top: "顶部",
 };
 
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function fireAndForget(result: Promise<unknown> | void): void {
+  void Promise.resolve(result).catch(() => {});
+}
+
 export function StickyNoteWindow({
   initialNote,
   initialDockState,
+  autoFocusTitle = false,
+  initialShortcuts,
 }: StickyNoteWindowProps) {
+  const initialDockEdge: DockEdge | null =
+    initialDockState !== undefined
+      ? initialDockState.dockEdge
+      : initialNote.meta.dockEdge ?? null;
+
   const [note, setNote] = useState<Note>(initialNote);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [dockEdge, setDockEdge] = useState<DockEdge | null>(initialDockEdge);
   const [dockVisualState, setDockVisualState] = useState<DockVisualState>(
     initialDockState?.visualState ??
-      (initialNote.meta.dockEdge ? "expanded" : "normal")
+      (initialDockEdge ? "expanded" : "normal")
   );
+  const [autoHidePaused, setAutoHidePaused] = useState(
+    initialDockState?.autoHidePaused ?? false
+  );
+  const [shortcuts, setShortcuts] = useState<ShortcutConfig>(
+    initialShortcuts ?? DEFAULT_SHORTCUTS
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(Boolean(autoFocusTitle));
+  const [titleDraft, setTitleDraft] = useState(initialNote.meta.title);
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [noteTitles, setNoteTitles] = useState<string[]>([
+    initialNote.meta.title,
+  ]);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const titleErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
   const pendingContentRef = useRef<string | null>(null);
   const deletingRef = useRef(false);
   const lastActivitySentRef = useRef(0);
-  const paletteContainerRef = useRef<HTMLDivElement | null>(null);
+  const menuPopoverRef = useRef<HTMLDivElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleEditingRef = useRef(Boolean(autoFocusTitle));
   const expandedHeightRef = useRef<number>(Math.max(initialNote.meta.height, 260));
   const hasInitialDockStateRef = useRef(Boolean(initialDockState));
 
   const theme = NOTE_THEMES[note.meta.color] ?? NOTE_THEMES.yellow;
-  const dockEdge = note.meta.dockEdge ?? null;
   const btnHoverClass = theme.isDark ? "hover:bg-white/15" : "hover:bg-black/10";
   const activeBtnBg = theme.isDark
     ? "rgba(255, 255, 255, 0.18)"
@@ -71,7 +121,7 @@ export function StickyNoteWindow({
     const pending = pendingContentRef.current;
     if (pending !== null) {
       pendingContentRef.current = null;
-      void noteBridge.patchNote(note.meta.id, { content: pending });
+      fireAndForget(noteBridge.patchNote(note.meta.id, { content: pending }));
     }
   }, [note.meta.id]);
 
@@ -94,12 +144,76 @@ export function StickyNoteWindow({
         const payload = pendingContentRef.current;
         pendingContentRef.current = null;
         if (payload !== null) {
-          void noteBridge.patchNote(note.meta.id, { content: payload });
+          fireAndForget(noteBridge.patchNote(note.meta.id, { content: payload }));
         }
       }, 300);
     },
     [note.meta.id]
   );
+
+  const resetDeleteConfirm = useCallback(() => {
+    setConfirmDelete(false);
+    if (confirmTimerRef.current) {
+      clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+  }, []);
+
+  const showTitleError = useCallback((message: string) => {
+    setTitleError(message);
+    if (titleErrorTimerRef.current) {
+      clearTimeout(titleErrorTimerRef.current);
+    }
+    titleErrorTimerRef.current = setTimeout(() => {
+      titleErrorTimerRef.current = null;
+      setTitleError(null);
+    }, 2500);
+  }, []);
+
+  const refreshNoteTitles = useCallback(async () => {
+    try {
+      const notes = await noteBridge.listNotes();
+      setNoteTitles(
+        notes
+          .map((item) => item.meta.title)
+          .filter((title): title is string => Boolean(title))
+      );
+    } catch {
+      // Keep the previous title list when a transient IPC refresh fails.
+    }
+  }, []);
+
+  // Load all note titles for `[[` completion and wikilink existence styling.
+  useEffect(() => {
+    void refreshNoteTitles();
+  }, [refreshNoteTitles]);
+
+  // Keep note titles fresh when the tray menu refreshes (note created/renamed).
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+
+    fireAndForget(
+      Promise.resolve(
+        trayBridge.subscribeRefresh(() => {
+          if (!active) return;
+          void refreshNoteTitles();
+        })
+      ).then((off) => {
+        if (typeof off !== "function") return;
+        if (active) {
+          unsub = off;
+        } else {
+          off();
+        }
+      })
+    );
+
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [refreshNoteTitles]);
 
   // Flush unsaved content on window unload / component unmount
   useEffect(() => {
@@ -114,6 +228,10 @@ export function StickyNoteWindow({
         clearTimeout(confirmTimerRef.current);
         confirmTimerRef.current = null;
       }
+      if (titleErrorTimerRef.current) {
+        clearTimeout(titleErrorTimerRef.current);
+        titleErrorTimerRef.current = null;
+      }
     };
   }, [flushContentSave]);
 
@@ -122,37 +240,40 @@ export function StickyNoteWindow({
     let mounted = true;
     let unsub: (() => void) | undefined;
 
+    const applyDockState = (state: DockStatePayload) => {
+      if (!mounted || !state) return;
+      setDockEdge(state.dockEdge);
+      setDockVisualState(state.visualState);
+      setAutoHidePaused(state.autoHidePaused);
+      setNote((prev) =>
+        prev.meta.dockEdge === state.dockEdge
+          ? prev
+          : { ...prev, meta: { ...prev.meta, dockEdge: state.dockEdge } }
+      );
+    };
+
     if (!hasInitialDockStateRef.current) {
-      void noteBridge.getDockState(note.meta.id).then((state) => {
-        if (!mounted) return;
-        setDockVisualState(state.visualState);
-        setNote((prev) =>
-          prev.meta.dockEdge === state.dockEdge
-            ? prev
-            : { ...prev, meta: { ...prev.meta, dockEdge: state.dockEdge } }
-        );
-      });
+      fireAndForget(
+        Promise.resolve(noteBridge.getDockState(note.meta.id)).then(
+          applyDockState
+        )
+      );
     } else {
       hasInitialDockStateRef.current = false;
     }
 
-    void noteBridge
-      .subscribeDockState(note.meta.id, (payload) => {
-        if (!mounted) return;
-        setDockVisualState(payload.visualState);
-        setNote((prev) =>
-          prev.meta.dockEdge === payload.dockEdge
-            ? prev
-            : { ...prev, meta: { ...prev.meta, dockEdge: payload.dockEdge } }
-        );
-      })
-      .then((fn) => {
-        if (!mounted) {
-          fn();
-        } else {
+    fireAndForget(
+      Promise.resolve(
+        noteBridge.subscribeDockState(note.meta.id, applyDockState)
+      ).then((fn) => {
+        if (typeof fn !== "function") return;
+        if (mounted) {
           unsub = fn;
+        } else {
+          fn();
         }
-      });
+      })
+    );
 
     return () => {
       mounted = false;
@@ -160,30 +281,154 @@ export function StickyNoteWindow({
     };
   }, [note.meta.id]);
 
-  // Keep docked window open while palette popover is visible
+  // Keep title and content in sync with external edits (file explorer / Obsidian)
   useEffect(() => {
-    void noteBridge.notifyNoteActivity(note.meta.id, false, paletteOpen);
-  }, [note.meta.id, paletteOpen]);
+    let mounted = true;
+    let unsub: (() => void) | undefined;
 
-  // Close palette on outside click; handle Esc (close palette, or quick-hide docked note)
+    fireAndForget(
+      Promise.resolve(
+        noteBridge.subscribeNoteUpdated(note.meta.id, (payload) => {
+          if (!mounted) return;
+          setNote((prev) => {
+            const canSyncContent =
+              payload.content !== undefined &&
+              pendingContentRef.current === null &&
+              saveTimerRef.current === null;
+            const nextContent = canSyncContent
+              ? payload.content!
+              : prev.content;
+            if (
+              prev.meta.title === payload.title &&
+              prev.content === nextContent
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              meta: { ...prev.meta, title: payload.title },
+              content: nextContent,
+            };
+          });
+        })
+      ).then((fn) => {
+        if (typeof fn !== "function") return;
+        if (mounted) {
+          unsub = fn;
+        } else {
+          fn();
+        }
+      })
+    );
+
+    return () => {
+      mounted = false;
+      unsub?.();
+    };
+  }, [note.meta.id]);
+
+  // Sync global shortcuts from settings snapshot and live settings changes
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+    let updatedByEvent = false;
+
+    fireAndForget(
+      Promise.resolve(
+        settingsBridge.subscribeSettingsChanged((snapshot) => {
+          if (!active || !snapshot) return;
+          updatedByEvent = true;
+          setShortcuts(snapshot.shortcuts);
+          noteBridge.clearImageCache();
+          void refreshNoteTitles();
+        })
+      ).then((off) => {
+        if (typeof off !== "function") return;
+        if (active) {
+          unsub = off;
+        } else {
+          off();
+        }
+      })
+    );
+
+    if (!initialShortcuts) {
+      fireAndForget(
+        Promise.resolve(settingsBridge.getSettings()).then((snapshot) => {
+          if (active && snapshot && !updatedByEvent) {
+            setShortcuts(snapshot.shortcuts);
+          }
+        })
+      );
+    }
+
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [initialShortcuts, refreshNoteTitles]);
+
+  // Hold docked window open while popover menu or title editing is active
+  useEffect(() => {
+    fireAndForget(
+      noteBridge.notifyNoteActivity(
+        note.meta.id,
+        false,
+        menuOpen || editingTitle
+      )
+    );
+  }, [editingTitle, menuOpen, note.meta.id]);
+
+  // Focus and select the title input whenever title editing starts (also handles autoFocusTitle on mount)
+  useEffect(() => {
+    if (!editingTitle) return;
+    const input = titleInputRef.current;
+    if (!input) return;
+
+    input.focus();
+    input.select();
+    const raf = window.requestAnimationFrame(() => {
+      input.focus();
+      input.select();
+    });
+    const timer = setTimeout(() => {
+      if (document.activeElement !== input) {
+        input.focus();
+        input.select();
+      }
+    }, 50);
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
+  }, [editingTitle]);
+
+  // Close popover on outside click; handle Esc (close menu, cancel edit guard, or quick-hide docked note)
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
+      if (!menuOpen) return;
+      const target = e.target as Node | null;
       if (
-        paletteOpen &&
-        paletteContainerRef.current &&
-        !paletteContainerRef.current.contains(e.target as Node)
+        target &&
+        menuPopoverRef.current &&
+        !menuPopoverRef.current.contains(target) &&
+        !moreButtonRef.current?.contains(target)
       ) {
-        setPaletteOpen(false);
+        setMenuOpen(false);
+        resetDeleteConfirm();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (paletteOpen) {
-        setPaletteOpen(false);
-      } else if (confirmDelete) {
-        setConfirmDelete(false);
-      } else if (dockEdge && dockVisualState === "expanded") {
-        void noteBridge.hideDockedNote(note.meta.id);
+      if (menuOpen) {
+        setMenuOpen(false);
+        resetDeleteConfirm();
+        return;
+      }
+      if (editingTitle) return;
+      if (dockEdge && dockVisualState === "expanded") {
+        fireAndForget(noteBridge.hideDockedNote(note.meta.id));
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -192,13 +437,80 @@ export function StickyNoteWindow({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [confirmDelete, dockEdge, dockVisualState, note.meta.id, paletteOpen]);
+  }, [
+    dockEdge,
+    dockVisualState,
+    editingTitle,
+    menuOpen,
+    note.meta.id,
+    resetDeleteConfirm,
+  ]);
+
+  const beginTitleEdit = useCallback(() => {
+    titleEditingRef.current = true;
+    setTitleDraft(note.meta.title);
+    setEditingTitle(true);
+  }, [note.meta.title]);
+
+  const cancelTitleEdit = useCallback(() => {
+    titleEditingRef.current = false;
+    setTitleDraft(note.meta.title);
+    setEditingTitle(false);
+  }, [note.meta.title]);
+
+  const commitTitleEdit = useCallback(async () => {
+    if (!titleEditingRef.current) return;
+    titleEditingRef.current = false;
+    setEditingTitle(false);
+
+    const originalTitle = note.meta.title;
+    if (titleDraft.trim() === originalTitle) {
+      setTitleDraft(originalTitle);
+      return;
+    }
+
+    try {
+      const updated = await noteBridge.renameNote(note.meta.id, titleDraft);
+      setTitleDraft(updated.meta.title);
+      setTitleError(null);
+      setNote((prev) => ({
+        ...prev,
+        meta: { ...prev.meta, title: updated.meta.title },
+      }));
+      await refreshNoteTitles();
+    } catch (error) {
+      setTitleDraft(originalTitle);
+      showTitleError(getErrorMessage(error));
+    }
+  }, [
+    note.meta.id,
+    note.meta.title,
+    refreshNoteTitles,
+    showTitleError,
+    titleDraft,
+  ]);
+
+  const handleTitleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      void commitTitleEdit();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelTitleEdit();
+    }
+  };
 
   const handleNewNote = async () => {
     await noteBridge.createNote({
       color: note.meta.color,
       anchorNoteId: note.meta.id,
     });
+    await refreshNoteTitles();
   };
 
   const handleTogglePin = async () => {
@@ -210,7 +522,24 @@ export function StickyNoteWindow({
   const handleToggleDock = async () => {
     const updated = await noteBridge.toggleNoteDock(note.meta.id);
     setNote((prev) => ({ ...prev, meta: updated.meta }));
-    setDockVisualState(updated.meta.dockEdge ? "expanded" : "normal");
+    const nextEdge = updated.meta.dockEdge ?? null;
+    setDockEdge(nextEdge);
+    setDockVisualState(nextEdge ? "expanded" : "normal");
+    if (!nextEdge) {
+      setAutoHidePaused(false);
+    }
+  };
+
+  const handleToggleAutoHidePause = async () => {
+    const next = await noteBridge.toggleDockAutoHidePause(note.meta.id);
+    setAutoHidePaused(next.autoHidePaused);
+    setDockEdge(next.dockEdge);
+    setDockVisualState(next.visualState);
+    setNote((prev) =>
+      prev.meta.dockEdge === next.dockEdge
+        ? prev
+        : { ...prev, meta: { ...prev.meta, dockEdge: next.dockEdge } }
+    );
   };
 
   const handleToggleCollapse = async () => {
@@ -227,7 +556,8 @@ export function StickyNoteWindow({
   };
 
   const handleColorChange = async (color: NoteColor) => {
-    setPaletteOpen(false);
+    setMenuOpen(false);
+    resetDeleteConfirm();
     const updated = await noteBridge.patchNote(note.meta.id, { color });
     setNote((prev) => ({ ...prev, meta: updated.meta }));
   };
@@ -248,18 +578,56 @@ export function StickyNoteWindow({
       saveTimerRef.current = null;
     }
     pendingContentRef.current = null;
-    if (confirmTimerRef.current) {
-      clearTimeout(confirmTimerRef.current);
-      confirmTimerRef.current = null;
+    resetDeleteConfirm();
+    setMenuOpen(false);
+    try {
+      await noteBridge.deleteNote(note.meta.id);
+      void refreshNoteTitles();
+    } catch (error) {
+      deletingRef.current = false;
+      showTitleError(getErrorMessage(error));
     }
-    await noteBridge.deleteNote(note.meta.id);
   };
 
   const handleOpenLink = useCallback((url: string) => {
     void noteBridge.openExternalUrl(url);
   }, []);
 
-  const firstLineTitle = extractNoteTitle(note.content);
+  const handleOpenWikilink = useCallback(
+    async (target: string) => {
+      try {
+        await noteBridge.openOrCreateWikilink(target, note.meta.id);
+        await refreshNoteTitles();
+      } catch (error) {
+        showTitleError(getErrorMessage(error));
+      }
+    },
+    [note.meta.id, refreshNoteTitles, showTitleError]
+  );
+
+  const handlePasteImage = useCallback(
+    async (mimeType: string, bytes: Uint8Array): Promise<string | null> => {
+      try {
+        const result = await noteBridge.savePastedImage(mimeType, bytes);
+        return result.relPath;
+      } catch (error) {
+        showTitleError(`粘贴图片失败：${getErrorMessage(error)}`);
+        return null;
+      }
+    },
+    [showTitleError]
+  );
+
+  const handleResolveImageSrc = useCallback(
+    async (src: string): Promise<string | null> => {
+      try {
+        return await noteBridge.readNoteImage(src);
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
 
   const themeVars = {
     backgroundColor: theme.bg,
@@ -284,9 +652,13 @@ export function StickyNoteWindow({
         ? PanelTopClose
         : PanelRightClose;
 
-  const dockTitle = dockEdge
-    ? `已贴靠${DOCK_EDGE_LABEL[dockEdge]}（鼠标移开自动隐藏，点击取消贴边）`
-    : "贴边隐藏（也可直接拖至屏幕左/右/上边缘自动吸附）";
+  const dockTooltip = dockEdge
+    ? `取消${DOCK_EDGE_LABEL[dockEdge]}贴边`
+    : "贴边隐藏（可拖至边缘吸附）";
+
+  const pauseTooltip = autoHidePaused
+    ? "恢复贴边自动隐藏"
+    : "暂时不贴边隐藏（保持当前位置）";
 
   const isDockedHidden = dockVisualState === "hidden" && dockEdge !== null;
 
@@ -295,11 +667,15 @@ export function StickyNoteWindow({
       className="relative flex h-screen w-screen flex-col overflow-hidden select-none"
       style={themeVars}
     >
-      {/* Frameless drag header (double-click to collapse/expand) */}
+      <style>{`@keyframes daynote-title-error-in {
+        0% { opacity: 0; transform: translateY(-4px); }
+        100% { opacity: 1; transform: translateY(0); }
+      }`}</style>
+      {/* Frameless drag header (double-click blank area to collapse/expand) */}
       <header
         data-tauri-drag-region
         onDoubleClick={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
+          if ((e.target as HTMLElement).closest("button, input")) return;
           void handleToggleCollapse();
         }}
         className="flex h-10 shrink-0 items-center justify-between px-2"
@@ -312,122 +688,260 @@ export function StickyNoteWindow({
           data-tauri-drag-region
           className="flex min-w-0 flex-1 items-center gap-1 pr-2"
         >
-          <button
-            type="button"
-            onClick={() => void handleNewNote()}
-            title="新建便签 (Ctrl+Alt+N)"
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${btnHoverClass}`}
+          <Tooltip
+            content="新建便签"
+            shortcut={formatShortcutLabel(shortcuts.newNote)}
+            align="start"
           >
-            <Plus className="h-4 w-4" />
-          </button>
-          {note.meta.collapsed && (
-            <span
-              data-tauri-drag-region
-              className="truncate text-xs font-medium opacity-80"
+            <button
+              type="button"
+              aria-label="新建便签"
+              onClick={() => void handleNewNote()}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${btnHoverClass}`}
             >
-              {firstLineTitle}
-            </span>
+              <Plus className="h-4 w-4" />
+            </button>
+          </Tooltip>
+
+          {editingTitle ? (
+            <input
+              ref={titleInputRef}
+              type="text"
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => void commitTitleEdit()}
+              onKeyDown={handleTitleKeyDown}
+              onMouseDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              aria-label="便签标题"
+              className="h-6 min-w-0 max-w-[180px] flex-1 rounded-md border px-1.5 text-xs font-medium outline-none"
+              style={{
+                backgroundColor: theme.isDark
+                  ? "rgba(255, 255, 255, 0.12)"
+                  : "rgba(255, 255, 255, 0.62)",
+                borderColor: theme.accent,
+                color: theme.text,
+              }}
+            />
+          ) : (
+            <div
+              data-tauri-drag-region
+              className="flex min-w-0 flex-1 items-center [&>span]:min-w-0 [&>span]:flex-1"
+            >
+              <Tooltip
+                content="点击重命名"
+                align="start"
+                disabled={editingTitle}
+              >
+                <button
+                  type="button"
+                  aria-label="点击重命名"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    beginTitleEdit();
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className={`block w-full min-w-0 truncate rounded-md px-1.5 py-0.5 text-left text-xs font-medium transition ${
+                    theme.isDark ? "hover:bg-white/12" : "hover:bg-black/8"
+                  }`}
+                  style={{ color: theme.text }}
+                >
+                  <span className="block truncate text-xs font-medium">
+                    {note.meta.title}
+                  </span>
+                </button>
+              </Tooltip>
+            </div>
           )}
         </div>
 
-        <div
-          ref={paletteContainerRef}
-          className="relative flex shrink-0 items-center gap-0.5"
-        >
-          <button
-            type="button"
-            onClick={() => setPaletteOpen((v) => !v)}
-            title="切换便签配色"
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
-            style={{
-              backgroundColor: paletteOpen ? activeBtnBg : undefined,
-            }}
-          >
-            <Palette className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleToggleDock()}
-            title={dockTitle}
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
-            style={{
-              backgroundColor: dockEdge ? activeBtnBg : undefined,
-            }}
-          >
-            <DockIcon className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleTogglePin()}
-            title={note.meta.pinned ? "取消置顶" : "窗口置顶"}
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
-            style={{
-              backgroundColor: note.meta.pinned ? activeBtnBg : undefined,
-            }}
-          >
-            <Pin
-              className="h-3.5 w-3.5"
+        <div className="relative flex shrink-0 items-center gap-0.5">
+          <Tooltip content={dockTooltip}>
+            <button
+              type="button"
+              aria-label={dockTooltip}
+              onClick={() => void handleToggleDock()}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
               style={{
-                transform: note.meta.pinned ? "rotate(0deg)" : "rotate(45deg)",
+                backgroundColor: dockEdge ? activeBtnBg : undefined,
               }}
-            />
-          </button>
+            >
+              <DockIcon className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
 
-          <button
-            type="button"
-            onClick={() => void handleToggleCollapse()}
-            title={note.meta.collapsed ? "展开便签" : "折叠便签"}
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
-          >
-            {note.meta.collapsed ? (
-              <ChevronDown className="h-4 w-4" />
-            ) : (
-              <ChevronUp className="h-4 w-4" />
-            )}
-          </button>
+          {dockEdge !== null && (
+            <Tooltip content={pauseTooltip}>
+              <button
+                type="button"
+                aria-label={pauseTooltip}
+                onClick={() => void handleToggleAutoHidePause()}
+                className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+                style={{
+                  backgroundColor: autoHidePaused ? activeBtnBg : undefined,
+                  color: autoHidePaused ? theme.accent : undefined,
+                }}
+              >
+                {autoHidePaused ? (
+                  <Lock className="h-3.5 w-3.5" />
+                ) : (
+                  <LockOpen className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </Tooltip>
+          )}
 
-          <button
-            type="button"
-            onClick={() => void handleDelete()}
-            title={confirmDelete ? "再次点击确认删除" : "删除便签"}
-            className="flex h-7 items-center justify-center rounded-md px-1.5 text-xs transition hover:bg-red-500/20"
-            style={{
-              color: confirmDelete ? "#EF4444" : undefined,
-            }}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            {confirmDelete && <span className="ml-1 font-medium">确认</span>}
-          </button>
+          <Tooltip content={note.meta.pinned ? "取消置顶" : "窗口置顶"}>
+            <button
+              type="button"
+              aria-label={note.meta.pinned ? "取消置顶" : "窗口置顶"}
+              onClick={() => void handleTogglePin()}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+              style={{
+                backgroundColor: note.meta.pinned ? activeBtnBg : undefined,
+              }}
+            >
+              <Pin
+                className="h-3.5 w-3.5"
+                style={{
+                  transform: note.meta.pinned ? "rotate(0deg)" : "rotate(45deg)",
+                }}
+              />
+            </button>
+          </Tooltip>
 
-          {paletteOpen && (
+          <Tooltip content={note.meta.collapsed ? "展开便签" : "折叠便签"}>
+            <button
+              type="button"
+              aria-label={note.meta.collapsed ? "展开便签" : "折叠便签"}
+              onClick={() => void handleToggleCollapse()}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+            >
+              {note.meta.collapsed ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronUp className="h-4 w-4" />
+              )}
+            </button>
+          </Tooltip>
+
+          <Tooltip content="更多选项" disabled={menuOpen}>
+            <button
+              ref={moreButtonRef}
+              type="button"
+              aria-label="更多选项"
+              onClick={() => {
+                if (menuOpen) {
+                  setMenuOpen(false);
+                  resetDeleteConfirm();
+                } else {
+                  setMenuOpen(true);
+                }
+              }}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+              style={{
+                backgroundColor: menuOpen ? activeBtnBg : undefined,
+              }}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+
+          <Tooltip content="隐藏便签" align="end">
+            <button
+              type="button"
+              aria-label="隐藏便签"
+              onClick={() => {
+                flushContentSave();
+                fireAndForget(noteBridge.hideNote(note.meta.id));
+              }}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </Tooltip>
+
+          {menuOpen && (
             <div
-              className="absolute right-0 top-9 z-30 flex items-center gap-1.5 rounded-lg p-2 shadow-lg"
+              ref={menuPopoverRef}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="absolute right-0 top-9 z-30 w-44 rounded-xl p-2 shadow-xl"
               style={{
                 backgroundColor: theme.bg,
                 border: `1px solid ${theme.border}`,
+                color: theme.text,
               }}
             >
-              {NOTE_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  title={NOTE_THEMES[c].label}
-                  onClick={() => void handleColorChange(c)}
-                  className="h-5 w-5 rounded-full transition hover:scale-110"
-                  style={{
-                    backgroundColor: NOTE_THEMES[c].swatch,
-                    outline:
-                      c === note.meta.color ? `2px solid ${theme.text}` : "none",
-                    outlineOffset: "1px",
-                  }}
-                />
-              ))}
+              <div
+                className="px-1 pb-1.5 text-[10px] font-medium"
+                style={{ color: theme.muted }}
+              >
+                主题颜色
+              </div>
+              <div className="flex items-center justify-between gap-1 px-1 pb-2">
+                {NOTE_COLORS.map((color) => (
+                  <Tooltip
+                    key={color}
+                    content={NOTE_THEMES[color].label}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      aria-label={NOTE_THEMES[color].label}
+                      onClick={() => void handleColorChange(color)}
+                      className="h-5 w-5 rounded-full transition hover:scale-110"
+                      style={{
+                        backgroundColor: NOTE_THEMES[color].swatch,
+                        outline:
+                          color === note.meta.color
+                            ? `2px solid ${theme.text}`
+                            : "none",
+                        outlineOffset: "1px",
+                      }}
+                    />
+                  </Tooltip>
+                ))}
+              </div>
+              <div
+                className="my-1 h-px"
+                style={{ backgroundColor: theme.border }}
+              />
+              <button
+                type="button"
+                onClick={() => void handleDelete()}
+                className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                  confirmDelete
+                    ? "bg-red-500/15 text-red-500 hover:bg-red-500/20"
+                    : theme.isDark
+                      ? "hover:bg-white/10"
+                      : "hover:bg-black/8"
+                }`}
+                style={{
+                  color: confirmDelete ? "#EF4444" : theme.text,
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {confirmDelete ? "再次点击确认删除" : "删除便签"}
+                </span>
+              </button>
             </div>
           )}
         </div>
       </header>
+
+      {titleError && (
+        <div
+          role="alert"
+          className="pointer-events-none absolute left-2 right-2 top-10 z-40 truncate rounded-md border border-red-300 bg-red-50/95 px-2.5 py-1 text-[11px] font-medium text-red-600 shadow-md"
+          style={{
+            animation: "daynote-title-error-in 140ms ease-out",
+          }}
+        >
+          {titleError}
+        </div>
+      )}
 
       {/* Keep MarkdownEditor mounted even when collapsed or docked-hidden to preserve undo history & scroll */}
       <main
@@ -440,6 +954,10 @@ export function StickyNoteWindow({
           value={note.content}
           onChange={scheduleContentSave}
           onOpenLink={handleOpenLink}
+          onOpenWikilink={handleOpenWikilink}
+          noteTitles={noteTitles}
+          onPasteImage={handlePasteImage}
+          resolveImageSrc={handleResolveImageSrc}
         />
       </main>
 

@@ -19,10 +19,7 @@ body,
 
 /* CodeMirror 6 Obsidian Live Preview styling */
 .daynote-editor {
-  --dn-code-bg: rgba(0, 0, 0, 0.08);
-  --dn-quote-border: rgba(0, 0, 0, 0.22);
-  --dn-scrollbar: rgba(0, 0, 0, 0.16);
-  --dn-accent: #e8844e;
+  position: relative;
 }
 
 .daynote-editor .cm-editor {
@@ -78,13 +75,13 @@ body,
 .daynote-editor .cm-lp-code {
   font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
   font-size: 0.88em;
-  background-color: var(--dn-code-bg);
+  background-color: var(--dn-code-bg, rgba(0, 0, 0, 0.08));
   border-radius: 4px;
   padding: 1px 4px;
 }
 
 .daynote-editor .cm-lp-quote {
-  border-left: 3px solid var(--dn-quote-border);
+  border-left: 3px solid var(--dn-quote-border, rgba(0, 0, 0, 0.22));
   padding-left: 10px;
   opacity: 0.86;
 }
@@ -100,12 +97,439 @@ body,
   vertical-align: middle;
   margin-right: 6px;
   cursor: pointer;
-  accent-color: var(--dn-accent);
+  accent-color: var(--dn-accent, #e8844e);
 }
 
 .daynote-editor .cm-lp-task-done {
   text-decoration: line-through;
   opacity: 0.58;
+}
+
+/* YAML Frontmatter properties card */
+.daynote-editor .cm-lp-frontmatter-card {
+  margin: 0 0 12px;
+  padding: 10px 12px 11px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, currentColor 5%, transparent),
+    color-mix(in srgb, currentColor 3%, transparent)
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, currentColor 5%, transparent);
+  cursor: text;
+  font-size: 12.5px;
+  line-height: 1.5;
+  user-select: none;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.daynote-editor .cm-lp-frontmatter-card:hover {
+  border-color: color-mix(in srgb, currentColor 16%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.daynote-editor .cm-lp-frontmatter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+  margin-bottom: 6px;
+}
+
+.daynote-editor .cm-lp-frontmatter-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  opacity: 0.72;
+}
+
+.daynote-editor .cm-lp-frontmatter-title::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dn-accent, #e8844e);
+  box-shadow: 0 0 0 3px
+    color-mix(in srgb, var(--dn-accent, #e8844e) 16%, transparent);
+}
+
+.daynote-editor .cm-lp-frontmatter-hint {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--dn-accent, #e8844e);
+  opacity: 0;
+  transform: translateX(3px);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+.daynote-editor .cm-lp-frontmatter-card:hover .cm-lp-frontmatter-hint {
+  opacity: 0.85;
+  transform: translateX(0);
+}
+
+.daynote-editor .cm-lp-frontmatter-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.daynote-editor .cm-lp-frontmatter-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 20px;
+}
+
+.daynote-editor .cm-lp-frontmatter-key {
+  flex: 0 0 auto;
+  min-width: 60px;
+  max-width: 42%;
+  padding-top: 1px;
+  font-size: 11.5px;
+  font-weight: 500;
+  opacity: 0.58;
+  overflow-wrap: anywhere;
+}
+
+.daynote-editor .cm-lp-frontmatter-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.daynote-editor .cm-lp-frontmatter-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  font-weight: 500;
+  color: color-mix(in srgb, currentColor 86%, var(--dn-accent, #e8844e));
+  background: color-mix(in srgb, var(--dn-accent, #e8844e) 13%, transparent);
+  border: 1px solid
+    color-mix(in srgb, var(--dn-accent, #e8844e) 22%, transparent);
+}
+
+.daynote-editor .cm-lp-frontmatter-bool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px 1px 3px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.daynote-editor .cm-lp-frontmatter-bool-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 700;
+  color: transparent;
+  background: transparent;
+}
+
+.daynote-editor .cm-lp-frontmatter-bool[data-value="true"] {
+  color: color-mix(in srgb, currentColor 90%, var(--dn-accent, #e8844e));
+  background: color-mix(in srgb, var(--dn-accent, #e8844e) 10%, transparent);
+  border-color: color-mix(
+    in srgb,
+    var(--dn-accent, #e8844e) 26%,
+    transparent
+  );
+}
+
+.daynote-editor
+  .cm-lp-frontmatter-bool[data-value="true"]
+  .cm-lp-frontmatter-bool-box {
+  background: var(--dn-accent, #e8844e);
+  border-color: transparent;
+  color: #fff;
+}
+
+.daynote-editor .cm-lp-frontmatter-bool[data-value="false"] {
+  opacity: 0.72;
+}
+
+.daynote-editor .cm-lp-frontmatter-muted {
+  opacity: 0.45;
+}
+
+.daynote-editor .cm-lp-frontmatter-complex {
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 0.86em;
+  opacity: 0.72;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.daynote-editor .cm-lp-frontmatter-empty {
+  padding: 3px 0 1px;
+  font-size: 11.5px;
+  font-style: italic;
+  opacity: 0.48;
+}
+
+.daynote-editor .cm-lp-frontmatter-wikilink {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 7px;
+  color: var(--dn-accent, #e8844e);
+  background: color-mix(in srgb, var(--dn-accent, #e8844e) 11%, transparent);
+  border: 1px solid
+    color-mix(in srgb, var(--dn-accent, #e8844e) 22%, transparent);
+  font-weight: 500;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.daynote-editor .cm-lp-frontmatter-wikilink:hover {
+  background: color-mix(in srgb, var(--dn-accent, #e8844e) 20%, transparent);
+  border-color: color-mix(in srgb, var(--dn-accent, #e8844e) 34%, transparent);
+}
+
+/* Frontmatter raw YAML editing state */
+.daynote-editor .cm-lp-frontmatter-raw-line {
+  background-color: color-mix(in srgb, currentColor 5%, transparent);
+  box-shadow: inset 2px 0 0
+    color-mix(in srgb, var(--dn-accent, #e8844e) 32%, transparent);
+}
+
+.daynote-editor .cm-lp-frontmatter-delim {
+  background-color: color-mix(in srgb, var(--dn-accent, #e8844e) 9%, transparent);
+  color: color-mix(in srgb, currentColor 55%, var(--dn-accent, #e8844e));
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+
+.daynote-editor .cm-lp-frontmatter-key-source {
+  color: color-mix(in srgb, currentColor 62%, var(--dn-accent, #e8844e));
+  font-weight: 600;
+}
+
+/* Inline image previews (pasted images & Obsidian embeds) */
+.daynote-editor .cm-lp-image-wrap {
+  display: block;
+  margin: 6px 0;
+  max-width: 100%;
+  cursor: pointer;
+  user-select: none;
+}
+
+.daynote-editor .cm-lp-image-wrap img {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  border-radius: 8px;
+  object-fit: contain;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.12),
+    0 0 0 1px color-mix(in srgb, currentColor 8%, transparent);
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.daynote-editor .cm-lp-image-wrap:hover img {
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.16),
+    0 0 0 1px color-mix(in srgb, var(--dn-accent, #e8844e) 32%, transparent);
+}
+
+.daynote-editor .cm-lp-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  background-color: color-mix(in srgb, currentColor 5%, transparent);
+  color: color-mix(in srgb, currentColor 52%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+}
+
+.daynote-editor .cm-lp-image-wrap.is-loading .cm-lp-image-placeholder {
+  background-image: linear-gradient(
+    100deg,
+    color-mix(in srgb, currentColor 3%, transparent) 20%,
+    color-mix(in srgb, currentColor 11%, transparent) 40%,
+    color-mix(in srgb, currentColor 3%, transparent) 60%
+  );
+  background-size: 220% 100%;
+  animation: dn-image-loading 1.35s ease-in-out infinite;
+}
+
+@keyframes dn-image-loading {
+  from {
+    background-position: 180% 0;
+  }
+  to {
+    background-position: -40% 0;
+  }
+}
+
+.daynote-editor .cm-lp-image-error {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  color: color-mix(in srgb, currentColor 46%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* Obsidian wikilinks */
+.daynote-editor .cm-lp-wikilink {
+  color: var(--dn-accent, #e8844e);
+  text-decoration-line: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: color-mix(
+    in srgb,
+    var(--dn-accent, #e8844e) 62%,
+    transparent
+  );
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2.5px;
+  border-radius: 3px;
+  padding: 0 1px;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.daynote-editor .cm-lp-wikilink:hover {
+  background-color: color-mix(
+    in srgb,
+    var(--dn-accent, #e8844e) 14%,
+    transparent
+  );
+}
+
+.daynote-editor .cm-lp-wikilink-missing {
+  opacity: 0.72;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(
+    in srgb,
+    var(--dn-accent, #e8844e) 45%,
+    transparent
+  );
+}
+
+/* `[[` wikilink completion popup */
+.daynote-editor .cm-wikilink-complete {
+  position: absolute;
+  z-index: 40;
+  min-width: 194px;
+  max-width: 244px;
+  padding: 5px;
+  border-radius: 12px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.18),
+    0 2px 6px rgba(0, 0, 0, 0.1),
+    inset 0 1px 0 color-mix(in srgb, currentColor 8%, transparent);
+  backdrop-filter: blur(16px) saturate(1.25);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  animation: dn-wikilink-pop 110ms ease-out;
+}
+
+@keyframes dn-wikilink-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.daynote-editor .cm-wikilink-complete-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 90ms ease;
+}
+
+.daynote-editor .cm-wikilink-complete-item.is-active {
+  background: color-mix(in srgb, var(--dn-accent, #e8844e) 16%, transparent);
+}
+
+.daynote-editor .cm-wikilink-complete-icon {
+  flex: 0 0 auto;
+  width: 14px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--dn-accent, #e8844e);
+  opacity: 0.78;
+}
+
+.daynote-editor .cm-wikilink-complete-item.is-new .cm-wikilink-complete-label {
+  color: var(--dn-accent, #e8844e);
+  font-weight: 550;
+}
+
+.daynote-editor .cm-wikilink-complete-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Subtle scrollbar */
@@ -114,6 +538,6 @@ body,
 }
 
 .daynote-editor ::-webkit-scrollbar-thumb {
-  background: var(--dn-scrollbar);
+  background: var(--dn-scrollbar, rgba(0, 0, 0, 0.16));
   border-radius: 9999px;
 }

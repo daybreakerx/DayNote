@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 use tauri::WebviewWindow;
 
@@ -15,4 +16,20 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn is_packaged_msix() -> bool {
+    false
+}
+
+pub fn open_system_startup_settings() -> Result<(), String> {
+    Ok(())
 }

@@ -1,11 +1,14 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 
 use tauri::WebviewWindow;
 
 const VK_LBUTTON: i32 = 0x01;
 const SW_SHOWNORMAL: i32 = 1;
+const ERROR_SUCCESS: i32 = 0;
+const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 
 #[link(name = "user32")]
 extern "system" {
@@ -24,8 +27,20 @@ extern "system" {
     ) -> usize;
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentPackageFullName(
+        package_full_name_length: *mut u32,
+        package_full_name: *mut u16,
+    ) -> i32;
+}
+
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+fn path_to_wide_null(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
@@ -38,14 +53,13 @@ pub fn is_primary_mouse_down() -> bool {
     unsafe { ((GetAsyncKeyState(VK_LBUTTON) as u16) & 0x8000) != 0 }
 }
 
-pub fn open_external_url(url: &str) -> Result<(), String> {
+fn shell_open(file_wide: &[u16]) -> Result<(), String> {
     let op = to_wide_null("open");
-    let file = to_wide_null(url);
     let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
             op.as_ptr(),
-            file.as_ptr(),
+            file_wide.as_ptr(),
             ptr::null(),
             ptr::null(),
             SW_SHOWNORMAL,
@@ -56,4 +70,32 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     } else {
         Err(format!("ShellExecuteW failed with code {result}"))
     }
+}
+
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    shell_open(&to_wide_null(url))
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    shell_open(&path_to_wide_null(path))
+}
+
+/// Detects whether the current process is running inside an MSIX package by querying
+/// `GetCurrentPackageFullName`. `ERROR_SUCCESS` (0) means the process has package identity.
+pub fn is_packaged_msix() -> bool {
+    let mut length: u32 = 0;
+    let status = unsafe { GetCurrentPackageFullName(&mut length, ptr::null_mut()) };
+    if status == ERROR_SUCCESS {
+        return true;
+    }
+    if status == ERROR_INSUFFICIENT_BUFFER && length > 0 {
+        let mut buffer = vec![0u16; length as usize];
+        let status = unsafe { GetCurrentPackageFullName(&mut length, buffer.as_mut_ptr()) };
+        return status == ERROR_SUCCESS;
+    }
+    false
+}
+
+pub fn open_system_startup_settings() -> Result<(), String> {
+    shell_open(&to_wide_null("ms-settings:startupapps"))
 }

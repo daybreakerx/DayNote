@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use tauri::WebviewWindow;
 
 #[cfg(target_os = "windows")]
@@ -67,4 +69,58 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     }
     #[allow(unreachable_code)]
     Err("Unsupported platform".to_string())
+}
+
+/// Opens a local file/directory path with the system default file manager.
+pub fn open_path(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::open_path(path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::open_path(path);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::open_path(path);
+    }
+    #[allow(unreachable_code)]
+    Err("Unsupported platform".to_string())
+}
+
+/// Returns true when running as a packaged Microsoft Store (MSIX) app on Windows.
+pub fn is_packaged_msix() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::is_packaged_msix();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::is_packaged_msix();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::is_packaged_msix();
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Opens the OS "startup apps" settings page where supported.
+pub fn open_system_startup_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::open_system_startup_settings();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::open_system_startup_settings();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::open_system_startup_settings();
+    }
+    #[allow(unreachable_code)]
+    Ok(())
 }

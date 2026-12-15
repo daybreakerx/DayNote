@@ -14,10 +14,12 @@ export interface DockStatePayload {
   noteId: string;
   dockEdge: DockEdge | null;
   visualState: DockVisualState;
+  autoHidePaused: boolean;
 }
 
 export interface NoteMeta {
   id: string;
+  title: string;
   x: number;
   y: number;
   width: number;
@@ -36,7 +38,14 @@ export interface Note {
   content: string;
 }
 
+export interface NoteUpdatedPayload {
+  noteId: string;
+  title: string;
+  content?: string;
+}
+
 export interface CreateNoteInput {
+  title?: string;
   content?: string;
   color?: NoteColor;
   x?: number;

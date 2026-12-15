@@ -8,10 +8,10 @@ use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuild
 
 use crate::dock::{
     clamp_window_to_monitors, compute_expanded_position, read_all_monitor_work_areas,
-    read_window_and_work_area, read_window_rect, DockManager, DockStatePayload, DockVisualState,
-    RectPx,
+    read_window_and_work_area, read_window_rect, DockManager, DockStatePayload, RectPx,
 };
 use crate::platform;
+use crate::settings::{current_shortcuts, ShortcutConfig};
 
 const REVEAL_FALLBACK_TIMEOUT_MS: u64 = 1500;
 
@@ -20,6 +20,8 @@ const REVEAL_FALLBACK_TIMEOUT_MS: u64 = 1500;
 struct WindowBootstrapPayload<'a> {
     note: &'a Note,
     dock_state: DockStatePayload,
+    auto_focus_title: bool,
+    shortcuts: ShortcutConfig,
 }
 
 pub fn window_label_for_note(id: &str) -> String {
@@ -43,18 +45,18 @@ fn escape_js_json(json: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-fn build_bootstrap_script(note: &Note, bg_hex: &str) -> String {
+fn build_bootstrap_script(
+    note: &Note,
+    bg_hex: &str,
+    dock_state: DockStatePayload,
+    auto_focus_title: bool,
+    shortcuts: ShortcutConfig,
+) -> String {
     let payload = WindowBootstrapPayload {
         note,
-        dock_state: DockStatePayload {
-            note_id: note.meta.id.clone(),
-            dock_edge: note.meta.dock_edge,
-            visual_state: if note.meta.dock_edge.is_some() {
-                DockVisualState::Expanded
-            } else {
-                DockVisualState::Normal
-            },
-        },
+        dock_state,
+        auto_focus_title,
+        shortcuts,
     };
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     let safe_json = escape_js_json(&json);
@@ -94,7 +96,7 @@ pub fn reveal_window_once(app: &AppHandle, note_id: &str, focus: bool) {
     dock_manager.mark_revealed(note_id, rect);
 }
 
-pub fn open_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
+pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) -> Result<(), String> {
     let label = window_label_for_note(&note.meta.id);
     if app.get_webview_window(&label).is_some() {
         reveal_window_once(app, &note.meta.id, true);
@@ -110,7 +112,6 @@ pub fn open_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
     };
     let effective_topmost = note.meta.pinned || note.meta.dock_edge.is_some();
     let (bg_color, bg_hex) = note_background_color(note.meta.color);
-    let bootstrap_script = build_bootstrap_script(note, bg_hex);
 
     // Register before `build()` so an early frontend `reveal_note_window` IPC can never
     // race ahead of registration; clean up if `build()` fails.
@@ -122,6 +123,10 @@ pub fn open_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
         note.meta.collapsed,
         None,
     );
+    let dock_state = dock_manager.get_dock_state(&note.meta.id);
+    let shortcuts = current_shortcuts(app);
+    let bootstrap_script =
+        build_bootstrap_script(note, bg_hex, dock_state, auto_focus_title, shortcuts);
 
     let window = match WebviewWindowBuilder::new(app, &label, url)
         .title("DayNote")
@@ -183,13 +188,19 @@ pub fn open_note_window(app: &AppHandle, note: &Note) -> Result<(), String> {
         _ => {}
     });
 
+    if auto_focus_title {
+        // Newly created notes appear immediately at the front with keyboard focus.
+        reveal_window_once(app, &note.meta.id, true);
+    }
+
     // Safety fallback: guarantee the window becomes visible even if frontend reveal never fires.
     let fallback_app = app.clone();
     let fallback_id = note.meta.id.clone();
+    let fallback_focus = auto_focus_title;
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(REVEAL_FALLBACK_TIMEOUT_MS));
         if !fallback_app.state::<DockManager>().is_revealed(&fallback_id) {
-            reveal_window_once(&fallback_app, &fallback_id, false);
+            reveal_window_once(&fallback_app, &fallback_id, fallback_focus);
         }
     });
 
@@ -200,5 +211,28 @@ pub fn close_note_window(app: &AppHandle, id: &str) {
     let label = window_label_for_note(id);
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.close();
+    }
+}
+
+/// Closes every open `note-*` window and clears `DockManager` runtime state.
+pub fn close_all_note_windows(app: &AppHandle) {
+    let labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| label.starts_with("note-"))
+        .cloned()
+        .collect();
+    for label in labels {
+        if let Some(id) = label.strip_prefix("note-") {
+            if let Some(dock) = app.try_state::<DockManager>() {
+                dock.unregister_window(id);
+            }
+        }
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.close();
+        }
+    }
+    if let Some(dock) = app.try_state::<DockManager>() {
+        dock.clear_all();
     }
 }

@@ -10,4 +10,8 @@ pub enum CoreError {
     InvalidId(String),
     #[error("Note not found: {0}")]
     NotFound(String),
+    #[error("便签名称无效：{0}")]
+    InvalidTitle(String),
+    #[error("已存在同名便签：{0}")]
+    DuplicateTitle(String),
 }

@@ -2,23 +2,27 @@
 
 ## 项目概览
 
-**DayNote** 是一款基于 **Tauri v2 + React 19 + CodeMirror 6** 的本地桌面多浮窗自由贴纸便签应用，以**本地 Markdown 目录**为唯一数据真源（YAML Frontmatter 存储窗口几何与样式状态，正文为纯 Markdown，天然兼容 Obsidian / Git）。
+**DayNote** 是一款基于 **Tauri v2 + React 19 + CodeMirror 6** 的本地桌面多浮窗自由贴纸便签应用，以**本地纯净 Markdown 目录**为唯一数据真源（窗口几何与样式状态解耦至隐藏目录 `.daynote/meta.json` 并通过 OS FileId + 内容哈希追踪重命名，`.md` 正文与用户自定义 YAML Frontmatter 零污染、天然兼容 Obsidian 双链/图片与 Git）。
 
 ## 仓库结构
 
 ```text
 DayNote/
 ├── crates/
-│   └── daynote-core/          # 纯 Rust 核心库：Markdown + YAML Frontmatter 读写、原子保存、数据模型（零 GUI 依赖）
-├── src-tauri/                 # Tauri v2 薄壳：多浮窗管理、系统托盘、全局快捷键、应用内更新、平台隔离层
-│   ├── capabilities/          # 窗口权限清单（default.json 便签窗口 / updater.json 独立更新浮窗）
+│   └── daynote-core/          # 纯 Rust 核心库：纯净 Markdown 读写、.daynote/meta.json 外部元数据、三层重命名追踪与图片资产存储（零 GUI 依赖）
+├── src-tauri/                 # Tauri v2 薄壳：多浮窗管理、自定义托盘面板、动态全局快捷键、设置管理、文件监听、应用内更新、平台隔离层
+│   ├── capabilities/          # 窗口权限清单（default.json 便签 / updater.json 更新 / settings.json 设置 / tray.json 托盘菜单）
+│   ├── nsis/                  # NSIS 中文安装向导品牌配图与钩子脚本
 │   └── src/
-│       ├── platform/          # windows.rs / macos.rs / linux.rs 按平台隔离窗口特效与置顶/贴桌面行为
+│       ├── platform/          # windows.rs / macos.rs / linux.rs 按平台隔离窗口行为、MSIX 识别与系统入口
+│       ├── settings.rs        # 设置持久化、数据目录切换、开机自启与动态全局快捷键冲突检测
+│       ├── tray.rs            # 自定义无边框托盘弹出面板与隐藏便签快速恢复
+│       ├── watcher.rs         # 数据目录实时监听与外部重命名同步
 │       └── updater.rs         # tauri-plugin-updater 状态机、30s 超时防重入检查、独立更新浮窗与进度事件
 ├── src/                       # React 19 + TypeScript + Tailwind + CodeMirror 6 (Obsidian Live Preview)
-│   ├── components/            # StickyNoteWindow / MarkdownEditor / UpdaterWindow（?view=updater）
-│   ├── lib/bridge/            # Tauri IPC 抽象层（noteBridge / updaterBridge，含浏览器 Mock 降级）
-│   └── editor/                # CodeMirror 6 实时预览插件与样式
+│   ├── components/            # StickyNoteWindow / MarkdownEditor / SettingsWindow / TrayMenuWindow / UpdaterWindow / Tooltip
+│   ├── lib/bridge/            # Tauri IPC 抽象层（noteBridge / settingsBridge / trayBridge / updaterBridge，含浏览器 Mock 降级）
+│   └── editor/                # CodeMirror 6 实时预览（含 YAML Frontmatter 属性卡片、Obsidian 双链与内联图片预览）
 ├── packaging/
 │   └── msix/                  # Microsoft Store MSIX 清单模板（AppxManifest.xml）与规范图标资产
 ├── bucket/

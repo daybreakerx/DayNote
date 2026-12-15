@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use daynote_core::DockEdge;
+use daynote_core::{DockEdge, Note};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
@@ -28,6 +28,9 @@ const ANIM_STEPS: usize = 12;
 const ANIM_STEP_MS: u64 = 13;
 const POST_ANIM_IGNORE_MS: u64 = 200;
 const POST_REVEAL_IGNORE_MS: u64 = 500;
+pub const NEW_NOTE_GAP_LOGICAL: f64 = 16.0;
+pub const NEW_NOTE_DOCK_MARGIN_LOGICAL: f64 = 48.0;
+const NEW_NOTE_GRID_STEP_LOGICAL: f64 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,6 +46,7 @@ pub struct DockStatePayload {
     pub note_id: String,
     pub dock_edge: Option<DockEdge>,
     pub visual_state: DockVisualState,
+    pub auto_hide_paused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,238 @@ impl RectPx {
     pub fn bottom(&self) -> i32 {
         self.y + self.height
     }
+}
+
+pub fn should_expand_after_pause_toggle(payload: &DockStatePayload) -> bool {
+    payload.auto_hide_paused
+        && payload.visual_state == DockVisualState::Hidden
+        && payload.dock_edge.is_some()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogicalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl LogicalRect {
+    pub fn right(&self) -> f64 {
+        self.x + self.width
+    }
+
+    pub fn bottom(&self) -> f64 {
+        self.y + self.height
+    }
+}
+
+fn rects_overlap(a: LogicalRect, b: LogicalRect) -> bool {
+    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
+
+fn overlaps_any(rect: LogicalRect, existing: &[LogicalRect]) -> bool {
+    existing.iter().any(|other| rects_overlap(rect, *other))
+}
+
+fn overlap_area(a: LogicalRect, b: LogicalRect) -> f64 {
+    let overlap_w = (a.right().min(b.right()) - a.x.max(b.x)).max(0.0);
+    let overlap_h = (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0.0);
+    overlap_w * overlap_h
+}
+
+fn compute_safe_bounds(
+    work_area: LogicalRect,
+    width: f64,
+    height: f64,
+    dockable_edges: &[DockEdge],
+) -> (f64, f64, f64, f64) {
+    let left_margin = if dockable_edges.contains(&DockEdge::Left) {
+        NEW_NOTE_DOCK_MARGIN_LOGICAL
+    } else {
+        0.0
+    };
+    let right_margin = if dockable_edges.contains(&DockEdge::Right) {
+        NEW_NOTE_DOCK_MARGIN_LOGICAL
+    } else {
+        0.0
+    };
+    let top_margin = if dockable_edges.contains(&DockEdge::Top) {
+        NEW_NOTE_DOCK_MARGIN_LOGICAL
+    } else {
+        0.0
+    };
+    let min_x = work_area.x + left_margin;
+    let max_x = work_area.right() - width - right_margin;
+    let min_y = work_area.y + top_margin;
+    let max_y = work_area.bottom() - height;
+
+    let (min_x, max_x) = if max_x >= min_x {
+        (min_x, max_x)
+    } else {
+        let fallback = work_area.x + ((work_area.width - width) / 2.0).max(0.0);
+        (fallback, fallback)
+    };
+    let (min_y, max_y) = if max_y >= min_y {
+        (min_y, max_y)
+    } else {
+        let fallback = work_area.y + ((work_area.height - height) / 2.0).max(0.0);
+        (fallback, fallback)
+    };
+    (min_x, min_y, max_x, max_y)
+}
+
+fn fits_bounds(rect: LogicalRect, bounds: (f64, f64, f64, f64)) -> bool {
+    rect.x >= bounds.0 - 0.01
+        && rect.y >= bounds.1 - 0.01
+        && rect.x <= bounds.2 + 0.01
+        && rect.y <= bounds.3 + 0.01
+}
+
+fn clamp_to_bounds(rect: LogicalRect, bounds: (f64, f64, f64, f64)) -> LogicalRect {
+    LogicalRect {
+        x: rect.x.clamp(bounds.0, bounds.2.max(bounds.0)),
+        y: rect.y.clamp(bounds.1, bounds.3.max(bounds.1)),
+        ..rect
+    }
+}
+
+fn axis_candidates(min: f64, max: f64) -> Vec<f64> {
+    if max <= min + 0.01 {
+        return vec![min];
+    }
+    let mut values = Vec::new();
+    let mut value = min;
+    while value < max - 0.01 {
+        values.push(value);
+        value += NEW_NOTE_GRID_STEP_LOGICAL;
+    }
+    values.push(max);
+    values
+}
+
+/// Chooses a logical top-left position for a newly created note.
+///
+/// The placement tries to sit beside the anchor note with a 16 logical pixel gap (right, left,
+/// bottom, top) without overlapping any existing note, and always keeps at least 48 logical
+/// pixels away from every dockable outer screen edge so new notes never auto-snap on creation.
+pub fn compute_new_note_position(
+    new_width: f64,
+    new_height: f64,
+    anchor: Option<LogicalRect>,
+    existing: &[LogicalRect],
+    work_area: LogicalRect,
+    dockable_edges: &[DockEdge],
+) -> (f64, f64) {
+    let width = new_width.max(1.0);
+    let height = new_height.max(1.0);
+    let bounds = compute_safe_bounds(work_area, width, height, dockable_edges);
+    let make_rect = |x: f64, y: f64| LogicalRect {
+        x,
+        y,
+        width,
+        height,
+    };
+
+    if let Some(anchor) = anchor {
+        let gap = NEW_NOTE_GAP_LOGICAL;
+        let preferred = [
+            make_rect(anchor.right() + gap, anchor.y),
+            make_rect(anchor.x - gap - width, anchor.y),
+            make_rect(anchor.x, anchor.bottom() + gap),
+            make_rect(anchor.x, anchor.y - gap - height),
+        ];
+        for candidate in preferred {
+            if fits_bounds(candidate, bounds) && !overlaps_any(candidate, existing) {
+                return (candidate.x, candidate.y);
+            }
+        }
+    } else {
+        let base_x = work_area.x + ((work_area.width - width) / 2.0).max(0.0);
+        let base_y = work_area.y + ((work_area.height - height) / 2.0).max(0.0);
+        let cascade = (existing.len() % 6) as f64 * 24.0;
+        let base = clamp_to_bounds(make_rect(base_x + cascade, base_y + cascade), bounds);
+        if !overlaps_any(base, existing) {
+            return (base.x, base.y);
+        }
+    }
+
+    let target_center = anchor
+        .map(|a| (a.x + a.width / 2.0, a.y + a.height / 2.0))
+        .unwrap_or((
+            work_area.x + work_area.width / 2.0,
+            work_area.y + work_area.height / 2.0,
+        ));
+    let xs = axis_candidates(bounds.0, bounds.2);
+    let ys = axis_candidates(bounds.1, bounds.3);
+    let mut best_free: Option<(f64, f64, f64)> = None;
+    let mut best_any: Option<(f64, f64, f64, f64)> = None;
+
+    for &y in &ys {
+        for &x in &xs {
+            let rect = make_rect(x, y);
+            let overlap: f64 = existing.iter().map(|e| overlap_area(rect, *e)).sum();
+            let dx = (x + width / 2.0) - target_center.0;
+            let dy = (y + height / 2.0) - target_center.1;
+            let distance = dx * dx + dy * dy;
+            if overlap <= 0.01 {
+                if best_free.map_or(true, |(best_distance, _, _)| distance < best_distance) {
+                    best_free = Some((distance, x, y));
+                }
+            } else if best_any.map_or(true, |(best_overlap, best_distance, _, _)| {
+                overlap < best_overlap - 0.01
+                    || ((overlap - best_overlap).abs() <= 0.01 && distance < best_distance)
+            }) {
+                best_any = Some((overlap, distance, x, y));
+            }
+        }
+    }
+
+    if let Some((_, x, y)) = best_free {
+        return (x, y);
+    }
+    if let Some((_, _, x, y)) = best_any {
+        return (x, y);
+    }
+    let fallback_x = work_area.x + ((work_area.width - width) / 2.0).max(0.0);
+    let fallback_y = work_area.y + ((work_area.height - height) / 2.0).max(0.0);
+    let fallback = clamp_to_bounds(make_rect(fallback_x, fallback_y), bounds);
+    (fallback.x, fallback.y)
+}
+
+pub fn logical_rect_from_physical(rect: RectPx, scale: f64) -> LogicalRect {
+    let safe_scale = if scale.is_finite() && scale > 0.1 {
+        scale
+    } else {
+        1.0
+    };
+    LogicalRect {
+        x: rect.x as f64 / safe_scale,
+        y: rect.y as f64 / safe_scale,
+        width: rect.width as f64 / safe_scale,
+        height: rect.height as f64 / safe_scale,
+    }
+}
+
+pub fn note_logical_rect(note: &Note) -> LogicalRect {
+    let meta = &note.meta;
+    LogicalRect {
+        x: meta.x,
+        y: meta.y,
+        width: meta.width.max(240.0),
+        height: if meta.collapsed {
+            44.0
+        } else {
+            meta.height.max(180.0)
+        },
+    }
+}
+
+pub fn dockable_edges_for(work_rect: RectPx, all_monitors: &[RectPx]) -> Vec<DockEdge> {
+    [DockEdge::Left, DockEdge::Right, DockEdge::Top]
+        .into_iter()
+        .filter(|edge| !has_adjacent_monitor(work_rect, *edge, all_monitors))
+        .collect()
 }
 
 pub fn ease_out_cubic(t: f64) -> f64 {
@@ -303,6 +539,7 @@ struct NoteWindowRuntime {
     visual_state: DockVisualState,
     pinned: bool,
     collapsed: bool,
+    auto_hide_paused: bool,
     effective_topmost: bool,
     revealed: bool,
     last_known_rect: Option<RectPx>,
@@ -351,6 +588,7 @@ impl DockManager {
                     visual_state,
                     pinned,
                     collapsed,
+                    auto_hide_paused: false,
                     effective_topmost: pinned || dock_edge.is_some(),
                     revealed: false,
                     last_known_rect: initial_rect,
@@ -407,6 +645,12 @@ impl DockManager {
     pub fn unregister_window(&self, note_id: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.windows.remove(note_id);
+        }
+    }
+
+    pub fn clear_all(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.windows.clear();
         }
     }
 
@@ -506,6 +750,7 @@ impl DockManager {
                     note_id: note_id.to_string(),
                     dock_edge: rt.dock_edge,
                     visual_state: rt.visual_state,
+                    auto_hide_paused: rt.auto_hide_paused,
                 };
             }
         }
@@ -513,7 +758,47 @@ impl DockManager {
             note_id: note_id.to_string(),
             dock_edge: None,
             visual_state: DockVisualState::Normal,
+            auto_hide_paused: false,
         }
+    }
+
+    /// Toggles the in-memory "pause auto-hide" flag for a docked note without moving any
+    /// expanded window. Returns `None` when the note is not docked or unknown.
+    pub fn toggle_auto_hide_paused_state(&self, note_id: &str) -> Option<DockStatePayload> {
+        let mut guard = self.inner.lock().ok()?;
+        let rt = guard.windows.get_mut(note_id)?;
+        if rt.dock_edge.is_none() {
+            return None;
+        }
+        rt.auto_hide_paused = !rt.auto_hide_paused;
+        Some(DockStatePayload {
+            note_id: note_id.to_string(),
+            dock_edge: rt.dock_edge,
+            visual_state: rt.visual_state,
+            auto_hide_paused: rt.auto_hide_paused,
+        })
+    }
+
+    /// Toggles the temporary "pause auto-hide" lock for a docked note. Expanded windows are
+    /// never moved; a paused window currently in `Hidden` state first slides out to `Expanded`.
+    pub fn toggle_auto_hide_paused(&self, app: &AppHandle, note_id: &str) -> DockStatePayload {
+        let Some(payload) = self.toggle_auto_hide_paused_state(note_id) else {
+            return self.get_dock_state(note_id);
+        };
+        let label = window_label_for_note(note_id);
+        if should_expand_after_pause_toggle(&payload) {
+            if let Some(edge) = payload.dock_edge {
+                if let Some(win) = app.get_webview_window(&label) {
+                    if let Some((win_rect, work_rect, _)) = read_window_and_work_area(&win) {
+                        let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
+                        self.animate_to(app, note_id, ex, ey, Some(edge), DockVisualState::Expanded);
+                        return self.get_dock_state(note_id);
+                    }
+                }
+            }
+        }
+        let _ = app.emit_to(&label, DOCK_STATE_EVENT, &payload);
+        payload
     }
 
     /// Manually sets or clears the dock edge for a note window.
@@ -554,6 +839,11 @@ impl DockManager {
                 };
 
                 self.sync_effective_topmost(note_id, &win, pinned);
+                if let Ok(mut guard) = self.inner.lock() {
+                    if let Some(rt) = guard.windows.get_mut(note_id) {
+                        rt.auto_hide_paused = false;
+                    }
+                }
 
                 persist_geometry_and_dock(app, note_id, target_x, target_y, win_rect, scale, None);
                 self.animate_to(app, note_id, target_x, target_y, None, DockVisualState::Normal);
@@ -612,6 +902,33 @@ impl DockManager {
         self.animate_to(app, note_id, hx, hy, Some(edge), DockVisualState::Hidden);
     }
 
+    /// Expands a single docked note if it is currently slid into the hidden state.
+    pub fn expand_note_if_hidden(&self, app: &AppHandle, note_id: &str) {
+        let edge = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.windows.get(note_id).and_then(|rt| {
+                    if rt.visual_state == DockVisualState::Hidden {
+                        rt.dock_edge
+                    } else {
+                        None
+                    }
+                })
+            });
+        let Some(edge) = edge else {
+            return;
+        };
+        let label = window_label_for_note(note_id);
+        if let Some(win) = app.get_webview_window(&label) {
+            if let Some((win_rect, work_rect, _)) = read_window_and_work_area(&win) {
+                let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
+                self.animate_to(app, note_id, ex, ey, Some(edge), DockVisualState::Expanded);
+            }
+        }
+    }
+
     /// Expands all currently hidden docked notes (e.g. when user clicks "Show All Notes" in tray).
     pub fn expand_all_docked(&self, app: &AppHandle) {
         let targets: Vec<(String, DockEdge)> = self
@@ -663,7 +980,7 @@ impl DockManager {
             return;
         };
 
-        let my_gen = {
+        let (my_gen, auto_hide_paused) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
@@ -674,9 +991,12 @@ impl DockManager {
             rt.animating = true;
             rt.visual_state = target_state;
             rt.dock_edge = dock_edge;
+            if dock_edge.is_none() {
+                rt.auto_hide_paused = false;
+            }
             rt.last_user_move_at = None;
             rt.mouse_left_at = None;
-            rt.anim_gen
+            (rt.anim_gen, rt.auto_hide_paused)
         };
 
         let _ = app.emit_to(
@@ -686,6 +1006,7 @@ impl DockManager {
                 note_id: note_id.to_string(),
                 dock_edge,
                 visual_state: target_state,
+                auto_hide_paused,
             },
         );
 
@@ -845,7 +1166,8 @@ impl DockManager {
                         let typing_recently = rt
                             .last_typing_at
                             .is_some_and(|t| now.duration_since(t) < Duration::from_millis(TYPING_GRACE_MS));
-                        let keep_open = mouse_down
+                        let keep_open = rt.auto_hide_paused
+                            || mouse_down
                             || rt.hold_open
                             || typing_recently
                             || is_cursor_in_keep_open_zone(
@@ -917,6 +1239,7 @@ impl DockManager {
                     if let Some(entry) = guard.windows.get_mut(note_id) {
                         entry.dock_edge = None;
                         entry.visual_state = DockVisualState::Normal;
+                        entry.auto_hide_paused = false;
                         entry.mouse_left_at = None;
                         entry.last_known_rect = Some(win_rect);
                         entry.pinned
@@ -943,6 +1266,7 @@ impl DockManager {
                         note_id: note_id.to_string(),
                         dock_edge: None,
                         visual_state: DockVisualState::Normal,
+                        auto_hide_paused: false,
                     },
                 );
             } else {
@@ -1289,5 +1613,213 @@ mod tests {
         let (cx, cy) = clamp_window_to_monitors(offscreen, &[primary]);
         assert_eq!(cx, 1920 - 320);
         assert_eq!(cy, 300);
+    }
+
+    fn logical_work_area() -> LogicalRect {
+        LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        }
+    }
+
+    fn logical_rect(x: f64, y: f64, width: f64, height: f64) -> LogicalRect {
+        LogicalRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn all_dockable() -> [DockEdge; 3] {
+        [DockEdge::Left, DockEdge::Right, DockEdge::Top]
+    }
+
+    fn assert_no_dock_margin_violation(rect: LogicalRect, work: LogicalRect, dockable: &[DockEdge]) {
+        if dockable.contains(&DockEdge::Left) {
+            assert!(rect.x >= work.x + NEW_NOTE_DOCK_MARGIN_LOGICAL);
+        }
+        if dockable.contains(&DockEdge::Right) {
+            assert!(rect.right() <= work.right() - NEW_NOTE_DOCK_MARGIN_LOGICAL);
+        }
+        if dockable.contains(&DockEdge::Top) {
+            assert!(rect.y >= work.y + NEW_NOTE_DOCK_MARGIN_LOGICAL);
+        }
+        assert!(rect.x >= work.x);
+        assert!(rect.y >= work.y);
+        assert!(rect.bottom() <= work.bottom());
+    }
+
+    #[test]
+    fn new_note_sits_beside_anchor_with_gap_and_no_overlap() {
+        let work = logical_work_area();
+        let dockable = all_dockable();
+        let anchor = logical_rect(800.0, 400.0, 320.0, 360.0);
+        let (x, y) = compute_new_note_position(
+            320.0,
+            360.0,
+            Some(anchor),
+            &[anchor],
+            work,
+            &dockable,
+        );
+        let placed = logical_rect(x, y, 320.0, 360.0);
+        assert!(!rects_overlap(placed, anchor));
+        assert_no_dock_margin_violation(placed, work, &dockable);
+        assert_eq!(placed.x, anchor.right() + NEW_NOTE_GAP_LOGICAL);
+        assert_eq!(placed.y, anchor.y);
+    }
+
+    #[test]
+    fn new_note_from_docked_anchor_avoids_snap_zones() {
+        let work = logical_work_area();
+        let dockable = all_dockable();
+
+        // Dock right parent flush against the right screen edge.
+        let right_anchor = logical_rect(1600.0, 200.0, 320.0, 360.0);
+        let (x, y) = compute_new_note_position(
+            320.0,
+            360.0,
+            Some(right_anchor),
+            &[right_anchor],
+            work,
+            &dockable,
+        );
+        let placed = logical_rect(x, y, 320.0, 360.0);
+        assert!(!rects_overlap(placed, right_anchor));
+        assert_no_dock_margin_violation(placed, work, &dockable);
+        assert_eq!(placed.x + placed.width, right_anchor.x - NEW_NOTE_GAP_LOGICAL);
+
+        // Dock top parent flush against the top screen edge.
+        let top_anchor = logical_rect(600.0, 0.0, 320.0, 360.0);
+        let (tx, ty) = compute_new_note_position(
+            320.0,
+            360.0,
+            Some(top_anchor),
+            &[top_anchor],
+            work,
+            &dockable,
+        );
+        let top_placed = logical_rect(tx, ty, 320.0, 360.0);
+        assert!(!rects_overlap(top_placed, top_anchor));
+        assert_no_dock_margin_violation(top_placed, work, &dockable);
+    }
+
+    #[test]
+    fn new_note_avoids_other_notes_when_side_slot_is_blocked() {
+        let work = logical_work_area();
+        let dockable = all_dockable();
+        let anchor = logical_rect(700.0, 400.0, 320.0, 360.0);
+        let blocker_right = logical_rect(1036.0, 400.0, 320.0, 360.0);
+        let existing = [anchor, blocker_right];
+        let (x, y) = compute_new_note_position(
+            320.0,
+            360.0,
+            Some(anchor),
+            &existing,
+            work,
+            &dockable,
+        );
+        let placed = logical_rect(x, y, 320.0, 360.0);
+        assert!(!rects_overlap(placed, anchor));
+        assert!(!rects_overlap(placed, blocker_right));
+        assert_no_dock_margin_violation(placed, work, &dockable);
+    }
+
+    #[test]
+    fn new_note_without_anchor_stays_off_dockable_edges() {
+        let work = logical_work_area();
+        let dockable = all_dockable();
+        let (x, y) = compute_new_note_position(320.0, 360.0, None, &[], work, &dockable);
+        let placed = logical_rect(x, y, 320.0, 360.0);
+        assert_no_dock_margin_violation(placed, work, &dockable);
+        assert!(x >= NEW_NOTE_DOCK_MARGIN_LOGICAL);
+        assert!(y >= NEW_NOTE_DOCK_MARGIN_LOGICAL);
+    }
+
+    #[test]
+    fn inner_monitor_seams_are_not_treated_as_dockable_edges() {
+        let left_mon = work_1080p();
+        let right_mon = RectPx {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let both = [left_mon, right_mon];
+        let edges = dockable_edges_for(left_mon, &both);
+        assert!(edges.contains(&DockEdge::Left));
+        assert!(edges.contains(&DockEdge::Top));
+        assert!(!edges.contains(&DockEdge::Right));
+    }
+
+    #[test]
+    fn logical_rect_conversion_applies_scale_factor() {
+        let physical = RectPx {
+            x: 1920,
+            y: 480,
+            width: 640,
+            height: 720,
+        };
+        let logical = logical_rect_from_physical(physical, 2.0);
+        assert_eq!(
+            logical,
+            LogicalRect {
+                x: 960.0,
+                y: 240.0,
+                width: 320.0,
+                height: 360.0
+            }
+        );
+    }
+
+    #[test]
+    fn auto_hide_pause_only_toggles_docked_windows_and_preserves_state() {
+        let mgr = DockManager::new();
+        let rect = RectPx {
+            x: 1600,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        mgr.register_window("note-docked", Some(DockEdge::Right), false, false, Some(rect));
+        mgr.register_window("note-normal", None, false, false, Some(rect));
+
+        let initial = mgr.get_dock_state("note-docked");
+        assert!(!initial.auto_hide_paused);
+        assert_eq!(initial.visual_state, DockVisualState::Expanded);
+
+        let toggled = mgr
+            .toggle_auto_hide_paused_state("note-docked")
+            .expect("docked note should toggle");
+        assert!(toggled.auto_hide_paused);
+        assert_eq!(toggled.dock_edge, Some(DockEdge::Right));
+        assert_eq!(toggled.visual_state, DockVisualState::Expanded);
+        assert!(!should_expand_after_pause_toggle(&toggled));
+
+        let toggled_off = mgr
+            .toggle_auto_hide_paused_state("note-docked")
+            .expect("docked note should toggle off");
+        assert!(!toggled_off.auto_hide_paused);
+
+        assert!(mgr.toggle_auto_hide_paused_state("note-normal").is_none());
+        let normal = mgr.get_dock_state("note-normal");
+        assert!(!normal.auto_hide_paused);
+        assert_eq!(normal.dock_edge, None);
+
+        // Hidden paused note requests expansion without mutating the expanded flag logic.
+        {
+            let mut guard = mgr.inner.lock().unwrap();
+            let rt = guard.windows.get_mut("note-docked").unwrap();
+            rt.visual_state = DockVisualState::Hidden;
+        }
+        let hidden_toggled = mgr
+            .toggle_auto_hide_paused_state("note-docked")
+            .expect("hidden docked note should toggle");
+        assert!(hidden_toggled.auto_hide_paused);
+        assert_eq!(hidden_toggled.visual_state, DockVisualState::Hidden);
+        assert!(should_expand_after_pause_toggle(&hidden_toggled));
     }
 }

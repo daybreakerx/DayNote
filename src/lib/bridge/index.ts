@@ -7,12 +7,24 @@ import type {
   DockStatePayload,
   Note,
   NotePatch,
+  NoteUpdatedPayload,
 } from "../../types/note";
+import {
+  DEFAULT_SHORTCUTS,
+  type DirectorySwitchMode,
+  type SettingsSnapshot,
+  type ShortcutAction,
+  type ShortcutCheckResult,
+  type ShortcutConfig,
+  type TraySnapshot,
+} from "../../types/settings";
 import type { UpdateStatusPayload } from "../../types/updater";
 
 export interface WindowBootstrapPayload {
   note: Note;
   dockState: DockStatePayload;
+  autoFocusTitle?: boolean;
+  shortcuts?: ShortcutConfig;
 }
 
 declare global {
@@ -25,9 +37,17 @@ export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const MOCK_STORAGE_KEY = "daynote.mock.notes";
+const MOCK_SETTINGS_KEY = "daynote.mock.settings";
 const BOOTSTRAP_CONSUMED_KEY = "daynote.bootstrap.consumed";
-const DOCK_STATE_EVENT = "daynote://dock-state";
-const UPDATER_STATE_EVENT = "daynote://updater-state";
+
+const imageDataUrlCache = new Map<string, string>();
+const mockImageStore = new Map<string, string>();
+
+export const DOCK_STATE_EVENT = "daynote://dock-state";
+export const UPDATER_STATE_EVENT = "daynote://updater-state";
+export const SETTINGS_CHANGED_EVENT = "daynote://settings-changed";
+export const NOTE_UPDATED_EVENT = "daynote://note-updated";
+export const TRAY_REFRESH_EVENT = "daynote://tray-refresh";
 
 // Module-scoped cache so React 19 <StrictMode> double-invocations of useState initializers
 // within the same document lifecycle receive the exact same consumed payload, while a true
@@ -37,6 +57,7 @@ let cachedBootstrap: WindowBootstrapPayload | null | undefined;
 const DEFAULT_MOCK_NOTE: Note = {
   meta: {
     id: "welcome-preview",
+    title: "欢迎使用 DayNote",
     x: 120,
     y: 120,
     width: 340,
@@ -52,10 +73,10 @@ const DEFAULT_MOCK_NOTE: Note = {
   content:
     "# 欢迎使用 DayNote\n\n" +
     "点击任意文字即可像 **Obsidian** 一样展开原始 Markdown 语法，移开光标自动恢复渲染。\n\n" +
-    "- [ ] 试试点击前面的复选框勾选待办\n" +
-    "- [x] 本地 `.md` 文件自动实时保存\n" +
-    "- [ ] 拖到屏幕左/右/上边缘可贴边隐藏，鼠标靠近即滑出\n" +
-    "- [ ] 试试 *斜体*、~~删除线~~ 与 [链接](https://tauri.app)\n\n" +
+    "- [ ] 点击顶部标题可直接重命名便签文件\n" +
+    "- [x] 纯净本地 `.md` 存储，不污染你的 Obsidian Frontmatter\n" +
+    "- [ ] 拖到屏幕左/右/上边缘可贴边隐藏，点锁图标可暂时保持展开\n" +
+    "- [ ] 右键系统托盘图标可打开设置、切换存储目录与自定义快捷键\n\n" +
     "> 快捷键 `Ctrl+Alt+N` 可随时新建一张便签。\n",
 };
 
@@ -65,7 +86,15 @@ function loadMockNotes(): Note[] {
     const raw = window.localStorage.getItem(MOCK_STORAGE_KEY);
     if (!raw) return [DEFAULT_MOCK_NOTE];
     const parsed = JSON.parse(raw) as Note[];
-    return parsed.length > 0 ? parsed : [DEFAULT_MOCK_NOTE];
+    return parsed.length > 0
+      ? parsed.map((n, idx) => ({
+          ...n,
+          meta: {
+            ...n.meta,
+            title: n.meta.title || `新便签 ${idx + 1}`,
+          },
+        }))
+      : [DEFAULT_MOCK_NOTE];
   } catch {
     return [DEFAULT_MOCK_NOTE];
   }
@@ -78,6 +107,87 @@ function saveMockNotes(notes: Note[]): void {
   } catch {
     // ignore storage errors in preview mode
   }
+}
+
+interface MockSettingsState {
+  notesDir: string;
+  autostartEnabled: boolean;
+  shortcuts: ShortcutConfig;
+}
+
+const DEFAULT_MOCK_DIR = "C:\\Users\\Preview\\AppData\\Roaming\\com.daybreaker.daynote\\notes";
+
+function loadMockSettings(): MockSettingsState {
+  if (typeof window === "undefined") {
+    return {
+      notesDir: DEFAULT_MOCK_DIR,
+      autostartEnabled: false,
+      shortcuts: { ...DEFAULT_SHORTCUTS },
+    };
+  }
+  try {
+    const raw = window.localStorage.getItem(MOCK_SETTINGS_KEY);
+    if (!raw) {
+      return {
+        notesDir: DEFAULT_MOCK_DIR,
+        autostartEnabled: false,
+        shortcuts: { ...DEFAULT_SHORTCUTS },
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<MockSettingsState>;
+    return {
+      notesDir: parsed.notesDir || DEFAULT_MOCK_DIR,
+      autostartEnabled: Boolean(parsed.autostartEnabled),
+      shortcuts: {
+        newNote: parsed.shortcuts?.newNote ?? DEFAULT_SHORTCUTS.newNote,
+        showAll: parsed.shortcuts?.showAll ?? DEFAULT_SHORTCUTS.showAll,
+        hideAll: parsed.shortcuts?.hideAll ?? DEFAULT_SHORTCUTS.hideAll,
+      },
+    };
+  } catch {
+    return {
+      notesDir: DEFAULT_MOCK_DIR,
+      autostartEnabled: false,
+      shortcuts: { ...DEFAULT_SHORTCUTS },
+    };
+  }
+}
+
+function saveMockSettings(next: MockSettingsState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(MOCK_SETTINGS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors in preview mode
+  }
+}
+
+function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
+  return {
+    notesDir: state.notesDir,
+    defaultNotesDir: DEFAULT_MOCK_DIR,
+    isCustomNotesDir: state.notesDir !== DEFAULT_MOCK_DIR,
+    envOverrideDir: null,
+    autostartEnabled: state.autostartEnabled,
+    autostartSupported: true,
+    autostartMode: "registry",
+    autostartNote: null,
+    shortcuts: state.shortcuts,
+    shortcutStatus: {
+      newNoteConflict: null,
+      showAllConflict: null,
+      hideAllConflict: null,
+    },
+  };
+}
+
+function nextDefaultMockTitle(notes: Note[]): string {
+  const existing = new Set(notes.map((n) => n.meta.title.toLowerCase()));
+  let idx = 1;
+  while (existing.has(`新便签 ${idx}`.toLowerCase())) {
+    idx += 1;
+  }
+  return `新便签 ${idx}`;
 }
 
 export const noteBridge = {
@@ -159,6 +269,7 @@ export const noteBridge = {
     const note: Note = {
       meta: {
         id: `mock-${Date.now()}`,
+        title: input?.title?.trim() || nextDefaultMockTitle(notes),
         x: input?.x ?? 140,
         y: input?.y ?? 140,
         width: input?.width ?? 320,
@@ -175,6 +286,41 @@ export const noteBridge = {
     };
     saveMockNotes([note, ...notes]);
     return note;
+  },
+
+  async renameNote(id: string, title: string): Promise<Note> {
+    if (isTauriRuntime()) {
+      return invoke<Note>("rename_note", { id, title });
+    }
+    const trimmed = title.trim();
+    if (!trimmed) {
+      throw new Error("便签名称不能为空");
+    }
+    const notes = loadMockNotes();
+    const idx = notes.findIndex((n) => n.meta.id === id);
+    const base = idx >= 0 ? notes[idx] : DEFAULT_MOCK_NOTE;
+    if (
+      notes.some(
+        (n) =>
+          n.meta.id !== id &&
+          n.meta.title.toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      throw new Error(`已存在同名便签：${trimmed}`);
+    }
+    const updated: Note = {
+      ...base,
+      meta: {
+        ...base.meta,
+        title: trimmed,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    if (idx >= 0) {
+      notes[idx] = updated;
+      saveMockNotes(notes);
+    }
+    return updated;
   },
 
   async patchNote(id: string, patch: NotePatch): Promise<Note> {
@@ -206,6 +352,14 @@ export const noteBridge = {
     }
     saveMockNotes(notes);
     return updated;
+  },
+
+  async hideNote(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("hide_note", { id });
+      return;
+    }
+    await this.patchNote(id, { visible: false });
   },
 
   async deleteNote(id: string): Promise<void> {
@@ -258,6 +412,19 @@ export const noteBridge = {
     return updated;
   },
 
+  async toggleDockAutoHidePause(id: string): Promise<DockStatePayload> {
+    if (isTauriRuntime()) {
+      return invoke<DockStatePayload>("toggle_dock_auto_hide_pause", { id });
+    }
+    const note = await this.getNote(id);
+    return {
+      noteId: id,
+      dockEdge: note.meta.dockEdge ?? null,
+      visualState: note.meta.dockEdge ? "expanded" : "normal",
+      autoHidePaused: Boolean(note.meta.dockEdge),
+    };
+  },
+
   async hideDockedNote(id: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke<void>("hide_docked_note", { id });
@@ -285,6 +452,7 @@ export const noteBridge = {
       noteId: id,
       dockEdge: note.meta.dockEdge ?? null,
       visualState: note.meta.dockEdge ? "expanded" : "normal",
+      autoHidePaused: false,
     };
   },
 
@@ -296,6 +464,19 @@ export const noteBridge = {
     const unlisten = await listen<DockStatePayload>(DOCK_STATE_EVENT, (event) => {
       if (event.payload.noteId === noteId) {
         onState(event.payload);
+      }
+    });
+    return unlisten;
+  },
+
+  async subscribeNoteUpdated(
+    noteId: string,
+    onUpdated: (payload: NoteUpdatedPayload) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    const unlisten = await listen<NoteUpdatedPayload>(NOTE_UPDATED_EVENT, (event) => {
+      if (event.payload.noteId === noteId) {
+        onUpdated(event.payload);
       }
     });
     return unlisten;
@@ -322,6 +503,297 @@ export const noteBridge = {
       return;
     }
     window.open(trimmed, "_blank", "noopener,noreferrer");
+  },
+
+  async openOrCreateWikilink(
+    title: string,
+    anchorNoteId?: string
+  ): Promise<Note> {
+    const trimmed = title.trim();
+    if (isTauriRuntime()) {
+      return invoke<Note>("open_or_create_note_by_title", {
+        title: trimmed,
+        anchorNoteId: anchorNoteId ?? null,
+      });
+    }
+    const notes = loadMockNotes();
+    const existing = notes.find(
+      (n) => n.meta.title.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existing) {
+      return this.patchNote(existing.meta.id, { visible: true });
+    }
+    return this.createNote({ title: trimmed, anchorNoteId });
+  },
+
+  async savePastedImage(
+    mimeType: string,
+    bytes: Uint8Array
+  ): Promise<{ relPath: string; fileName: string }> {
+    if (isTauriRuntime()) {
+      return invoke<{ relPath: string; fileName: string }>("save_pasted_image", {
+        mimeType,
+        bytes: Array.from(bytes),
+      });
+    }
+    const ext =
+      mimeType === "image/jpeg"
+        ? "jpg"
+        : mimeType === "image/webp"
+          ? "webp"
+          : mimeType === "image/gif"
+            ? "gif"
+            : "png";
+    const fileName = `pasted-${Date.now()}.${ext}`;
+    const relPath = `assets/${fileName}`;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    const dataUrl = `data:${mimeType || "image/png"};base64,${btoa(binary)}`;
+    mockImageStore.set(relPath, dataUrl);
+    imageDataUrlCache.set(relPath, dataUrl);
+    return { relPath, fileName };
+  },
+
+  async readNoteImage(relPath: string): Promise<string | null> {
+    const normalized = relPath.trim().replace(/\\/g, "/");
+    if (!normalized) return null;
+    if (/^(https?:|data:image\/)/i.test(normalized)) {
+      return normalized;
+    }
+    const cached = imageDataUrlCache.get(normalized);
+    if (cached) return cached;
+
+    if (isTauriRuntime()) {
+      try {
+        const dataUrl = await invoke<string>("read_note_image", {
+          relPath: normalized,
+        });
+        imageDataUrlCache.set(normalized, dataUrl);
+        return dataUrl;
+      } catch {
+        return null;
+      }
+    }
+    return mockImageStore.get(normalized) ?? null;
+  },
+
+  clearImageCache(): void {
+    imageDataUrlCache.clear();
+  },
+};
+
+export const settingsBridge = {
+  async getSettings(): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("get_settings");
+    }
+    return toSettingsSnapshot(loadMockSettings());
+  },
+
+  async pickNotesDirectory(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>("pick_notes_directory");
+    }
+    const current = loadMockSettings().notesDir;
+    return window.prompt("模拟选择数据目录（浏览器预览模式）", current);
+  },
+
+  async changeNotesDirectory(
+    targetDir: string,
+    mode: DirectorySwitchMode
+  ): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("change_notes_directory", {
+        targetDir,
+        mode,
+      });
+    }
+    const next = { ...loadMockSettings(), notesDir: targetDir.trim() || DEFAULT_MOCK_DIR };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async resetNotesDirectory(mode: DirectorySwitchMode): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("reset_notes_directory", { mode });
+    }
+    const next = { ...loadMockSettings(), notesDir: DEFAULT_MOCK_DIR };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async openNotesDirectory(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("open_notes_directory");
+    }
+  },
+
+  async setAutostartEnabled(enabled: boolean): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("set_autostart_enabled", { enabled });
+    }
+    const next = { ...loadMockSettings(), autostartEnabled: enabled };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async openSystemStartupSettings(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("open_system_startup_settings");
+    }
+  },
+
+  async checkShortcutAvailability(
+    action: ShortcutAction,
+    shortcut: string
+  ): Promise<ShortcutCheckResult> {
+    if (isTauriRuntime()) {
+      return invoke<ShortcutCheckResult>("check_shortcut_availability", {
+        action,
+        shortcut,
+      });
+    }
+    const current = loadMockSettings().shortcuts;
+    const normalized = shortcut.trim().toLowerCase();
+    const entries: Array<[ShortcutAction, string | null]> = [
+      ["newNote", current.newNote],
+      ["showAll", current.showAll],
+      ["hideAll", current.hideAll],
+    ];
+    for (const [key, val] of entries) {
+      if (key !== action && val && val.trim().toLowerCase() === normalized) {
+        return {
+          available: false,
+          conflictReason: "与另一个 DayNote 快捷键重复",
+        };
+      }
+    }
+    return { available: true, conflictReason: null };
+  },
+
+  async updateShortcuts(shortcuts: ShortcutConfig): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_shortcuts", { shortcuts });
+    }
+    const next = { ...loadMockSettings(), shortcuts };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async subscribeSettingsChanged(
+    onChanged: (snapshot: SettingsSnapshot) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<SettingsSnapshot>(SETTINGS_CHANGED_EVENT, (event) =>
+      onChanged(event.payload)
+    );
+  },
+
+  async closeWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("close_settings_window");
+    }
+  },
+};
+
+export const trayBridge = {
+  async getSnapshot(): Promise<TraySnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<TraySnapshot>("get_tray_snapshot");
+    }
+    const notes = loadMockNotes();
+    const hiddenNotes = notes
+      .filter((n) => !n.meta.visible)
+      .map((n) => ({
+        id: n.meta.id,
+        title: n.meta.title,
+        color: n.meta.color,
+        preview: n.content
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join("\n"),
+        updatedAt: n.meta.updatedAt,
+      }));
+    return {
+      shortcuts: loadMockSettings().shortcuts,
+      visibleCount: notes.filter((n) => n.meta.visible).length,
+      hiddenNotes,
+    };
+  },
+
+  async subscribeRefresh(onRefresh: (snapshot: TraySnapshot) => void): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<TraySnapshot>(TRAY_REFRESH_EVENT, (event) =>
+      onRefresh(event.payload)
+    );
+  },
+
+  async createNewNote(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_create_note");
+      return;
+    }
+    await noteBridge.createNote();
+  },
+
+  async showAllNotes(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_show_all_notes");
+      return;
+    }
+    const notes = loadMockNotes().map((n) => ({
+      ...n,
+      meta: { ...n.meta, visible: true },
+    }));
+    saveMockNotes(notes);
+  },
+
+  async hideAllNotes(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_hide_all_notes");
+      return;
+    }
+    const notes = loadMockNotes().map((n) => ({
+      ...n,
+      meta: { ...n.meta, visible: false },
+    }));
+    saveMockNotes(notes);
+  },
+
+  async restoreNote(id: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_restore_note", { id });
+      return;
+    }
+    await noteBridge.patchNote(id, { visible: true });
+  },
+
+  async openSettings(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("open_settings_window");
+    }
+  },
+
+  async checkUpdates(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_check_updates");
+    }
+  },
+
+  async quitApp(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_quit_app");
+    }
+  },
+
+  async hideTrayMenu(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("hide_tray_menu");
+    }
   },
 };
 

@@ -21,10 +21,19 @@ pub enum DockEdge {
     Top,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectorySwitchMode {
+    Migrate,
+    SwitchOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteMeta {
     pub id: String,
+    #[serde(default)]
+    pub title: String,
     #[serde(default = "default_x")]
     pub x: f64,
     #[serde(default = "default_y")]
@@ -65,9 +74,15 @@ fn default_visible() -> bool {
 
 impl NoteMeta {
     pub fn new(id: String) -> Self {
+        let title = id.clone();
+        Self::new_with_title(id, title)
+    }
+
+    pub fn new_with_title(id: String, title: String) -> Self {
         let now = Utc::now();
         Self {
             id,
+            title,
             x: default_x(),
             y: default_y(),
             width: default_width(),
@@ -93,6 +108,7 @@ pub struct Note {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateNoteInput {
+    pub title: Option<String>,
     pub content: Option<String>,
     pub color: Option<NoteColor>,
     pub x: Option<f64>,

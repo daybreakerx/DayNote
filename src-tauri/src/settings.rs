@@ -1,0 +1,865 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::window::Color;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri_plugin_autostart::ManagerExt;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+
+pub const SETTINGS_CHANGED_EVENT: &str = "daynote://settings-changed";
+pub const SETTINGS_WINDOW_LABEL: &str = "settings";
+
+pub const CONFLICT_INVALID: &str = "快捷键格式无效";
+pub const CONFLICT_DUPLICATE: &str = "与另一个 DayNote 快捷键重复";
+pub const CONFLICT_OCCUPIED: &str = "该快捷键已被系统或其他程序占用，请更换";
+pub const UPDATE_DUPLICATE_ERROR: &str = "快捷键冲突：不同操作不能使用相同的快捷键";
+pub const MSIX_AUTOSTART_NOTE: &str =
+    "Microsoft Store 商店版请在 Windows「设置 → 应用 → 启动」中管理开机自启";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShortcutAction {
+    NewNote,
+    ShowAll,
+    HideAll,
+}
+
+impl ShortcutAction {
+    pub const ALL: [ShortcutAction; 3] = [
+        ShortcutAction::NewNote,
+        ShortcutAction::ShowAll,
+        ShortcutAction::HideAll,
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutConfig {
+    pub new_note: Option<String>,
+    pub show_all: Option<String>,
+    pub hide_all: Option<String>,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            new_note: Some("CommandOrControl+Alt+N".to_string()),
+            show_all: Some("CommandOrControl+Alt+S".to_string()),
+            hide_all: None,
+        }
+    }
+}
+
+impl ShortcutConfig {
+    pub fn get(&self, action: ShortcutAction) -> Option<&str> {
+        match action {
+            ShortcutAction::NewNote => self.new_note.as_deref(),
+            ShortcutAction::ShowAll => self.show_all.as_deref(),
+            ShortcutAction::HideAll => self.hide_all.as_deref(),
+        }
+    }
+
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutRegistrationStatus {
+    pub new_note_conflict: Option<String>,
+    pub show_all_conflict: Option<String>,
+    pub hide_all_conflict: Option<String>,
+}
+
+impl ShortcutRegistrationStatus {
+    pub fn get(&self, action: ShortcutAction) -> Option<&str> {
+        match action {
+            ShortcutAction::NewNote => self.new_note_conflict.as_deref(),
+            ShortcutAction::ShowAll => self.show_all_conflict.as_deref(),
+            ShortcutAction::HideAll => self.hide_all_conflict.as_deref(),
+        }
+    }
+
+    pub fn set(&mut self, action: ShortcutAction, value: Option<String>) {
+        match action {
+            ShortcutAction::NewNote => self.new_note_conflict = value,
+            ShortcutAction::ShowAll => self.show_all_conflict = value,
+            ShortcutAction::HideAll => self.hide_all_conflict = value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutostartMode {
+    Registry,
+    Msix,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsSnapshot {
+    pub notes_dir: String,
+    pub default_notes_dir: String,
+    pub is_custom_notes_dir: bool,
+    pub env_override_dir: Option<String>,
+    pub autostart_enabled: bool,
+    pub autostart_supported: bool,
+    pub autostart_mode: AutostartMode,
+    pub autostart_note: Option<String>,
+    pub shortcuts: ShortcutConfig,
+    pub shortcut_status: ShortcutRegistrationStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutCheckResult {
+    pub available: bool,
+    pub conflict_reason: Option<String>,
+}
+
+impl ShortcutCheckResult {
+    fn unavailable(reason: &str) -> Self {
+        Self {
+            available: false,
+            conflict_reason: Some(reason.to_string()),
+        }
+    }
+
+    fn available() -> Self {
+        Self {
+            available: true,
+            conflict_reason: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PersistedSettings {
+    notes_dir: Option<String>,
+    shortcuts: ShortcutConfig,
+}
+
+pub fn resolve_notes_dir(
+    env_override_dir: Option<&Path>,
+    configured_notes_dir: Option<&Path>,
+    default_notes_dir: &Path,
+) -> PathBuf {
+    if let Some(env_dir) = env_override_dir {
+        return env_dir.to_path_buf();
+    }
+    if let Some(custom) = configured_notes_dir {
+        if !custom.as_os_str().is_empty() {
+            return custom.to_path_buf();
+        }
+    }
+    default_notes_dir.to_path_buf()
+}
+
+pub fn normalize_shortcut_config(config: ShortcutConfig) -> ShortcutConfig {
+    let clean = |value: Option<String>| -> Option<String> {
+        value.and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        })
+    };
+    ShortcutConfig {
+        new_note: clean(config.new_note),
+        show_all: clean(config.show_all),
+        hide_all: clean(config.hide_all),
+    }
+}
+
+/// Detects duplicate shortcuts within a config by both raw text (case-insensitive) and
+/// parsed `Shortcut` equality (so aliases like `Ctrl+Alt+N` and `Alt+Ctrl+N` collide).
+pub fn has_duplicate_shortcuts(config: &ShortcutConfig) -> bool {
+    let mut raw_seen: Vec<String> = Vec::new();
+    let mut parsed_seen: Vec<Shortcut> = Vec::new();
+    for action in ShortcutAction::ALL {
+        let Some(raw) = config.get(action) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if raw_seen.iter().any(|seen| seen == &lower) {
+            return true;
+        }
+        raw_seen.push(lower);
+        if let Ok(parsed) = trimmed.parse::<Shortcut>() {
+            if parsed_seen.iter().any(|seen| *seen == parsed) {
+                return true;
+            }
+            parsed_seen.push(parsed);
+        }
+    }
+    false
+}
+
+fn load_persisted_settings(path: &Path) -> PersistedSettings {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return PersistedSettings::default();
+    };
+    serde_json::from_str::<PersistedSettings>(&raw).unwrap_or_default()
+}
+
+fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, contents.as_bytes()).map_err(|e| e.to_string())?;
+    let mut last_error = None;
+    for attempt in 0..3 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < 2 =>
+            {
+                last_error = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => {
+                last_error = Some(err);
+                break;
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp_path);
+    Err(last_error
+        .map(|err| err.to_string())
+        .unwrap_or_else(|| "failed to replace settings.json".to_string()))
+}
+
+pub struct SettingsManager {
+    settings_path: PathBuf,
+    default_notes_dir: PathBuf,
+    env_override_dir: Option<PathBuf>,
+    config: Mutex<PersistedSettings>,
+    registered: Mutex<HashMap<Shortcut, ShortcutAction>>,
+    status: Mutex<ShortcutRegistrationStatus>,
+}
+
+impl SettingsManager {
+    pub fn new(app: &AppHandle) -> Self {
+        let default_notes_dir = app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("notes");
+        let settings_path = app
+            .path()
+            .app_config_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("settings.json");
+        let env_override_dir = std::env::var("DAYNOTE_DIR")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let config = load_persisted_settings(&settings_path);
+        Self {
+            settings_path,
+            default_notes_dir,
+            env_override_dir,
+            config: Mutex::new(config),
+            registered: Mutex::new(HashMap::new()),
+            status: Mutex::new(ShortcutRegistrationStatus::default()),
+        }
+    }
+
+    pub fn env_override_dir(&self) -> Option<&Path> {
+        self.env_override_dir.as_deref()
+    }
+
+    pub fn default_notes_dir(&self) -> &Path {
+        &self.default_notes_dir
+    }
+
+    pub fn shortcuts(&self) -> ShortcutConfig {
+        self.config
+            .lock()
+            .map(|guard| guard.shortcuts.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn resolve_notes_dir(&self) -> PathBuf {
+        let configured = self.config.lock().ok().and_then(|guard| {
+            guard
+                .notes_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        });
+        resolve_notes_dir(
+            self.env_override_dir.as_deref(),
+            configured.as_deref(),
+            &self.default_notes_dir,
+        )
+    }
+
+    fn save_config(&self, next: PersistedSettings) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+        atomic_write_text(&self.settings_path, &json)?;
+        let mut guard = self.config.lock().map_err(|e| e.to_string())?;
+        *guard = next;
+        Ok(())
+    }
+
+    /// Persists the custom notes directory preference (`None` restores the default directory).
+    pub fn set_notes_dir_setting(&self, notes_dir: Option<String>) -> Result<(), String> {
+        let normalized = notes_dir.and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.notes_dir = normalized;
+        self.save_config(next)
+    }
+
+    fn save_shortcuts_setting(&self, shortcuts: ShortcutConfig) -> Result<(), String> {
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.shortcuts = shortcuts;
+        self.save_config(next)
+    }
+
+    pub fn snapshot(&self, app: &AppHandle) -> SettingsSnapshot {
+        let config = self.config.lock().map(|g| g.clone()).unwrap_or_default();
+        let configured = config
+            .notes_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let resolved = resolve_notes_dir(
+            self.env_override_dir.as_deref(),
+            configured.as_deref(),
+            &self.default_notes_dir,
+        );
+        let is_custom_notes_dir = resolved != self.default_notes_dir;
+        let env_override_dir = self
+            .env_override_dir
+            .as_ref()
+            .map(|path| path.to_string_lossy().to_string());
+
+        let (autostart_supported, autostart_mode, autostart_note, autostart_enabled) =
+            if crate::platform::is_packaged_msix() {
+                (
+                    false,
+                    AutostartMode::Msix,
+                    Some(MSIX_AUTOSTART_NOTE.to_string()),
+                    false,
+                )
+            } else {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                let enabled = app.autolaunch().is_enabled().unwrap_or(false);
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                let enabled = false;
+                (
+                    cfg!(not(any(target_os = "android", target_os = "ios"))),
+                    AutostartMode::Registry,
+                    None,
+                    enabled,
+                )
+            };
+
+        SettingsSnapshot {
+            notes_dir: resolved.to_string_lossy().to_string(),
+            default_notes_dir: self.default_notes_dir.to_string_lossy().to_string(),
+            is_custom_notes_dir,
+            env_override_dir,
+            autostart_enabled,
+            autostart_supported,
+            autostart_mode,
+            autostart_note,
+            shortcuts: config.shortcuts,
+            shortcut_status: self
+                .status
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn set_autostart_enabled(&self, app: &AppHandle, enabled: bool) -> Result<(), String> {
+        if crate::platform::is_packaged_msix() {
+            // MSIX packaged apps must not write the virtualized Run registry key.
+            return Ok(());
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let manager = app.autolaunch();
+            if enabled {
+                manager.enable().map_err(|e| e.to_string())?;
+            } else {
+                manager.disable().map_err(|e| e.to_string())?;
+            }
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = (app, enabled);
+        }
+        Ok(())
+    }
+
+    pub fn action_for_shortcut(&self, shortcut: &Shortcut) -> Option<ShortcutAction> {
+        self.registered
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(shortcut).copied())
+    }
+
+    /// Registers all configured global shortcuts, recording per-action conflicts without
+    /// aborting application startup.
+    pub fn register_configured_shortcuts(&self, app: &AppHandle) {
+        let shortcuts = self.shortcuts();
+
+        if let Ok(mut guard) = self.registered.lock() {
+            for shortcut in guard.keys().copied().collect::<Vec<_>>() {
+                let _ = app.global_shortcut().unregister(shortcut);
+            }
+            guard.clear();
+        }
+
+        let mut next_map: HashMap<Shortcut, ShortcutAction> = HashMap::new();
+        let mut next_status = ShortcutRegistrationStatus::default();
+
+        for action in ShortcutAction::ALL {
+            let Some(raw) = shortcuts
+                .get(action)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let parsed = match raw.parse::<Shortcut>() {
+                Ok(shortcut) => shortcut,
+                Err(_) => {
+                    next_status.set(action, Some(CONFLICT_INVALID.to_string()));
+                    continue;
+                }
+            };
+            if next_map.contains_key(&parsed) {
+                next_status.set(action, Some(CONFLICT_DUPLICATE.to_string()));
+                continue;
+            }
+            match app.global_shortcut().register(parsed) {
+                Ok(()) => {
+                    next_map.insert(parsed, action);
+                }
+                Err(_) => {
+                    next_status.set(action, Some(CONFLICT_OCCUPIED.to_string()));
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.registered.lock() {
+            *guard = next_map;
+        }
+        if let Ok(mut guard) = self.status.lock() {
+            *guard = next_status;
+        }
+    }
+
+    pub fn check_shortcut_availability(
+        &self,
+        app: &AppHandle,
+        action: ShortcutAction,
+        shortcut: &str,
+    ) -> ShortcutCheckResult {
+        let raw = shortcut.trim();
+        if raw.is_empty() {
+            return ShortcutCheckResult::unavailable(CONFLICT_INVALID);
+        }
+        let parsed = match raw.parse::<Shortcut>() {
+            Ok(parsed) => parsed,
+            Err(_) => return ShortcutCheckResult::unavailable(CONFLICT_INVALID),
+        };
+
+        let current = self.shortcuts();
+        for other in ShortcutAction::ALL {
+            if other == action {
+                continue;
+            }
+            let Some(other_raw) = current
+                .get(other)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            if let Ok(other_parsed) = other_raw.parse::<Shortcut>() {
+                if other_parsed == parsed {
+                    return ShortcutCheckResult::unavailable(CONFLICT_DUPLICATE);
+                }
+            }
+        }
+
+        let already_active_for_action = self
+            .registered
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&parsed).copied())
+            == Some(action)
+            && self
+                .status
+                .lock()
+                .ok()
+                .map(|guard| guard.get(action).is_none())
+                .unwrap_or(false);
+        if already_active_for_action {
+            return ShortcutCheckResult::available();
+        }
+
+        match app.global_shortcut().register(parsed) {
+            Ok(()) => {
+                let _ = app.global_shortcut().unregister(parsed);
+                ShortcutCheckResult::available()
+            }
+            Err(_) => ShortcutCheckResult::unavailable(CONFLICT_OCCUPIED),
+        }
+    }
+
+    fn restore_old_shortcuts(
+        &self,
+        app: &AppHandle,
+        old_registered: &[(Shortcut, ShortcutAction)],
+        old_status: &ShortcutRegistrationStatus,
+    ) {
+        let mut restored_map: HashMap<Shortcut, ShortcutAction> = HashMap::new();
+        let mut restored_status = old_status.clone();
+        for (shortcut, action) in old_registered {
+            match app.global_shortcut().register(*shortcut) {
+                Ok(()) => {
+                    restored_map.insert(*shortcut, *action);
+                    restored_status.set(*action, None);
+                }
+                Err(_) => {
+                    restored_status.set(*action, Some(CONFLICT_OCCUPIED.to_string()));
+                }
+            }
+        }
+        if let Ok(mut guard) = self.registered.lock() {
+            *guard = restored_map;
+        }
+        if let Ok(mut guard) = self.status.lock() {
+            *guard = restored_status;
+        }
+    }
+
+    pub fn update_shortcuts(
+        &self,
+        app: &AppHandle,
+        next: ShortcutConfig,
+    ) -> Result<SettingsSnapshot, String> {
+        let next = normalize_shortcut_config(next);
+
+        for action in ShortcutAction::ALL {
+            if let Some(raw) = next.get(action) {
+                if raw.parse::<Shortcut>().is_err() {
+                    return Err(CONFLICT_INVALID.to_string());
+                }
+            }
+        }
+        if has_duplicate_shortcuts(&next) {
+            return Err(UPDATE_DUPLICATE_ERROR.to_string());
+        }
+
+        let old_shortcuts = self.shortcuts();
+        let old_registered: Vec<(Shortcut, ShortcutAction)> = self
+            .registered
+            .lock()
+            .map(|guard| guard.iter().map(|(shortcut, action)| (*shortcut, *action)).collect())
+            .unwrap_or_default();
+        let old_status = self
+            .status
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+
+        for (shortcut, _) in &old_registered {
+            let _ = app.global_shortcut().unregister(*shortcut);
+        }
+
+        let mut new_map: HashMap<Shortcut, ShortcutAction> = HashMap::new();
+        let mut new_status = ShortcutRegistrationStatus::default();
+        let mut newly_registered: Vec<Shortcut> = Vec::new();
+        let mut failure: Option<String> = None;
+
+        for action in ShortcutAction::ALL {
+            let Some(raw) = next.get(action) else {
+                continue;
+            };
+            let parsed = raw
+                .parse::<Shortcut>()
+                .map_err(|_| CONFLICT_INVALID.to_string())?;
+            let unchanged_and_previously_conflicted =
+                old_status.get(action).is_some()
+                    && old_shortcuts
+                        .get(action)
+                        .and_then(|s| s.parse::<Shortcut>().ok())
+                        == Some(parsed);
+            match app.global_shortcut().register(parsed) {
+                Ok(()) => {
+                    new_map.insert(parsed, action);
+                    newly_registered.push(parsed);
+                }
+                Err(_) if unchanged_and_previously_conflicted => {
+                    new_status.set(action, Some(CONFLICT_OCCUPIED.to_string()));
+                }
+                Err(_) => {
+                    failure = Some(format!("快捷键「{raw}」已被系统或其他程序占用，请更换"));
+                    break;
+                }
+            }
+        }
+
+        if let Some(error) = failure {
+            for shortcut in &newly_registered {
+                let _ = app.global_shortcut().unregister(*shortcut);
+            }
+            self.restore_old_shortcuts(app, &old_registered, &old_status);
+            return Err(error);
+        }
+
+        if let Err(save_error) = self.save_shortcuts_setting(next.clone()) {
+            for shortcut in &newly_registered {
+                let _ = app.global_shortcut().unregister(*shortcut);
+            }
+            self.restore_old_shortcuts(app, &old_registered, &old_status);
+            return Err(save_error);
+        }
+
+        if let Ok(mut guard) = self.registered.lock() {
+            *guard = new_map;
+        }
+        if let Ok(mut guard) = self.status.lock() {
+            *guard = new_status;
+        }
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        crate::tray::emit_tray_refresh(app);
+        Ok(snapshot)
+    }
+}
+
+pub fn register_configured_shortcuts(app: &AppHandle) {
+    let Some(manager) = app.try_state::<SettingsManager>() else {
+        return;
+    };
+    manager.register_configured_shortcuts(app);
+    let snapshot = manager.snapshot(app);
+    let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+}
+
+pub fn current_shortcuts(app: &AppHandle) -> ShortcutConfig {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.shortcuts())
+        .unwrap_or_default()
+}
+
+pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    WebviewWindowBuilder::new(
+        app,
+        SETTINGS_WINDOW_LABEL,
+        WebviewUrl::App("index.html?view=settings".into()),
+    )
+    .title("DayNote 设置")
+    .inner_size(520.0, 560.0)
+    .decorations(false)
+    .resizable(false)
+    .maximizable(false)
+    .shadow(true)
+    .center()
+    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    .build()
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+pub fn close_settings_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
+        let _ = window.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_shortcut_config_matches_frontend_contract() {
+        let config = ShortcutConfig::default();
+        assert_eq!(
+            config.new_note.as_deref(),
+            Some("CommandOrControl+Alt+N")
+        );
+        assert_eq!(config.show_all.as_deref(), Some("CommandOrControl+Alt+S"));
+        assert_eq!(config.hide_all, None);
+
+        let value = serde_json::to_value(&config).expect("serialize shortcut config");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "newNote": "CommandOrControl+Alt+N",
+                "showAll": "CommandOrControl+Alt+S",
+                "hideAll": null
+            })
+        );
+    }
+
+    #[test]
+    fn settings_snapshot_serializes_exact_camel_case_fields() {
+        let snapshot = SettingsSnapshot {
+            notes_dir: "C:/notes".to_string(),
+            default_notes_dir: "C:/default/notes".to_string(),
+            is_custom_notes_dir: true,
+            env_override_dir: None,
+            autostart_enabled: false,
+            autostart_supported: true,
+            autostart_mode: AutostartMode::Registry,
+            autostart_note: None,
+            shortcuts: ShortcutConfig::default(),
+            shortcut_status: ShortcutRegistrationStatus {
+                new_note_conflict: Some("occupied".to_string()),
+                show_all_conflict: None,
+                hide_all_conflict: None,
+            },
+        };
+        let value = serde_json::to_value(&snapshot).expect("serialize settings snapshot");
+        assert_eq!(value["notesDir"], "C:/notes");
+        assert_eq!(value["defaultNotesDir"], "C:/default/notes");
+        assert_eq!(value["isCustomNotesDir"], true);
+        assert!(value.get("envOverrideDir").is_some());
+        assert_eq!(value["autostartEnabled"], false);
+        assert_eq!(value["autostartSupported"], true);
+        assert_eq!(value["autostartMode"], "registry");
+        assert!(value.get("autostartNote").is_some());
+        assert_eq!(value["shortcutStatus"]["newNoteConflict"], "occupied");
+        assert!(value["shortcutStatus"].get("showAllConflict").is_some());
+        assert!(value["shortcutStatus"].get("hideAllConflict").is_some());
+    }
+
+    #[test]
+    fn notes_dir_resolution_prefers_env_then_custom_then_default() {
+        let default = PathBuf::from("/default/notes");
+        let custom = PathBuf::from("/custom/notes");
+        let env_dir = PathBuf::from("/env/notes");
+
+        assert_eq!(
+            resolve_notes_dir(Some(&env_dir), Some(&custom), &default),
+            env_dir
+        );
+        assert_eq!(resolve_notes_dir(None, Some(&custom), &default), custom);
+        assert_eq!(resolve_notes_dir(None, None, &default), default);
+    }
+
+    #[test]
+    fn duplicate_detection_handles_raw_and_parsed_aliases() {
+        let same_raw = ShortcutConfig {
+            new_note: Some("Ctrl+Alt+N".to_string()),
+            show_all: Some(" ctrl+alt+n ".to_string()),
+            hide_all: None,
+        };
+        assert!(has_duplicate_shortcuts(&same_raw));
+
+        let alias_order = ShortcutConfig {
+            new_note: Some("Ctrl+Alt+N".to_string()),
+            show_all: Some("Alt+Ctrl+N".to_string()),
+            hide_all: None,
+        };
+        assert!(has_duplicate_shortcuts(&alias_order));
+
+        let distinct = ShortcutConfig {
+            new_note: Some("Ctrl+Alt+N".to_string()),
+            show_all: Some("Ctrl+Alt+S".to_string()),
+            hide_all: None,
+        };
+        assert!(!has_duplicate_shortcuts(&distinct));
+    }
+
+    #[test]
+    fn shortcut_action_serialization_matches_frontend() {
+        assert_eq!(
+            serde_json::to_value(ShortcutAction::NewNote).unwrap(),
+            serde_json::json!("newNote")
+        );
+        assert_eq!(
+            serde_json::to_value(ShortcutAction::ShowAll).unwrap(),
+            serde_json::json!("showAll")
+        );
+        assert_eq!(
+            serde_json::to_value(ShortcutAction::HideAll).unwrap(),
+            serde_json::json!("hideAll")
+        );
+        let result = ShortcutCheckResult::unavailable(CONFLICT_INVALID);
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({
+                "available": false,
+                "conflictReason": "快捷键格式无效"
+            })
+        );
+    }
+
+    #[test]
+    fn persisted_settings_round_trip_and_atomic_write() {
+        let unique = format!(
+            "daynote-settings-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let path = dir.join("settings.json");
+        let persisted = PersistedSettings {
+            notes_dir: Some("/custom/notes".to_string()),
+            shortcuts: ShortcutConfig {
+                new_note: Some("Ctrl+Alt+N".to_string()),
+                show_all: None,
+                hide_all: Some("Ctrl+Alt+H".to_string()),
+            },
+        };
+        let json = serde_json::to_string_pretty(&persisted).unwrap();
+        atomic_write_text(&path, &json).expect("atomic write settings");
+        assert!(!path.with_extension("json.tmp").exists());
+        let loaded = load_persisted_settings(&path);
+        assert_eq!(loaded.notes_dir.as_deref(), Some("/custom/notes"));
+        assert_eq!(loaded.shortcuts, persisted.shortcuts);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

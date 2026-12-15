@@ -15,6 +15,7 @@ import {
 } from "react";
 import { noteBridge, updaterBridge } from "../lib/bridge";
 import type { UpdateStatusPayload } from "../types/updater";
+import { Tooltip } from "./Tooltip";
 
 const THEME = {
   background: "#FCF6CE",
@@ -502,17 +503,18 @@ export function UpdaterWindow() {
             v{state.currentVersion}
           </span>
         </div>
-        <button
-          type="button"
-          title="关闭"
-          aria-label="关闭"
-          disabled={isLocked}
-          onClick={closeWindow}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition enabled:hover:bg-black/10 disabled:cursor-not-allowed disabled:opacity-35"
-          style={{ color: THEME.muted }}
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <Tooltip content="关闭" align="end" disabled={isLocked}>
+          <button
+            type="button"
+            aria-label="关闭"
+            disabled={isLocked}
+            onClick={closeWindow}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition enabled:hover:bg-black/10 disabled:cursor-not-allowed disabled:opacity-35"
+            style={{ color: THEME.muted }}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </Tooltip>
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col p-4">{content}</main>

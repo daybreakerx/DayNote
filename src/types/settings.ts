@@ -1,0 +1,84 @@
+export type ShortcutAction = "newNote" | "showAll" | "hideAll";
+
+export interface ShortcutConfig {
+  newNote: string | null;
+  showAll: string | null;
+  hideAll: string | null;
+}
+
+export interface ShortcutRegistrationStatus {
+  newNoteConflict: string | null;
+  showAllConflict: string | null;
+  hideAllConflict: string | null;
+}
+
+export type AutostartMode = "registry" | "msix" | "unsupported";
+
+export interface SettingsSnapshot {
+  notesDir: string;
+  defaultNotesDir: string;
+  isCustomNotesDir: boolean;
+  envOverrideDir: string | null;
+  autostartEnabled: boolean;
+  autostartSupported: boolean;
+  autostartMode: AutostartMode;
+  autostartNote: string | null;
+  shortcuts: ShortcutConfig;
+  shortcutStatus: ShortcutRegistrationStatus;
+}
+
+export type DirectorySwitchMode = "migrate" | "switchOnly";
+
+export interface ShortcutCheckResult {
+  available: boolean;
+  conflictReason: string | null;
+}
+
+export interface HiddenNoteSummary {
+  id: string;
+  title: string;
+  color: import("./note").NoteColor;
+  preview: string;
+  updatedAt: string;
+}
+
+export interface TraySnapshot {
+  shortcuts: ShortcutConfig;
+  visibleCount: number;
+  hiddenNotes: HiddenNoteSummary[];
+}
+
+export const DEFAULT_SHORTCUTS: ShortcutConfig = {
+  newNote: "CommandOrControl+Alt+N",
+  showAll: "CommandOrControl+Alt+S",
+  hideAll: null,
+};
+
+/**
+ * Formats a Tauri accelerator string (e.g. `CommandOrControl+Alt+N`) into a concise
+ * user-friendly display label (`Ctrl+Alt+N` on Windows/Linux, `⌘⌥N` or `Cmd+Alt+N` on macOS).
+ */
+export function formatShortcutLabel(shortcut: string | null | undefined): string {
+  if (!shortcut) return "";
+  const isMac =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
+  return shortcut
+    .split("+")
+    .map((part) => {
+      const normalized = part.trim();
+      switch (normalized) {
+        case "CommandOrControl":
+        case "CmdOrCtrl":
+          return isMac ? "Cmd" : "Ctrl";
+        case "Control":
+          return "Ctrl";
+        case "Super":
+          return isMac ? "Cmd" : "Win";
+        case "Space":
+          return "Space";
+        default:
+          return normalized.replace(/^Key([A-Z])$/, "$1").replace(/^Digit(\d)$/, "$1");
+      }
+    })
+    .join("+");
+}

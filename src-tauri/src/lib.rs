@@ -1,124 +1,37 @@
 mod commands;
 mod dock;
 mod platform;
+mod settings;
+mod tray;
 mod updater;
+mod watcher;
 mod windows;
 
-use std::path::PathBuf;
 use std::sync::Mutex;
 
-use daynote_core::{CreateNoteInput, NoteStore};
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use daynote_core::NoteStore;
 use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::commands::AppState;
 use crate::dock::DockManager;
+use crate::settings::ShortcutAction;
 use crate::windows::open_note_window;
 
-fn resolve_notes_dir(app: &AppHandle) -> PathBuf {
-    if let Ok(custom) = std::env::var("DAYNOTE_DIR") {
-        if !custom.trim().is_empty() {
-            return PathBuf::from(custom);
-        }
-    }
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("notes")
-}
-
-/// Spawns a new note off the Win32 main UI thread so tray/shortcut callbacks never
+/// Spawns a brand-new note off the Win32 main UI thread so tray/shortcut callbacks never
 /// deadlock WebView2 window creation (`wry#583`).
-fn spawn_new_note(app: &AppHandle) {
+pub(crate) fn spawn_new_note(app: &AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let note = {
-            let state = app_handle.state::<AppState>();
-            let Ok(store) = state.store.lock() else {
-                return;
-            };
-            let count = store.list_notes().map(|n| n.len()).unwrap_or(0) as f64;
-            let offset = (count % 8.0) * 28.0;
-            store
-                .create_note(Some(CreateNoteInput {
-                    x: Some(120.0 + offset),
-                    y: Some(120.0 + offset),
-                    ..Default::default()
-                }))
-                .ok()
-        };
-        if let Some(note) = note {
-            let _ = open_note_window(&app_handle, &note);
-        }
+        let _ = commands::create_note_and_open(&app_handle, None);
     });
 }
 
-/// Restores all visible notes and expands docked notes off the main UI thread.
-fn show_all_notes(app: &AppHandle) {
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let notes = {
-            let state = app_handle.state::<AppState>();
-            let Ok(store) = state.store.lock() else {
-                return;
-            };
-            store.ensure_welcome_note().unwrap_or_default()
-        };
-        for note in notes {
-            if note.meta.visible {
-                let _ = open_note_window(&app_handle, &note);
-            }
-        }
-        let dock = app_handle.state::<DockManager>();
-        dock.expand_all_docked(&app_handle);
-    });
-}
-
-fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let new_item = MenuItem::with_id(app, "new_note", "新建便签 (Ctrl+Alt+N)", true, None::<&str>)?;
-    let show_item = MenuItem::with_id(app, "show_all", "显示全部便签 (Ctrl+Alt+S)", true, None::<&str>)?;
-    let check_updates_item = MenuItem::with_id(app, "check_updates", "检查更新", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 DayNote", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[&new_item, &show_item, &check_updates_item, &quit_item],
-    )?;
-
-    TrayIconBuilder::new()
-        .icon(tauri::include_image!("icons/32x32.png"))
-        .menu(&menu)
-        .tooltip("DayNote 便签")
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "new_note" => spawn_new_note(app),
-            "show_all" => show_all_notes(app),
-            "check_updates" => {
-                let app_handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let window_handle = app_handle.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        let _ = updater::open_updater_window(&window_handle);
-                    })
-                    .await;
-                    let manager = app_handle.state::<updater::UpdaterManager>();
-                    let _ = manager.check_for_updates(&app_handle, false).await;
-                });
-            }
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_all_notes(tray.app_handle());
-            }
-        })
-        .build(app)?;
-    Ok(())
+fn handle_shortcut_action(app: &AppHandle, action: ShortcutAction) {
+    match action {
+        ShortcutAction::NewNote => spawn_new_note(app),
+        ShortcutAction::ShowAll => tray::show_all_notes(app),
+        ShortcutAction::HideAll => tray::hide_all_notes(app),
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -126,55 +39,73 @@ pub fn run() {
     let builder = tauri::Builder::default();
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder.plugin(
-        tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(|app, shortcut, event| {
-                if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                    match shortcut.key {
-                        tauri_plugin_global_shortcut::Code::KeyS => show_all_notes(app),
-                        _ => spawn_new_note(app),
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        let action = app
+                            .state::<settings::SettingsManager>()
+                            .action_for_shortcut(shortcut);
+                        if let Some(action) = action {
+                            handle_shortcut_action(app, action);
+                        }
                     }
-                }
-            })
-            .build(),
-    );
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_updater::Builder::new().build());
 
     let app = builder
         .setup(|app| {
-            let notes_dir = resolve_notes_dir(app.handle());
+            let handle = app.handle().clone();
+            let settings_manager = settings::SettingsManager::new(&handle);
+            let notes_dir = settings_manager.resolve_notes_dir();
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
             let notes = store.ensure_welcome_note().map_err(|e| e.to_string())?;
 
-            let dock_manager = DockManager::new();
+            app.manage(settings_manager);
             app.manage(AppState {
                 store: Mutex::new(store),
             });
+            let dock_manager = DockManager::new();
             app.manage(dock_manager.clone());
-            app.manage(updater::UpdaterManager::new(app.handle()));
-            updater::schedule_startup_check(app.handle().clone());
+            app.manage(updater::UpdaterManager::new(&handle));
+            app.manage(tray::TrayMenuState::new());
 
-            for note in notes {
-                if note.meta.visible {
-                    let _ = open_note_window(app.handle(), &note);
+            let watcher_dir = {
+                let state = app.state::<AppState>();
+                let store = state.store.lock().map_err(|e| e.to_string())?;
+                store.notes_dir().to_path_buf()
+            };
+            if let Ok(watcher) = watcher::NotesWatcher::new(&handle, watcher_dir) {
+                app.manage(watcher);
+            }
+
+            if let Err(error) = tray::setup_tray(&handle) {
+                eprintln!("DayNote failed to initialize tray icon: {error}");
+            }
+            tray::prewarm_tray_menu(&handle);
+
+            settings::register_configured_shortcuts(&handle);
+
+            // Restore existing visible notes off the main UI thread with auto_focus_title = false.
+            let startup_handle = handle.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                for note in notes {
+                    if note.meta.visible {
+                        let _ = open_note_window(&startup_handle, &note, false);
+                    }
                 }
-            }
+            });
 
-            dock_manager.start_coordinator(app.handle().clone());
-
-            let _ = setup_tray(app.handle());
-
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
-                use tauri_plugin_global_shortcut::GlobalShortcutExt;
-                let _ = app
-                    .global_shortcut()
-                    .register("CommandOrControl+Alt+N");
-                let _ = app
-                    .global_shortcut()
-                    .register("CommandOrControl+Alt+S");
-            }
+            dock_manager.start_coordinator(handle.clone());
+            updater::schedule_startup_check(handle.clone());
 
             Ok(())
         })
@@ -183,11 +114,14 @@ pub fn run() {
             commands::get_note,
             commands::create_note,
             commands::reveal_note_window,
+            commands::rename_note,
             commands::patch_note,
+            commands::hide_note,
             commands::delete_note,
             commands::get_notes_dir,
             commands::set_note_dock,
             commands::toggle_note_dock,
+            commands::toggle_dock_auto_hide_pause,
             commands::hide_docked_note,
             commands::notify_note_activity,
             commands::get_dock_state,
@@ -196,6 +130,28 @@ pub fn run() {
             commands::check_for_updates,
             commands::install_available_update,
             commands::close_updater_window,
+            commands::get_settings,
+            commands::pick_notes_directory,
+            commands::change_notes_directory,
+            commands::reset_notes_directory,
+            commands::open_notes_directory,
+            commands::set_autostart_enabled,
+            commands::open_system_startup_settings,
+            commands::check_shortcut_availability,
+            commands::update_shortcuts,
+            commands::open_settings_window,
+            commands::close_settings_window,
+            commands::get_tray_snapshot,
+            commands::tray_create_note,
+            commands::tray_show_all_notes,
+            commands::tray_hide_all_notes,
+            commands::tray_restore_note,
+            commands::tray_check_updates,
+            commands::tray_quit_app,
+            commands::hide_tray_menu,
+            commands::open_or_create_note_by_title,
+            commands::save_pasted_image,
+            commands::read_note_image,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DayNote");
