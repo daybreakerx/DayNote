@@ -130,6 +130,7 @@ pub fn run() {
             commands::check_for_updates,
             commands::install_available_update,
             commands::close_updater_window,
+            commands::open_store_page,
             commands::get_settings,
             commands::pick_notes_directory,
             commands::change_notes_directory,

@@ -99,3 +99,7 @@ pub fn is_packaged_msix() -> bool {
 pub fn open_system_startup_settings() -> Result<(), String> {
     shell_open(&to_wide_null("ms-settings:startupapps"))
 }
+
+pub fn open_microsoft_store_page() -> Result<(), String> {
+    shell_open(&to_wide_null("ms-windows-store://pdp/?ProductId=9P3XSNWM5Q2J"))
+}

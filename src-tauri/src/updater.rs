@@ -31,6 +31,10 @@ pub enum UpdateStatusPayload {
         #[serde(rename = "currentVersion")]
         current_version: String,
     },
+    StoreManaged {
+        #[serde(rename = "currentVersion")]
+        current_version: String,
+    },
     Available {
         #[serde(rename = "currentVersion")]
         current_version: String,
@@ -66,8 +70,13 @@ pub struct UpdaterManager {
 impl UpdaterManager {
     pub fn new(app: &AppHandle) -> Self {
         let current_version = Self::current_version(app);
+        let initial_status = if crate::platform::is_packaged_msix() {
+            UpdateStatusPayload::StoreManaged { current_version }
+        } else {
+            UpdateStatusPayload::Idle { current_version }
+        };
         Self {
-            status: Mutex::new(UpdateStatusPayload::Idle { current_version }),
+            status: Mutex::new(initial_status),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             pending_update: tauri::async_runtime::Mutex::new(None),
         }
@@ -104,6 +113,11 @@ impl UpdaterManager {
         open_if_available: bool,
     ) -> UpdateStatusPayload {
         let current_version = Self::current_version(app);
+        if crate::platform::is_packaged_msix() {
+            let payload = UpdateStatusPayload::StoreManaged { current_version };
+            self.set_and_emit(app, payload.clone());
+            return payload;
+        }
         let checking_payload = {
             let mut status = self
                 .status
@@ -174,6 +188,11 @@ impl UpdaterManager {
 
     pub async fn install_available_update(&self, app: &AppHandle) -> Result<(), String> {
         let current_version = Self::current_version(app);
+        if crate::platform::is_packaged_msix() {
+            let payload = UpdateStatusPayload::StoreManaged { current_version };
+            self.set_and_emit(app, payload);
+            return Err("当前版本由 Microsoft Store 管理更新".to_string());
+        }
         let update = self.pending_update.lock().await.take();
         let Some(update) = update else {
             let message = "当前没有可安装的更新".to_string();
@@ -315,6 +334,9 @@ pub fn close_updater_window(app: &AppHandle) {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn schedule_startup_check(app: AppHandle) {
+    if crate::platform::is_packaged_msix() {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         #[cfg(not(debug_assertions))]
         {
@@ -419,6 +441,14 @@ mod tests {
                 "currentVersion": "0.1.0",
                 "version": "0.2.0"
             })
+        );
+
+        let store_managed = UpdateStatusPayload::StoreManaged {
+            current_version: "0.1.0".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&store_managed).expect("serialize store-managed payload"),
+            serde_json::json!({ "status": "storeManaged", "currentVersion": "0.1.0" })
         );
 
         let error = UpdateStatusPayload::Error {

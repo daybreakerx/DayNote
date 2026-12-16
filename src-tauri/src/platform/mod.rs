@@ -124,3 +124,21 @@ pub fn open_system_startup_settings() -> Result<(), String> {
     #[allow(unreachable_code)]
     Ok(())
 }
+
+/// Opens the Microsoft Store product page for DayNote where supported.
+pub fn open_microsoft_store_page() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::open_microsoft_store_page();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::open_microsoft_store_page();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::open_microsoft_store_page();
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}

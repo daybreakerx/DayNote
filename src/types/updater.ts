@@ -2,6 +2,7 @@ export type UpdateStatusPayload =
   | { status: "idle"; currentVersion: string }
   | { status: "checking"; currentVersion: string }
   | { status: "upToDate"; currentVersion: string }
+  | { status: "storeManaged"; currentVersion: string }
   | {
       status: "available";
       currentVersion: string;

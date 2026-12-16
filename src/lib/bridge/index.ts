@@ -859,4 +859,16 @@ export const updaterBridge = {
       await invoke<void>("close_updater_window");
     }
   },
+
+  async openStorePage(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("open_store_page");
+      return;
+    }
+    window.open(
+      "https://apps.microsoft.com/detail/9P3XSNWM5Q2J",
+      "_blank",
+      "noopener,noreferrer"
+    );
+  },
 };

@@ -14,6 +14,33 @@ permissions:
   contents: write
 
 jobs:
+  sync-updater-notes:
+    name: Sync Release Notes to latest.json
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update latest.json notes from published release body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_BODY="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body')"
+          if [ -z "${RELEASE_BODY//[$' \t\r\n']/}" ]; then
+            echo "Release body is empty; keeping existing latest.json notes."
+            exit 0
+          fi
+
+          gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "latest.json" --dir /tmp --clobber
+          RELEASE_BODY="${RELEASE_BODY}" node -e '
+            const fs = require("node:fs");
+            const file = "/tmp/latest.json";
+            const data = JSON.parse(fs.readFileSync(file, "utf8"));
+            data.notes = process.env.RELEASE_BODY.trim();
+            fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n", "utf8");
+          '
+          gh release upload "${RELEASE_TAG}" /tmp/latest.json --repo "${GITHUB_REPOSITORY}" --clobber
+          echo "Synced release notes into latest.json for ${RELEASE_TAG}."
+
   update-scoop:
     name: Update Scoop Manifest
     runs-on: ubuntu-latest

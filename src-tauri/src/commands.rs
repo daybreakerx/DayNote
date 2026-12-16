@@ -373,6 +373,11 @@ pub async fn close_updater_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_store_page() -> Result<(), String> {
+    crate::platform::open_microsoft_store_page()
+}
+
+#[tauri::command]
 pub async fn get_settings(
     app: AppHandle,
     manager: State<'_, SettingsManager>,

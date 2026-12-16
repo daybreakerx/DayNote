@@ -33,3 +33,7 @@ pub fn is_packaged_msix() -> bool {
 pub fn open_system_startup_settings() -> Result<(), String> {
     Ok(())
 }
+
+pub fn open_microsoft_store_page() -> Result<(), String> {
+    Ok(())
+}

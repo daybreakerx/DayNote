@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   Loader2,
+  Store,
   X,
 } from "lucide-react";
 import {
@@ -237,6 +238,44 @@ export function UpdaterWindow() {
               onClick={closeWindow}
             >
               关闭
+            </button>
+          </div>
+        </>
+      );
+      break;
+    }
+
+    case "storeManaged": {
+      content = (
+        <>
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-2 text-center">
+            <div
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+              style={{ backgroundColor: "rgba(232, 132, 78, 0.13)" }}
+            >
+              <Store className="h-6 w-6" style={{ color: THEME.accent }} />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">由 Microsoft Store 管理更新</p>
+              <p className="text-xs leading-relaxed" style={{ color: THEME.muted }}>
+                当前版本（v{state.currentVersion}）通过微软商店安装，新版本审核通过后将由系统自动更新，也可在商店页手动检查。
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+              onClick={closeWindow}
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              className={PRIMARY_BUTTON_CLASS}
+              onClick={() => void updaterBridge.openStorePage()}
+            >
+              打开 Microsoft Store
             </button>
           </div>
         </>
