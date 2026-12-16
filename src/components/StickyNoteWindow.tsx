@@ -610,6 +610,8 @@ export function StickyNoteWindow({
   };
 
   const handleToggleCollapse = async () => {
+    setMenuOpen(false);
+    resetDeleteConfirm();
     const collapsed = !note.meta.collapsed;
     if (collapsed && typeof window !== "undefined" && window.innerHeight > 60) {
       expandedHeightRef.current = Math.max(window.innerHeight, 220);
@@ -935,7 +937,7 @@ export function StickyNoteWindow({
                 ref={menuPopoverRef}
                 onDoubleClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
-                className="fixed right-9 top-1/2 z-30 flex -translate-y-1/2 items-center gap-1.5 rounded-lg px-2 py-1 shadow-xl"
+                className="fixed right-[98px] top-1/2 z-30 flex max-w-[calc(100vw-106px)] -translate-y-1/2 items-center gap-1 rounded-lg px-1.5 py-1 shadow-xl"
                 style={{
                   backgroundColor: theme.bg,
                   border: `1px solid ${theme.border}`,
@@ -952,7 +954,7 @@ export function StickyNoteWindow({
                       type="button"
                       aria-label={NOTE_THEMES[color].label}
                       onClick={() => void handleColorChange(color)}
-                      className="h-4 w-4 rounded-full transition hover:scale-110"
+                      className="h-3.5 w-3.5 rounded-full transition hover:scale-110"
                       style={{
                         backgroundColor: NOTE_THEMES[color].swatch,
                         outline:
