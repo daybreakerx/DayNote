@@ -168,6 +168,26 @@ describe("findTodoShorthandReplacement", () => {
       to: 3,
       insert: "- [ ] ",
     });
+
+    const spacedAscii = EditorState.create({
+      doc: " [ ] ",
+      selection: { anchor: 5 },
+    });
+    expect(findTodoShorthandReplacement(spacedAscii)).toEqual({
+      from: 1,
+      to: 5,
+      insert: "- [ ] ",
+    });
+
+    const spacedChinese = EditorState.create({
+      doc: "【 】 ",
+      selection: { anchor: 4 },
+    });
+    expect(findTodoShorthandReplacement(spacedChinese)).toEqual({
+      from: 0,
+      to: 4,
+      insert: "- [ ] ",
+    });
   });
 
   it("ignores brackets in the middle of a line", () => {
@@ -214,7 +234,7 @@ describe("createTodoExtension shorthand transactionFilter", () => {
     expect(state.selection.main.head).toBe(8);
   });
 
-  it("does not expand on non-input programmatic sync or undo", () => {
+  it("does not expand on external sync or undo", () => {
     const initial = EditorState.create({
       doc: "",
       extensions: [createTodoExtension()],
@@ -223,6 +243,7 @@ describe("createTodoExtension shorthand transactionFilter", () => {
     const synced = initial.update({
       changes: { from: 0, to: 0, insert: "[] " },
       selection: { anchor: 3 },
+      userEvent: "sync.external",
     }).state;
     expect(synced.doc.toString()).toBe("[] ");
 
@@ -232,5 +253,21 @@ describe("createTodoExtension shorthand transactionFilter", () => {
       userEvent: "undo",
     }).state;
     expect(undone.doc.toString()).toBe("[] ");
+  });
+
+  it("expands IME commit without userEvent and supports [ ] + space", () => {
+    let state = EditorState.create({
+      doc: "[ ]",
+      selection: { anchor: 3 },
+      extensions: [createTodoExtension()],
+    });
+
+    state = state.update({
+      changes: { from: 3, to: 3, insert: " " },
+      selection: { anchor: 4 },
+    }).state;
+
+    expect(state.doc.toString()).toBe("- [ ] ");
+    expect(state.selection.main.head).toBe(6);
   });
 });

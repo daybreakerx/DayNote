@@ -396,6 +396,7 @@ export function MarkdownEditor({
       view.dispatch({
         changes: { from: 0, to: current.length, insert: normalizedValue },
         annotations: externalSyncAnnotation.of(true),
+        userEvent: "sync.external",
       });
     }
   }, [value]);

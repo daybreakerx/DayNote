@@ -8,7 +8,8 @@ import { EditorView, keymap } from "@codemirror/view";
 const TASK_LINE_RE = /^(\s*)([-*+])\s+\[([ xX])\]([ \t]?)(.*)$/;
 const BULLET_LINE_RE = /^(\s*)([-*+])\s+(.*)$/;
 const ORDERED_LINE_RE = /^(\s*)(\d+[.)])\s+(.*)$/;
-const TODO_SHORTHAND_RE = /^(\s*)(?:\[\]|【】)[ \u3000]$/;
+const TODO_SHORTHAND_RE =
+  /^(\s*)(?:\[[ \u00A0]?\]|【[ \u00A0\u3000]?】)[ \u00A0\u3000]$/;
 
 interface ParsedLine {
   lineNumber: number;
@@ -246,16 +247,65 @@ export function findTodoShorthandReplacement(
 }
 
 /**
- * Automatically converts leading `[] ` or `【】 ` (Chinese brackets) into `- [ ] `.
+ * Automatically converts leading `[] `, `[ ] `, `【】 `, or `【 】 ` into `- [ ] `.
+ * Uses both `inputHandler` (for direct typing in WebView2/browsers) and
+ * `transactionFilter` (for IME composition commits).
  */
 function createTodoShorthandExtension(): Extension {
-  return EditorState.transactionFilter.of((tr) => {
-    if (!tr.docChanged) return tr;
-    if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) return tr;
+  const inputHandler = EditorView.inputHandler.of((view, from, to, text) => {
+    if (from !== to) return false;
+    if (!/^[ \u00A0\u3000]$/.test(text) && !/[ \u00A0\u3000]$/.test(text)) {
+      return false;
+    }
 
-    // Only expand on user typing/composition (not programmatic external sync).
-    const isInput = tr.isUserEvent("input");
-    if (!isInput) return tr;
+    const line = view.state.doc.lineAt(from);
+    const simulatedBeforeCursor = line.text.slice(0, from - line.from) + text;
+    const match = TODO_SHORTHAND_RE.exec(simulatedBeforeCursor);
+    if (!match) return false;
+
+    const indent = match[1];
+    const replaceFrom = line.from + indent.length;
+    const insert = "- [ ] ";
+    view.dispatch({
+      changes: { from: replaceFrom, to, insert },
+      selection: { anchor: replaceFrom + insert.length },
+      scrollIntoView: true,
+      userEvent: "input.type",
+    });
+    return true;
+  });
+
+  const imeFallbackFilter = EditorState.transactionFilter.of((tr) => {
+    if (!tr.docChanged) return tr;
+    if (
+      tr.isUserEvent("undo") ||
+      tr.isUserEvent("redo") ||
+      tr.isUserEvent("sync")
+    ) {
+      return tr;
+    }
+
+    // Require an explicit user input event, or a tiny single-change insertion
+    // ending with a space (covers WebView2 IME commits without userEvent).
+    let singleSmallSpaceInsert = false;
+    if (!tr.isUserEvent("input")) {
+      let changeCount = 0;
+      let valid = true;
+      tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+        changeCount += 1;
+        const text = inserted.toString();
+        if (
+          changeCount > 1 ||
+          text.length === 0 ||
+          text.length > 6 ||
+          !/[ \u00A0\u3000]$/.test(text)
+        ) {
+          valid = false;
+        }
+      });
+      singleSmallSpaceInsert = changeCount === 1 && valid;
+      if (!singleSmallSpaceInsert) return tr;
+    }
 
     const replacement = findTodoShorthandReplacement(tr.state);
     if (!replacement) return tr;
@@ -270,6 +320,8 @@ function createTodoShorthandExtension(): Extension {
       },
     ];
   });
+
+  return [inputHandler, imeFallbackFilter];
 }
 
 export function createTodoExtension(): Extension {
