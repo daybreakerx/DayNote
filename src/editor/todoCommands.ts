@@ -1,7 +1,7 @@
-import type {
-  ChangeSpec,
+import {
   EditorState,
-  Extension,
+  type ChangeSpec,
+  type Extension,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 
@@ -249,21 +249,26 @@ export function findTodoShorthandReplacement(
  * Automatically converts leading `[] ` or `【】 ` (Chinese brackets) into `- [ ] `.
  */
 function createTodoShorthandExtension(): Extension {
-  return EditorView.updateListener.of((update) => {
-    if (!update.docChanged) return;
-    const isUserInput = update.transactions.some((tr) =>
-      tr.isUserEvent("input")
-    );
-    if (!isUserInput) return;
+  return EditorState.transactionFilter.of((tr) => {
+    if (!tr.docChanged) return tr;
+    if (tr.isUserEvent("undo") || tr.isUserEvent("redo")) return tr;
 
-    const replacement = findTodoShorthandReplacement(update.state);
-    if (!replacement) return;
+    // Only expand on user typing/composition (not programmatic external sync).
+    const isInput = tr.isUserEvent("input");
+    if (!isInput) return tr;
 
-    update.view.dispatch({
-      changes: replacement,
-      selection: { anchor: replacement.from + replacement.insert.length },
-      scrollIntoView: true,
-    });
+    const replacement = findTodoShorthandReplacement(tr.state);
+    if (!replacement) return tr;
+
+    return [
+      tr,
+      {
+        changes: replacement,
+        selection: { anchor: replacement.from + replacement.insert.length },
+        scrollIntoView: true,
+        sequential: true,
+      },
+    ];
   });
 }
 

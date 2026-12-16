@@ -2,6 +2,7 @@ import { EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import {
+  createTodoExtension,
   findTodoShorthandReplacement,
   handleTodoBackspace,
   handleTodoEnter,
@@ -175,5 +176,61 @@ describe("findTodoShorthandReplacement", () => {
       selection: { anchor: 9 },
     });
     expect(findTodoShorthandReplacement(mid)).toBeNull();
+  });
+});
+
+describe("createTodoExtension shorthand transactionFilter", () => {
+  it("expands [] + space on user input transaction without re-entrant dispatch", () => {
+    let state = EditorState.create({
+      doc: "[]",
+      selection: { anchor: 2 },
+      extensions: [createTodoExtension()],
+    });
+
+    state = state.update({
+      changes: { from: 2, to: 2, insert: " " },
+      selection: { anchor: 3 },
+      userEvent: "input.type",
+    }).state;
+
+    expect(state.doc.toString()).toBe("- [ ] ");
+    expect(state.selection.main.head).toBe(6);
+  });
+
+  it("expands Chinese 【】 + space on IME compose input", () => {
+    let state = EditorState.create({
+      doc: "  【】",
+      selection: { anchor: 4 },
+      extensions: [createTodoExtension()],
+    });
+
+    state = state.update({
+      changes: { from: 4, to: 4, insert: " " },
+      selection: { anchor: 5 },
+      userEvent: "input.type.compose",
+    }).state;
+
+    expect(state.doc.toString()).toBe("  - [ ] ");
+    expect(state.selection.main.head).toBe(8);
+  });
+
+  it("does not expand on non-input programmatic sync or undo", () => {
+    const initial = EditorState.create({
+      doc: "",
+      extensions: [createTodoExtension()],
+    });
+
+    const synced = initial.update({
+      changes: { from: 0, to: 0, insert: "[] " },
+      selection: { anchor: 3 },
+    }).state;
+    expect(synced.doc.toString()).toBe("[] ");
+
+    const undone = initial.update({
+      changes: { from: 0, to: 0, insert: "[] " },
+      selection: { anchor: 3 },
+      userEvent: "undo",
+    }).state;
+    expect(undone.doc.toString()).toBe("[] ");
   });
 });
