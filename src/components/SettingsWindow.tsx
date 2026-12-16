@@ -53,6 +53,17 @@ const SHORTCUT_ROWS: ShortcutRowConfig[] = [
   { action: "hideAll", label: "隐藏全部便签", statusKey: "hideAllConflict" },
 ];
 
+const IN_NOTE_SHORTCUT_HINTS: Array<{ label: string; keys: string }> = [
+  { label: "重命名当前便签", keys: "F2 / 双击标题" },
+  {
+    label: "添加或切换待办（支持多行）",
+    keys: formatShortcutLabel("CmdOrCtrl+L") || "Ctrl+L",
+  },
+  { label: "行首快速创建待办", keys: "[] 空格 / 【】 空格" },
+  { label: "待办自动续行（空行再按退出）", keys: "Enter" },
+  { label: "折叠或展开便签", keys: "双击标题栏空白处" },
+];
+
 interface PendingDirectoryChange {
   kind: "change" | "reset";
   targetDir: string;
@@ -819,6 +830,33 @@ export function SettingsWindow() {
                     </div>
                   );
                 })}
+              </div>
+
+              <div
+                className="mt-3 border-t pt-2.5"
+                style={{ borderColor: THEME.border }}
+              >
+                <div className="text-xs font-semibold">便签内快捷操作</div>
+                <div className="mt-1.5 flex flex-col gap-1.5">
+                  {IN_NOTE_SHORTCUT_HINTS.map(({ label, keys }) => (
+                    <div
+                      key={label}
+                      className="flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span style={{ color: THEME.muted }}>{label}</span>
+                      <kbd
+                        className="shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
+                        style={{
+                          backgroundColor: "rgba(255, 255, 255, 0.55)",
+                          borderColor: THEME.border,
+                          color: THEME.text,
+                        }}
+                      >
+                        {keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
               </div>
             </section>
           </>

@@ -34,8 +34,20 @@ body,
 }
 
 .daynote-editor .cm-scroller {
-  padding: 12px 14px 20px;
+  padding: 12px 14px 44px;
   font-family: inherit;
+}
+
+.daynote-editor .dn-todo-fab {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  color: currentColor;
+}
+
+.daynote-editor .dn-todo-fab:hover {
+  background-color: color-mix(in srgb, var(--dn-accent, #e8844e) 18%, transparent);
+  border-color: color-mix(in srgb, var(--dn-accent, #e8844e) 42%, transparent);
+  color: var(--dn-accent, #e8844e);
 }
 
 .daynote-editor .cm-content {

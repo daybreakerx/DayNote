@@ -73,7 +73,8 @@ const DEFAULT_MOCK_NOTE: Note = {
   content:
     "# 欢迎使用 DayNote\n\n" +
     "点击任意文字即可像 **Obsidian** 一样展开原始 Markdown 语法，移开光标自动恢复渲染。\n\n" +
-    "- [ ] 点击顶部标题可直接重命名便签文件\n" +
+    "- [ ] 双击顶部标题或按 `F2` 可重命名便签文件\n" +
+    "- [ ] 按 `Ctrl+L` 或行首输入 `[] ` 可快速添加待办\n" +
     "- [x] 纯净本地 `.md` 存储，不污染你的 Obsidian Frontmatter\n" +
     "- [ ] 拖到屏幕左/右/上边缘可贴边隐藏，点锁图标可暂时保持展开\n" +
     "- [ ] 右键系统托盘图标可打开设置、切换存储目录与自定义快捷键\n\n" +
@@ -480,6 +481,11 @@ export const noteBridge = {
       }
     });
     return unlisten;
+  },
+
+  async startWindowDragging(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await getCurrentWindow().startDragging();
   },
 
   async setWindowHeight(fallbackWidth: number, height: number): Promise<void> {

@@ -2,6 +2,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { Annotation, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { ListTodo } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { parseFrontmatterBlock } from "../editor/frontmatter";
 import {
@@ -9,10 +10,16 @@ import {
   refreshLivePreviewEffect,
 } from "../editor/livePreview";
 import {
+  createTodoExtension,
+  toggleTodoOnSelection,
+} from "../editor/todoCommands";
+import {
   findWikilinkQueryAtCursor,
   getWikilinkCompletionItems,
   type WikilinkCompletionItem,
 } from "../editor/wikilinks";
+import { formatShortcutLabel } from "../types/settings";
+import { Tooltip } from "./Tooltip";
 
 const externalSyncAnnotation = Annotation.define<boolean>();
 
@@ -74,6 +81,14 @@ export function MarkdownEditor({
 
   const completionRef = useRef<CompletionState | null>(null);
   const [completion, setCompletion] = useState<CompletionState | null>(null);
+  const [editorFocused, setEditorFocused] = useState(false);
+
+  const handleToggleTodo = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    toggleTodoOnSelection(view);
+    view.focus();
+  }, []);
 
   const applyCompletion = useCallback((next: CompletionState | null) => {
     completionRef.current = next;
@@ -310,8 +325,9 @@ export function MarkdownEditor({
         initialAnchor !== null ? { anchor: initialAnchor } : undefined,
       extensions: [
         history(),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
         completionKeymap,
+        createTodoExtension(),
+        keymap.of([...defaultKeymap, ...historyKeymap]),
         markdown({ base: markdownLanguage }),
         EditorView.lineWrapping,
         pasteHandler,
@@ -337,6 +353,9 @@ export function MarkdownEditor({
             );
           if (update.docChanged && !isExternalSync) {
             onChangeRef.current(update.state.doc.toString());
+          }
+          if (update.focusChanged) {
+            setEditorFocused(update.view.hasFocus);
           }
           if (
             update.docChanged ||
@@ -390,9 +409,37 @@ export function MarkdownEditor({
     refreshCompletion(view);
   }, [noteTitlesSignature, refreshCompletion]);
 
+  const todoShortcutLabel = formatShortcutLabel("CmdOrCtrl+L");
+
   return (
-    <div className="daynote-editor relative h-full w-full overflow-hidden">
+    <div className="daynote-editor group relative h-full w-full overflow-hidden">
       <div ref={hostRef} className="h-full w-full overflow-y-auto" />
+      <div
+        className={`pointer-events-none absolute bottom-2.5 right-2.5 z-20 transition-opacity duration-150 ${
+          editorFocused
+            ? "opacity-90 group-hover:opacity-100"
+            : "opacity-0 group-hover:opacity-90 focus-within:opacity-100"
+        }`}
+      >
+        <Tooltip
+          content="添加/切换待办"
+          shortcut={todoShortcutLabel}
+          side="top"
+          align="end"
+        >
+          <button
+            type="button"
+            aria-label="添加或切换待办"
+            onMouseDown={(event) => {
+              event.preventDefault();
+            }}
+            onClick={handleToggleTodo}
+            className="dn-todo-fab pointer-events-auto flex h-7 w-7 items-center justify-center rounded-lg shadow-sm backdrop-blur-sm transition active:scale-95"
+          >
+            <ListTodo className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      </div>
       {completion && (
         <div
           className="cm-wikilink-complete"

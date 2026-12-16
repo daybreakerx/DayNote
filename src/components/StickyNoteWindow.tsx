@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelRightClose,
   PanelTopClose,
+  Pencil,
   Pin,
   Plus,
   Trash2,
@@ -19,6 +20,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import { noteBridge, settingsBridge, trayBridge } from "../lib/bridge";
 import {
@@ -103,6 +105,7 @@ export function StickyNoteWindow({
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const titleEditingRef = useRef(Boolean(autoFocusTitle));
+  const titleDragCleanupRef = useRef<(() => void) | null>(null);
   const expandedHeightRef = useRef<number>(Math.max(initialNote.meta.height, 260));
   const hasInitialDockStateRef = useRef(Boolean(initialDockState));
 
@@ -232,6 +235,8 @@ export function StickyNoteWindow({
         clearTimeout(titleErrorTimerRef.current);
         titleErrorTimerRef.current = null;
       }
+      titleDragCleanupRef.current?.();
+      titleDragCleanupRef.current = null;
     };
   }, [flushContentSave]);
 
@@ -404,7 +409,58 @@ export function StickyNoteWindow({
     };
   }, [editingTitle]);
 
-  // Close popover on outside click; handle Esc (close menu, cancel edit guard, or quick-hide docked note)
+  const beginTitleEdit = useCallback(() => {
+    titleEditingRef.current = true;
+    setTitleDraft(note.meta.title);
+    setEditingTitle(true);
+  }, [note.meta.title]);
+
+  const handleTitleMouseDown = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      if (event.button !== 0 || event.detail > 1) return;
+
+      titleDragCleanupRef.current?.();
+
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const cleanup = () => {
+        window.removeEventListener("mousemove", onMouseMove);
+        window.removeEventListener("mouseup", onMouseUp);
+        window.removeEventListener("blur", onMouseUp);
+        if (titleDragCleanupRef.current === cleanup) {
+          titleDragCleanupRef.current = null;
+        }
+      };
+
+      const onMouseMove = (moveEvent: MouseEvent) => {
+        if ((moveEvent.buttons & 1) === 0) {
+          cleanup();
+          return;
+        }
+        const dist = Math.hypot(
+          moveEvent.clientX - startX,
+          moveEvent.clientY - startY
+        );
+        if (dist >= 4) {
+          cleanup();
+          fireAndForget(noteBridge.startWindowDragging());
+        }
+      };
+
+      const onMouseUp = () => {
+        cleanup();
+      };
+
+      titleDragCleanupRef.current = cleanup;
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("mouseup", onMouseUp);
+      window.addEventListener("blur", onMouseUp);
+    },
+    []
+  );
+
+  // Close popover on outside click; handle F2 (rename) and Esc (close menu / quick-hide docked note)
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
       if (!menuOpen) return;
@@ -420,6 +476,22 @@ export function StickyNoteWindow({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "F2" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.isComposing
+      ) {
+        if (!editingTitle) {
+          e.preventDefault();
+          setMenuOpen(false);
+          resetDeleteConfirm();
+          beginTitleEdit();
+        }
+        return;
+      }
       if (e.key !== "Escape") return;
       if (menuOpen) {
         setMenuOpen(false);
@@ -438,6 +510,7 @@ export function StickyNoteWindow({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [
+    beginTitleEdit,
     dockEdge,
     dockVisualState,
     editingTitle,
@@ -445,12 +518,6 @@ export function StickyNoteWindow({
     note.meta.id,
     resetDeleteConfirm,
   ]);
-
-  const beginTitleEdit = useCallback(() => {
-    titleEditingRef.current = true;
-    setTitleDraft(note.meta.title);
-    setEditingTitle(true);
-  }, [note.meta.title]);
 
   const cancelTitleEdit = useCallback(() => {
     titleEditingRef.current = false;
@@ -726,23 +793,23 @@ export function StickyNoteWindow({
           ) : (
             <div
               data-tauri-drag-region
-              className="flex min-w-0 flex-1 items-center [&>span]:min-w-0 [&>span]:flex-1"
+              className="flex min-w-0 flex-1 items-center [&>span]:min-w-0 [&>span]:max-w-full [&>span]:shrink"
             >
               <Tooltip
-                content="点击重命名"
+                content="双击重命名"
+                shortcut="F2"
                 align="start"
                 disabled={editingTitle}
               >
                 <button
                   type="button"
-                  aria-label="点击重命名"
-                  onClick={(e) => {
+                  aria-label="双击重命名"
+                  onDoubleClick={(e) => {
                     e.stopPropagation();
                     beginTitleEdit();
                   }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  className={`block w-full min-w-0 truncate rounded-md px-1.5 py-0.5 text-left text-xs font-medium transition ${
+                  onMouseDown={handleTitleMouseDown}
+                  className={`inline-flex max-w-full min-w-0 cursor-default items-center rounded-md px-1.5 py-0.5 text-left text-xs font-medium transition ${
                     theme.isDark ? "hover:bg-white/12" : "hover:bg-black/8"
                   }`}
                   style={{ color: theme.text }}
@@ -901,6 +968,23 @@ export function StickyNoteWindow({
                   className="mx-0.5 h-4 w-px shrink-0"
                   style={{ backgroundColor: theme.border }}
                 />
+                <Tooltip content="重命名" shortcut="F2" side="left">
+                  <button
+                    type="button"
+                    aria-label="重命名"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      resetDeleteConfirm();
+                      beginTitleEdit();
+                    }}
+                    className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
+                      theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
+                    }`}
+                    style={{ color: theme.text }}
+                  >
+                    <Pencil className="h-3.5 w-3.5 shrink-0" />
+                  </button>
+                </Tooltip>
                 <Tooltip
                   content={confirmDelete ? "再次点击确认删除" : "删除便签"}
                   side="left"
@@ -970,6 +1054,29 @@ export function StickyNoteWindow({
                   className="my-1 h-px"
                   style={{ backgroundColor: theme.border }}
                 />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    resetDeleteConfirm();
+                    beginTitleEdit();
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
+                  }`}
+                  style={{ color: theme.text }}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Pencil className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">重命名</span>
+                  </span>
+                  <kbd
+                    className="shrink-0 font-mono text-[10px]"
+                    style={{ color: theme.muted }}
+                  >
+                    F2
+                  </kbd>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleDelete()}
