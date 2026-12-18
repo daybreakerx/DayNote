@@ -25,6 +25,7 @@ export interface SettingsSnapshot {
   autostartNote: string | null;
   shortcuts: ShortcutConfig;
   shortcutStatus: ShortcutRegistrationStatus;
+  dockPeekWidth: number;
 }
 
 export type DirectorySwitchMode = "migrate" | "switchOnly";
@@ -53,6 +54,10 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
   showAll: "CommandOrControl+Alt+S",
   hideAll: null,
 };
+
+export const DEFAULT_DOCK_PEEK_WIDTH = 10;
+export const MIN_DOCK_PEEK_WIDTH = 4;
+export const MAX_DOCK_PEEK_WIDTH = 20;
 
 /**
  * Formats a Tauri accelerator string (e.g. `CommandOrControl+Alt+N`) into a concise

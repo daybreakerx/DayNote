@@ -544,6 +544,15 @@ pub async fn update_shortcuts(
 }
 
 #[tauri::command]
+pub async fn update_dock_peek_width(
+    app: AppHandle,
+    manager: State<'_, SettingsManager>,
+    width: u32,
+) -> Result<SettingsSnapshot, String> {
+    manager.update_dock_peek_width(&app, width)
+}
+
+#[tauri::command]
 pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     tray::hide_tray_menu(&app);
     let app_handle = app.clone();

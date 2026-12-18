@@ -8,8 +8,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { settingsBridge } from "../lib/bridge";
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
 import {
+  DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
+  MAX_DOCK_PEEK_WIDTH,
+  MIN_DOCK_PEEK_WIDTH,
   type DirectorySwitchMode,
   type SettingsSnapshot,
   type ShortcutAction,
@@ -56,6 +59,22 @@ const SHORTCUT_ROWS: ShortcutRowConfig[] = [
 const IN_NOTE_SHORTCUT_HINTS: Array<{ label: string; keys: string }> = [
   { label: "重命名当前便签", keys: "F2 / 双击标题" },
   {
+    label: "加粗 / 斜体 / 删除线",
+    keys: [
+      formatShortcutLabel("CmdOrCtrl+B") || "Ctrl+B",
+      formatShortcutLabel("CmdOrCtrl+I") || "Ctrl+I",
+      formatShortcutLabel("CmdOrCtrl+Shift+X") || "Ctrl+Shift+X",
+    ].join(" / "),
+  },
+  {
+    label: "高亮 / 行内代码 / 链接",
+    keys: [
+      formatShortcutLabel("CmdOrCtrl+Shift+H") || "Ctrl+Shift+H",
+      formatShortcutLabel("CmdOrCtrl+E") || "Ctrl+E",
+      formatShortcutLabel("CmdOrCtrl+K") || "Ctrl+K",
+    ].join(" / "),
+  },
+  {
     label: "添加或切换待办（支持多行）",
     keys: formatShortcutLabel("CmdOrCtrl+L") || "Ctrl+L",
   },
@@ -95,6 +114,10 @@ export function SettingsWindow() {
 
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [autostartError, setAutostartError] = useState<string | null>(null);
+  const [dockPeekDraft, setDockPeekDraft] = useState<number>(
+    DEFAULT_DOCK_PEEK_WIDTH
+  );
+  const [dockPeekError, setDockPeekError] = useState<string | null>(null);
 
   const [recordingAction, setRecordingAction] =
     useState<ShortcutAction | null>(null);
@@ -111,10 +134,14 @@ export function SettingsWindow() {
   const recordingActionRef = useRef<ShortcutAction | null>(null);
   const requestTokenRef = useRef(0);
   const appliedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dockPeekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const updateSettings = useCallback((next: SettingsSnapshot) => {
     settingsRef.current = next;
     setSettings(next);
+    if (typeof next.dockPeekWidth === "number") {
+      setDockPeekDraft(next.dockPeekWidth);
+    }
   }, []);
 
   const closeWindow = useCallback(() => {
@@ -141,6 +168,10 @@ export function SettingsWindow() {
       if (appliedTimerRef.current) {
         clearTimeout(appliedTimerRef.current);
         appliedTimerRef.current = null;
+      }
+      if (dockPeekTimerRef.current) {
+        clearTimeout(dockPeekTimerRef.current);
+        dockPeekTimerRef.current = null;
       }
     };
   }, []);
@@ -429,6 +460,32 @@ export function SettingsWindow() {
     }
   };
 
+  const commitDockPeekWidth = useCallback(
+    async (width: number) => {
+      try {
+        setDockPeekError(null);
+        const updated = await settingsBridge.updateDockPeekWidth(width);
+        if (!mountedRef.current) return;
+        updateSettings(updated);
+      } catch (error) {
+        if (!mountedRef.current) return;
+        setDockPeekError(getErrorMessage(error));
+      }
+    },
+    [updateSettings]
+  );
+
+  const handleDockPeekInput = (nextWidth: number) => {
+    setDockPeekDraft(nextWidth);
+    if (dockPeekTimerRef.current) {
+      clearTimeout(dockPeekTimerRef.current);
+    }
+    dockPeekTimerRef.current = setTimeout(() => {
+      dockPeekTimerRef.current = null;
+      void commitDockPeekWidth(nextWidth);
+    }, 80);
+  };
+
   return (
     <div
       className="flex h-full w-full flex-col overflow-hidden border select-none"
@@ -708,6 +765,85 @@ export function SettingsWindow() {
                   }}
                 >
                   {autostartError}
+                </div>
+              )}
+            </section>
+
+            {/* Dock peek thickness */}
+            <section className={CARD_CLASS} style={CARD_STYLE}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold">贴边隐藏粗细</div>
+                  <p
+                    className="mt-0.5 text-[11px] leading-relaxed"
+                    style={{ color: THEME.muted }}
+                  >
+                    调节便签贴边隐藏后留在屏幕边缘的触发条粗细，拖动后实时生效
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span
+                    className="inline-flex h-6 min-w-[44px] items-center justify-center rounded-md border px-2 font-mono text-[11px] font-medium"
+                    style={{
+                      backgroundColor: "rgba(255, 255, 255, 0.55)",
+                      borderColor: THEME.border,
+                      color: THEME.text,
+                    }}
+                  >
+                    {dockPeekDraft}px
+                  </span>
+                  {dockPeekDraft !== DEFAULT_DOCK_PEEK_WIDTH && (
+                    <Tooltip content="恢复默认">
+                      <button
+                        type="button"
+                        aria-label="恢复默认贴边粗细"
+                        onClick={() => {
+                          if (dockPeekTimerRef.current) {
+                            clearTimeout(dockPeekTimerRef.current);
+                            dockPeekTimerRef.current = null;
+                          }
+                          setDockPeekDraft(DEFAULT_DOCK_PEEK_WIDTH);
+                          void commitDockPeekWidth(DEFAULT_DOCK_PEEK_WIDTH);
+                        }}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition hover:bg-black/10"
+                        style={{ color: THEME.muted }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex items-center gap-2.5">
+                <span className="text-[10px]" style={{ color: THEME.muted }}>
+                  较细 ({MIN_DOCK_PEEK_WIDTH}px)
+                </span>
+                <input
+                  type="range"
+                  aria-label="贴边隐藏粗细"
+                  min={MIN_DOCK_PEEK_WIDTH}
+                  max={MAX_DOCK_PEEK_WIDTH}
+                  step={1}
+                  value={dockPeekDraft}
+                  onChange={(e) => handleDockPeekInput(Number(e.target.value))}
+                  className="h-1.5 flex-1 cursor-pointer accent-[#E8844E]"
+                />
+                <span className="text-[10px]" style={{ color: THEME.muted }}>
+                  较粗 ({MAX_DOCK_PEEK_WIDTH}px)
+                </span>
+              </div>
+
+              {dockPeekError && (
+                <div
+                  className="mt-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: "rgba(220, 38, 38, 0.08)",
+                    borderColor: "rgba(220, 38, 38, 0.25)",
+                    color: "#B91C1C",
+                  }}
+                >
+                  {dockPeekError}
                 </div>
               )}
             </section>

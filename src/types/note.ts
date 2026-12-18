@@ -29,6 +29,7 @@ export interface NoteMeta {
   collapsed: boolean;
   visible: boolean;
   dockEdge?: DockEdge | null;
+  foldedHeadings?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -67,6 +68,7 @@ export interface NotePatch {
   pinned?: boolean;
   collapsed?: boolean;
   visible?: boolean;
+  foldedHeadings?: string[];
 }
 
 export interface NoteTheme {

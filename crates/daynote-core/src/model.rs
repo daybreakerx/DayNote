@@ -52,6 +52,8 @@ pub struct NoteMeta {
     pub visible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dock_edge: Option<DockEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_headings: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -92,6 +94,7 @@ impl NoteMeta {
             collapsed: false,
             visible: true,
             dock_edge: None,
+            folded_headings: Vec::new(),
             created_at: now,
             updated_at: now,
         }
@@ -132,4 +135,5 @@ pub struct NotePatch {
     pub pinned: Option<bool>,
     pub collapsed: Option<bool>,
     pub visible: Option<bool>,
+    pub folded_headings: Option<Vec<String>>,
 }

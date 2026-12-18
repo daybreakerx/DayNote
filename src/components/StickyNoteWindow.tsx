@@ -33,6 +33,7 @@ import {
   type NoteColor,
 } from "../types/note";
 import {
+  DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
   type ShortcutConfig,
@@ -45,6 +46,7 @@ interface StickyNoteWindowProps {
   initialDockState?: DockStatePayload;
   autoFocusTitle?: boolean;
   initialShortcuts?: ShortcutConfig;
+  initialDockPeekWidth?: number;
 }
 
 const DOCK_EDGE_LABEL: Record<DockEdge, string> = {
@@ -66,6 +68,7 @@ export function StickyNoteWindow({
   initialDockState,
   autoFocusTitle = false,
   initialShortcuts,
+  initialDockPeekWidth,
 }: StickyNoteWindowProps) {
   const initialDockEdge: DockEdge | null =
     initialDockState !== undefined
@@ -83,6 +86,9 @@ export function StickyNoteWindow({
   );
   const [shortcuts, setShortcuts] = useState<ShortcutConfig>(
     initialShortcuts ?? DEFAULT_SHORTCUTS
+  );
+  const [dockPeekWidth, setDockPeekWidth] = useState<number>(
+    initialDockPeekWidth ?? DEFAULT_DOCK_PEEK_WIDTH
   );
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -344,6 +350,9 @@ export function StickyNoteWindow({
           if (!active || !snapshot) return;
           updatedByEvent = true;
           setShortcuts(snapshot.shortcuts);
+          if (typeof snapshot.dockPeekWidth === "number") {
+            setDockPeekWidth(snapshot.dockPeekWidth);
+          }
           noteBridge.clearImageCache();
           void refreshNoteTitles();
         })
@@ -357,11 +366,14 @@ export function StickyNoteWindow({
       })
     );
 
-    if (!initialShortcuts) {
+    if (!initialShortcuts || initialDockPeekWidth === undefined) {
       fireAndForget(
         Promise.resolve(settingsBridge.getSettings()).then((snapshot) => {
           if (active && snapshot && !updatedByEvent) {
             setShortcuts(snapshot.shortcuts);
+            if (typeof snapshot.dockPeekWidth === "number") {
+              setDockPeekWidth(snapshot.dockPeekWidth);
+            }
           }
         })
       );
@@ -371,7 +383,7 @@ export function StickyNoteWindow({
       active = false;
       unsub?.();
     };
-  }, [initialShortcuts, refreshNoteTitles]);
+  }, [initialDockPeekWidth, initialShortcuts, refreshNoteTitles]);
 
   // Hold docked window open while popover menu or title editing is active
   useEffect(() => {
@@ -698,6 +710,17 @@ export function StickyNoteWindow({
     []
   );
 
+  const handleFoldedHeadingsChange = useCallback(
+    (foldedHeadings: string[]) => {
+      setNote((prev) => ({
+        ...prev,
+        meta: { ...prev.meta, foldedHeadings },
+      }));
+      fireAndForget(noteBridge.patchNote(note.meta.id, { foldedHeadings }));
+    },
+    [note.meta.id]
+  );
+
   const themeVars = {
     backgroundColor: theme.bg,
     color: theme.text,
@@ -712,6 +735,9 @@ export function StickyNoteWindow({
       ? "rgba(255, 255, 255, 0.22)"
       : "rgba(0, 0, 0, 0.16)",
     "--dn-accent": theme.accent,
+    "--dn-highlight-bg": theme.isDark
+      ? "rgba(250, 204, 21, 0.28)"
+      : "rgba(250, 204, 21, 0.44)",
   } as CSSProperties;
 
   const DockIcon =
@@ -1130,6 +1156,8 @@ export function StickyNoteWindow({
           noteTitles={noteTitles}
           onPasteImage={handlePasteImage}
           resolveImageSrc={handleResolveImageSrc}
+          initialFoldedHeadings={note.meta.foldedHeadings}
+          onFoldedHeadingsChange={handleFoldedHeadingsChange}
         />
       </main>
 
@@ -1141,26 +1169,44 @@ export function StickyNoteWindow({
           style={{ backgroundColor: theme.headerBg }}
         >
           {dockEdge === "left" && (
-            <div className="absolute right-0 top-0 flex h-full w-2.5 items-center justify-center">
+            <div
+              className="absolute right-0 top-0 flex h-full items-center justify-center"
+              style={{ width: `${dockPeekWidth}px` }}
+            >
               <div
-                className="h-14 w-1 rounded-full opacity-85"
-                style={{ backgroundColor: theme.accent }}
+                className="h-14 rounded-full opacity-85"
+                style={{
+                  width: `${Math.max(2, Math.min(4, Math.round(dockPeekWidth * 0.36)))}px`,
+                  backgroundColor: theme.accent,
+                }}
               />
             </div>
           )}
           {dockEdge === "right" && (
-            <div className="absolute left-0 top-0 flex h-full w-2.5 items-center justify-center">
+            <div
+              className="absolute left-0 top-0 flex h-full items-center justify-center"
+              style={{ width: `${dockPeekWidth}px` }}
+            >
               <div
-                className="h-14 w-1 rounded-full opacity-85"
-                style={{ backgroundColor: theme.accent }}
+                className="h-14 rounded-full opacity-85"
+                style={{
+                  width: `${Math.max(2, Math.min(4, Math.round(dockPeekWidth * 0.36)))}px`,
+                  backgroundColor: theme.accent,
+                }}
               />
             </div>
           )}
           {dockEdge === "top" && (
-            <div className="absolute bottom-0 left-0 flex h-2.5 w-full items-center justify-center">
+            <div
+              className="absolute bottom-0 left-0 flex w-full items-center justify-center"
+              style={{ height: `${dockPeekWidth}px` }}
+            >
               <div
-                className="h-1 w-16 rounded-full opacity-85"
-                style={{ backgroundColor: theme.accent }}
+                className="w-16 rounded-full opacity-85"
+                style={{
+                  height: `${Math.max(2, Math.min(4, Math.round(dockPeekWidth * 0.36)))}px`,
+                  backgroundColor: theme.accent,
+                }}
               />
             </div>
           )}

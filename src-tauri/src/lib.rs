@@ -69,11 +69,12 @@ pub fn run() {
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
             let notes = store.ensure_welcome_note().map_err(|e| e.to_string())?;
 
+            let initial_peek_width = settings_manager.dock_peek_width() as f64;
             app.manage(settings_manager);
             app.manage(AppState {
                 store: Mutex::new(store),
             });
-            let dock_manager = DockManager::new();
+            let dock_manager = DockManager::with_peek_width(initial_peek_width);
             app.manage(dock_manager.clone());
             app.manage(updater::UpdaterManager::new(&handle));
             app.manage(tray::TrayMenuState::new());
@@ -140,6 +141,7 @@ pub fn run() {
             commands::open_system_startup_settings,
             commands::check_shortcut_availability,
             commands::update_shortcuts,
+            commands::update_dock_peek_width,
             commands::open_settings_window,
             commands::close_settings_window,
             commands::get_tray_snapshot,
