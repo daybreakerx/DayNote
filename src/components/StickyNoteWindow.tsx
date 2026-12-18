@@ -343,6 +343,7 @@ export function StickyNoteWindow({
     let active = true;
     let unsub: (() => void) | undefined;
     let updatedByEvent = false;
+    let lastNotesDir: string | undefined;
 
     fireAndForget(
       Promise.resolve(
@@ -353,8 +354,11 @@ export function StickyNoteWindow({
           if (typeof snapshot.dockPeekWidth === "number") {
             setDockPeekWidth(snapshot.dockPeekWidth);
           }
-          noteBridge.clearImageCache();
-          void refreshNoteTitles();
+          if (lastNotesDir !== undefined && snapshot.notesDir !== lastNotesDir) {
+            noteBridge.clearImageCache();
+            void refreshNoteTitles();
+          }
+          lastNotesDir = snapshot.notesDir;
         })
       ).then((off) => {
         if (typeof off !== "function") return;

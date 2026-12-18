@@ -89,4 +89,10 @@ describe("formatCommands", () => {
     expect(emptySel.getDoc()).toBe("[](url)");
     expect(emptySel.getSelection()).toEqual({ from: 1, to: 1 });
   });
+
+  it("does not corrupt multiple wrapped spans when toggling bold across them", () => {
+    const editor = createFakeView("**foo** and **bar**", 0, 19);
+    toggleInlineWrap(editor.view, "**");
+    expect(editor.getDoc()).toBe("****foo** and **bar****");
+  });
 });

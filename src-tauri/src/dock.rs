@@ -667,11 +667,31 @@ impl DockManager {
             };
             let (hx, hy) =
                 compute_hidden_position_with_peek(win_rect, work_rect, edge, scale, clamped);
+            let still_hidden = if let Ok(mut guard) = self.inner.lock() {
+                if let Some(rt) = guard.windows.get_mut(&note_id) {
+                    if rt.revealed
+                        && !rt.animating
+                        && rt.visual_state == DockVisualState::Hidden
+                        && rt.dock_edge == Some(edge)
+                    {
+                        rt.ignore_moved_until =
+                            Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !still_hidden {
+                continue;
+            }
             let _ = win.set_position(PhysicalPosition::new(hx, hy));
             if let Ok(mut guard) = self.inner.lock() {
                 if let Some(rt) = guard.windows.get_mut(&note_id) {
-                    rt.ignore_moved_until =
-                        Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
                     if let Some(updated_rect) = read_window_rect(&win) {
                         rt.last_known_rect = Some(updated_rect);
                     }
@@ -1263,13 +1283,33 @@ impl DockManager {
                         peek_strip,
                     );
                     if is_hidden_position_drifted(win_rect, expected_hx, expected_hy, scale) {
+                        let still_hidden = if let Ok(mut guard) = manager.inner.lock() {
+                            if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                if entry.revealed
+                                    && !entry.animating
+                                    && entry.visual_state == DockVisualState::Hidden
+                                    && entry.dock_edge == Some(edge)
+                                {
+                                    entry.ignore_moved_until =
+                                        Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !still_hidden {
+                            continue;
+                        }
                         let _ = win.set_position(PhysicalPosition::new(expected_hx, expected_hy));
                         platform::apply_sticky_window_style(&win);
                         let _ = win.set_always_on_top(true);
                         if let Ok(mut guard) = manager.inner.lock() {
                             if let Some(entry) = guard.windows.get_mut(&note_id) {
-                                entry.ignore_moved_until =
-                                    Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
                                 if let Some(updated_rect) = read_window_rect(&win) {
                                     entry.last_known_rect = Some(updated_rect);
                                 }

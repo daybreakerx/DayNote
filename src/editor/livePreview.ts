@@ -151,7 +151,8 @@ export function parseHighlightsInLine(
         if (
           lineText[j] === "=" &&
           lineText[j + 1] === "=" &&
-          lineText[j + 2] !== "="
+          lineText[j + 2] !== "=" &&
+          lineText[j - 1] !== "="
         ) {
           if (j > contentStart) {
             const inner = lineText.slice(contentStart, j);

@@ -377,4 +377,15 @@ describe("parseHighlightsInLine", () => {
       "重点B"
     );
   });
+
+  it("does not mis-parse === inside a ==highlight== span", () => {
+    const line = "check ==a === b== done";
+    const spans = parseHighlightsInLine(line, 0);
+    expect(spans).toHaveLength(1);
+    expect(line.slice(spans[0].contentFrom, spans[0].contentTo)).toBe("a === b");
+  });
+
+  it("ignores trailing triple equals when looking for closing highlight delimiter", () => {
+    expect(parseHighlightsInLine("==a===", 0)).toEqual([]);
+  });
 });

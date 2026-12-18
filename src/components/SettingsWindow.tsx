@@ -135,11 +135,15 @@ export function SettingsWindow() {
   const requestTokenRef = useRef(0);
   const appliedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockPeekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dockPeekSeqRef = useRef(0);
 
   const updateSettings = useCallback((next: SettingsSnapshot) => {
     settingsRef.current = next;
     setSettings(next);
-    if (typeof next.dockPeekWidth === "number") {
+    if (
+      typeof next.dockPeekWidth === "number" &&
+      dockPeekTimerRef.current === null
+    ) {
       setDockPeekDraft(next.dockPeekWidth);
     }
   }, []);
@@ -462,13 +466,14 @@ export function SettingsWindow() {
 
   const commitDockPeekWidth = useCallback(
     async (width: number) => {
+      const seq = ++dockPeekSeqRef.current;
       try {
         setDockPeekError(null);
         const updated = await settingsBridge.updateDockPeekWidth(width);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== dockPeekSeqRef.current) return;
         updateSettings(updated);
       } catch (error) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== dockPeekSeqRef.current) return;
         setDockPeekError(getErrorMessage(error));
       }
     },

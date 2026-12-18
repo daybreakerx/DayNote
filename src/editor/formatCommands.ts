@@ -51,6 +51,8 @@ function hasInnerMarker(selected: string, marker: string): boolean {
   const len = marker.length;
   if (selected.length < len * 2) return false;
   if (!selected.startsWith(marker) || !selected.endsWith(marker)) return false;
+  const inner = selected.slice(len, selected.length - len);
+  if (inner.includes(marker)) return false;
   if (marker === "*") {
     // Do not strip `**foo**` when toggling `*` (italic); `***foo***` is valid.
     const startsDouble = selected.startsWith("**");

@@ -76,6 +76,7 @@ export function MarkdownEditor({
   onPasteImageRef.current = onPasteImage;
   resolveImageSrcRef.current = resolveImageSrc;
   onFoldedHeadingsChangeRef.current = onFoldedHeadingsChange;
+  initialFoldedHeadingsRef.current = initialFoldedHeadings;
 
   const normalizedTitles = (noteTitles ?? [])
     .map((title) => title.trim())
@@ -419,6 +420,9 @@ export function MarkdownEditor({
         annotations: externalSyncAnnotation.of(true),
         userEvent: "sync.external",
       });
+      if (initialFoldedHeadingsRef.current?.length) {
+        applyFoldedHeadingFingerprints(view, initialFoldedHeadingsRef.current);
+      }
     }
   }, [value]);
 
