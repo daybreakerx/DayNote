@@ -433,19 +433,44 @@ pub fn compute_expanded_position(win: RectPx, work: RectPx, edge: DockEdge) -> (
     }
 }
 
-pub fn compute_hidden_position(
+pub fn compute_hidden_position_with_peek(
     win: RectPx,
     work: RectPx,
     edge: DockEdge,
     scale: f64,
+    peek_strip_logical: f64,
 ) -> (i32, i32) {
-    let peek = (PEEK_STRIP_LOGICAL * scale).round().max(6.0) as i32;
+    let clamped_peek = peek_strip_logical.clamp(4.0, 20.0);
+    let peek = (clamped_peek * scale).round().max(4.0) as i32;
     let (exp_x, exp_y) = compute_expanded_position(win, work, edge);
     match edge {
         DockEdge::Left => (work.x - win.width + peek, exp_y),
         DockEdge::Right => (work.right() - peek, exp_y),
         DockEdge::Top => (exp_x, work.y - win.height + peek),
     }
+}
+
+#[allow(dead_code)]
+pub fn compute_hidden_position(
+    win: RectPx,
+    work: RectPx,
+    edge: DockEdge,
+    scale: f64,
+) -> (i32, i32) {
+    compute_hidden_position_with_peek(win, work, edge, scale, PEEK_STRIP_LOGICAL)
+}
+
+/// Checks whether a docked-hidden window's actual physical position has drifted away from its
+/// expected off-screen hidden position (e.g. Windows clamping off-screen windows back into the
+/// work area after a user-account switch or display topology change).
+pub fn is_hidden_position_drifted(
+    win: RectPx,
+    expected_x: i32,
+    expected_y: i32,
+    scale: f64,
+) -> bool {
+    let tolerance = (8.0 * scale).round().max(6.0) as i32;
+    (win.x - expected_x).abs() > tolerance || (win.y - expected_y).abs() > tolerance
 }
 
 pub fn compute_undocked_position(
@@ -463,6 +488,7 @@ pub fn compute_undocked_position(
     }
 }
 
+#[allow(dead_code)]
 pub fn is_cursor_in_trigger_zone(
     cx: f64,
     cy: f64,
@@ -471,7 +497,19 @@ pub fn is_cursor_in_trigger_zone(
     edge: DockEdge,
     scale: f64,
 ) -> bool {
-    let strip = (PEEK_STRIP_LOGICAL + HOVER_TRIGGER_PAD_LOGICAL) * scale;
+    is_cursor_in_trigger_zone_with_peek(cx, cy, win, work, edge, scale, PEEK_STRIP_LOGICAL)
+}
+
+pub fn is_cursor_in_trigger_zone_with_peek(
+    cx: f64,
+    cy: f64,
+    win: RectPx,
+    work: RectPx,
+    edge: DockEdge,
+    scale: f64,
+    peek_strip_logical: f64,
+) -> bool {
+    let strip = (peek_strip_logical.clamp(4.0, 20.0) + HOVER_TRIGGER_PAD_LOGICAL) * scale;
     let min_span = MIN_TRIGGER_SPAN_LOGICAL * scale;
     match edge {
         DockEdge::Left => {
@@ -552,9 +590,18 @@ struct NoteWindowRuntime {
     hold_open: bool,
 }
 
-#[derive(Default)]
 struct DockInner {
     windows: HashMap<String, NoteWindowRuntime>,
+    peek_strip_logical: f64,
+}
+
+impl Default for DockInner {
+    fn default() -> Self {
+        Self {
+            windows: HashMap::new(),
+            peek_strip_logical: PEEK_STRIP_LOGICAL,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -563,8 +610,94 @@ pub struct DockManager {
 }
 
 impl DockManager {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_peek_width(peek_strip_logical: f64) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(DockInner {
+                windows: HashMap::new(),
+                peek_strip_logical: peek_strip_logical.clamp(4.0, 20.0),
+            })),
+        }
+    }
+
+    pub fn peek_strip_logical(&self) -> f64 {
+        self.inner
+            .lock()
+            .map(|g| g.peek_strip_logical)
+            .unwrap_or(PEEK_STRIP_LOGICAL)
+    }
+
+    /// Updates the logical exposed strip thickness for docked-hidden windows and immediately
+    /// repositions any currently hidden windows so the change takes effect live.
+    pub fn set_peek_strip_logical(&self, app: &AppHandle, peek_strip_logical: f64) {
+        let clamped = peek_strip_logical.clamp(4.0, 20.0);
+        let hidden_targets: Vec<(String, DockEdge)> = match self.inner.lock() {
+            Ok(mut guard) => {
+                guard.peek_strip_logical = clamped;
+                guard
+                    .windows
+                    .iter()
+                    .filter_map(|(id, rt)| {
+                        if rt.revealed
+                            && !rt.animating
+                            && rt.visual_state == DockVisualState::Hidden
+                        {
+                            rt.dock_edge.map(|edge| (id.clone(), edge))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            }
+            Err(_) => return,
+        };
+
+        let now = Instant::now();
+        for (note_id, edge) in hidden_targets {
+            let label = window_label_for_note(&note_id);
+            let Some(win) = app.get_webview_window(&label) else {
+                continue;
+            };
+            let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
+                continue;
+            };
+            let (hx, hy) =
+                compute_hidden_position_with_peek(win_rect, work_rect, edge, scale, clamped);
+            let still_hidden = if let Ok(mut guard) = self.inner.lock() {
+                if let Some(rt) = guard.windows.get_mut(&note_id) {
+                    if rt.revealed
+                        && !rt.animating
+                        && rt.visual_state == DockVisualState::Hidden
+                        && rt.dock_edge == Some(edge)
+                    {
+                        rt.ignore_moved_until =
+                            Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !still_hidden {
+                continue;
+            }
+            let _ = win.set_position(PhysicalPosition::new(hx, hy));
+            if let Ok(mut guard) = self.inner.lock() {
+                if let Some(rt) = guard.windows.get_mut(&note_id) {
+                    if let Some(updated_rect) = read_window_rect(&win) {
+                        rt.last_known_rect = Some(updated_rect);
+                    }
+                }
+            }
+        }
     }
 
     pub fn register_window(
@@ -898,7 +1031,9 @@ impl DockManager {
         let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
             return;
         };
-        let (hx, hy) = compute_hidden_position(win_rect, work_rect, edge, scale);
+        let peek_strip = self.peek_strip_logical();
+        let (hx, hy) =
+            compute_hidden_position_with_peek(win_rect, work_rect, edge, scale, peek_strip);
         self.animate_to(app, note_id, hx, hy, Some(edge), DockVisualState::Hidden);
     }
 
@@ -1062,7 +1197,7 @@ impl DockManager {
     pub fn start_coordinator(&self, app: AppHandle) {
         let manager = self.clone();
         thread::spawn(move || loop {
-            let (has_active_work, snapshot) = match manager.inner.lock() {
+            let (has_active_work, peek_strip, snapshot) = match manager.inner.lock() {
                 Ok(guard) => {
                     let active = guard.windows.values().any(|rt| {
                         rt.revealed && (rt.dock_edge.is_some() || rt.last_user_move_at.is_some())
@@ -1072,7 +1207,7 @@ impl DockManager {
                         .iter()
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
-                    (active, snap)
+                    (active, guard.peek_strip_logical, snap)
                 }
                 Err(_) => break,
             };
@@ -1132,23 +1267,73 @@ impl DockManager {
                 let Some(edge) = rt.dock_edge else {
                     continue;
                 };
-                let Some(cursor_pos) = cursor else {
+                let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
                     continue;
                 };
-                let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
+
+                if rt.visual_state == DockVisualState::Hidden {
+                    // Self-heal if Windows clamped an off-screen hidden window back into the
+                    // visible work area (e.g. after switching Windows user accounts or wake),
+                    // even when cursor_position() is momentarily unavailable during session resume.
+                    let (expected_hx, expected_hy) = compute_hidden_position_with_peek(
+                        win_rect,
+                        work_rect,
+                        edge,
+                        scale,
+                        peek_strip,
+                    );
+                    if is_hidden_position_drifted(win_rect, expected_hx, expected_hy, scale) {
+                        let still_hidden = if let Ok(mut guard) = manager.inner.lock() {
+                            if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                if entry.revealed
+                                    && !entry.animating
+                                    && entry.visual_state == DockVisualState::Hidden
+                                    && entry.dock_edge == Some(edge)
+                                {
+                                    entry.ignore_moved_until =
+                                        Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !still_hidden {
+                            continue;
+                        }
+                        let _ = win.set_position(PhysicalPosition::new(expected_hx, expected_hy));
+                        platform::apply_sticky_window_style(&win);
+                        let _ = win.set_always_on_top(true);
+                        if let Ok(mut guard) = manager.inner.lock() {
+                            if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                if let Some(updated_rect) = read_window_rect(&win) {
+                                    entry.last_known_rect = Some(updated_rect);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+
+                let Some(cursor_pos) = cursor else {
                     continue;
                 };
 
                 match rt.visual_state {
                     DockVisualState::Hidden => {
                         if !mouse_down
-                            && is_cursor_in_trigger_zone(
+                            && is_cursor_in_trigger_zone_with_peek(
                                 cursor_pos.x,
                                 cursor_pos.y,
                                 win_rect,
                                 work_rect,
                                 edge,
                                 scale,
+                                peek_strip,
                             )
                         {
                             let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
@@ -1198,8 +1383,13 @@ impl DockManager {
                                 }
                             };
                             if now.duration_since(left_at) >= Duration::from_millis(HIDE_LEAVE_DELAY_MS) {
-                                let (hx, hy) =
-                                    compute_hidden_position(win_rect, work_rect, edge, scale);
+                                let (hx, hy) = compute_hidden_position_with_peek(
+                                    win_rect,
+                                    work_rect,
+                                    edge,
+                                    scale,
+                                    peek_strip,
+                                );
                                 manager.animate_to(
                                     &app,
                                     &note_id,
@@ -1821,5 +2011,71 @@ mod tests {
         assert!(hidden_toggled.auto_hide_paused);
         assert_eq!(hidden_toggled.visual_state, DockVisualState::Hidden);
         assert!(should_expand_after_pause_toggle(&hidden_toggled));
+    }
+
+    #[test]
+    fn custom_peek_width_is_clamped_and_applied_to_hidden_position_and_trigger_zone() {
+        let work = work_1080p();
+        let win = RectPx {
+            x: 1600,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        let (hx_thin, _) = compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 4.0);
+        assert_eq!(hx_thin, 1920 - 4);
+
+        let (hx_wide, _) = compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 18.0);
+        assert_eq!(hx_wide, 1920 - 18);
+
+        // Out-of-range values are clamped to [4, 20].
+        let (hx_clamped_low, _) =
+            compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 1.0);
+        assert_eq!(hx_clamped_low, 1920 - 4);
+        let (hx_clamped_high, _) =
+            compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 40.0);
+        assert_eq!(hx_clamped_high, 1920 - 20);
+
+        // Wider peek strip expands the hover trigger zone accordingly.
+        assert!(!is_cursor_in_trigger_zone_with_peek(
+            1896.0,
+            300.0,
+            win,
+            work,
+            DockEdge::Right,
+            1.0,
+            4.0
+        ));
+        assert!(is_cursor_in_trigger_zone_with_peek(
+            1896.0,
+            300.0,
+            win,
+            work,
+            DockEdge::Right,
+            1.0,
+            18.0
+        ));
+    }
+
+    #[test]
+    fn hidden_position_drift_detects_os_clamped_window_after_account_switch() {
+        let work = work_1080p();
+        let hidden_win = RectPx {
+            x: 1910,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        let (hx, hy) = compute_hidden_position_with_peek(hidden_win, work, DockEdge::Right, 1.0, 10.0);
+        assert!(!is_hidden_position_drifted(hidden_win, hx, hy, 1.0));
+
+        // OS clamps the off-screen docked window back into the visible work area.
+        let os_clamped_win = RectPx {
+            x: 1600,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        assert!(is_hidden_position_drifted(os_clamped_win, hx, hy, 1.0));
     }
 }

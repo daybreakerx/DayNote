@@ -4,7 +4,12 @@ import { Annotation, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { ListTodo } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createFormatCommandsExtension } from "../editor/formatCommands";
 import { parseFrontmatterBlock } from "../editor/frontmatter";
+import {
+  applyFoldedHeadingFingerprints,
+  createHeadingFoldExtension,
+} from "../editor/headingFold";
 import {
   createLivePreviewExtension,
   refreshLivePreviewEffect,
@@ -31,6 +36,8 @@ interface MarkdownEditorProps {
   noteTitles?: string[];
   onPasteImage?: (mimeType: string, bytes: Uint8Array) => Promise<string | null>;
   resolveImageSrc?: (src: string) => Promise<string | null>;
+  initialFoldedHeadings?: string[];
+  onFoldedHeadingsChange?: (fingerprints: string[]) => void;
 }
 
 interface CompletionState {
@@ -51,6 +58,8 @@ export function MarkdownEditor({
   noteTitles,
   onPasteImage,
   resolveImageSrc,
+  initialFoldedHeadings,
+  onFoldedHeadingsChange,
 }: MarkdownEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -59,11 +68,15 @@ export function MarkdownEditor({
   const onOpenWikilinkRef = useRef(onOpenWikilink);
   const onPasteImageRef = useRef(onPasteImage);
   const resolveImageSrcRef = useRef(resolveImageSrc);
+  const onFoldedHeadingsChangeRef = useRef(onFoldedHeadingsChange);
+  const initialFoldedHeadingsRef = useRef(initialFoldedHeadings);
   onChangeRef.current = onChange;
   onOpenLinkRef.current = onOpenLink;
   onOpenWikilinkRef.current = onOpenWikilink;
   onPasteImageRef.current = onPasteImage;
   resolveImageSrcRef.current = resolveImageSrc;
+  onFoldedHeadingsChangeRef.current = onFoldedHeadingsChange;
+  initialFoldedHeadingsRef.current = initialFoldedHeadings;
 
   const normalizedTitles = (noteTitles ?? [])
     .map((title) => title.trim())
@@ -327,6 +340,11 @@ export function MarkdownEditor({
         history(),
         completionKeymap,
         createTodoExtension(),
+        createFormatCommandsExtension(),
+        createHeadingFoldExtension({
+          onFoldedHeadingsChange: (fingerprints) =>
+            onFoldedHeadingsChangeRef.current?.(fingerprints),
+        }),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         markdown({ base: markdownLanguage }),
         EditorView.lineWrapping,
@@ -371,6 +389,10 @@ export function MarkdownEditor({
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
 
+    if (initialFoldedHeadingsRef.current?.length) {
+      applyFoldedHeadingFingerprints(view, initialFoldedHeadingsRef.current);
+    }
+
     const handleScroll = () => {
       if (completionRef.current) refreshCompletion(view);
     };
@@ -398,6 +420,9 @@ export function MarkdownEditor({
         annotations: externalSyncAnnotation.of(true),
         userEvent: "sync.external",
       });
+      if (initialFoldedHeadingsRef.current?.length) {
+        applyFoldedHeadingFingerprints(view, initialFoldedHeadingsRef.current);
+      }
     }
   }, [value]);
 

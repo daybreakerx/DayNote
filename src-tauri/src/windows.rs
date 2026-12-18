@@ -11,7 +11,7 @@ use crate::dock::{
     read_window_and_work_area, read_window_rect, DockManager, DockStatePayload, RectPx,
 };
 use crate::platform;
-use crate::settings::{current_shortcuts, ShortcutConfig};
+use crate::settings::{current_dock_peek_width, current_shortcuts, ShortcutConfig};
 
 const REVEAL_FALLBACK_TIMEOUT_MS: u64 = 1500;
 
@@ -22,6 +22,7 @@ struct WindowBootstrapPayload<'a> {
     dock_state: DockStatePayload,
     auto_focus_title: bool,
     shortcuts: ShortcutConfig,
+    dock_peek_width: u32,
 }
 
 pub fn window_label_for_note(id: &str) -> String {
@@ -51,12 +52,14 @@ fn build_bootstrap_script(
     dock_state: DockStatePayload,
     auto_focus_title: bool,
     shortcuts: ShortcutConfig,
+    dock_peek_width: u32,
 ) -> String {
     let payload = WindowBootstrapPayload {
         note,
         dock_state,
         auto_focus_title,
         shortcuts,
+        dock_peek_width,
     };
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     let safe_json = escape_js_json(&json);
@@ -125,8 +128,15 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
     );
     let dock_state = dock_manager.get_dock_state(&note.meta.id);
     let shortcuts = current_shortcuts(app);
-    let bootstrap_script =
-        build_bootstrap_script(note, bg_hex, dock_state, auto_focus_title, shortcuts);
+    let dock_peek_width = current_dock_peek_width(app);
+    let bootstrap_script = build_bootstrap_script(
+        note,
+        bg_hex,
+        dock_state,
+        auto_focus_title,
+        shortcuts,
+        dock_peek_width,
+    );
 
     let window = match WebviewWindowBuilder::new(app, &label, url)
         .title("DayNote")

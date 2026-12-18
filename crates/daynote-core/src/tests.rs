@@ -882,6 +882,7 @@ fn ui_metadata_updates_only_touch_meta_json() {
                 collapsed: Some(true),
                 visible: Some(false),
                 content: None,
+                folded_headings: None,
             },
         )
         .unwrap();
@@ -1487,4 +1488,39 @@ fn find_note_by_title_and_image_assets_roundtrip() {
         .migrate_to_dir(target_dir.path().to_path_buf(), DirectorySwitchMode::Migrate)
         .unwrap();
     assert!(migrated.notes_dir().join("assets").join(&file_name).is_file());
+}
+
+#[test]
+fn folded_headings_persist_in_meta_without_mutating_markdown_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = NoteStore::new(dir.path().to_path_buf()).expect("store");
+    let created = store
+        .create_note(Some(CreateNoteInput {
+            title: Some("FoldTest".to_string()),
+            content: Some("# Section A\nline 1\n## Section B\nline 2\n".to_string()),
+            ..Default::default()
+        }))
+        .expect("create");
+    assert!(created.meta.folded_headings.is_empty());
+
+    let raw_before = fs::read_to_string(dir.path().join("FoldTest.md")).expect("read md");
+    let patched = store
+        .patch_note(
+            &created.meta.id,
+            NotePatch {
+                folded_headings: Some(vec!["1:Section A#0".to_string(), "2:Section B#0".to_string()]),
+                ..Default::default()
+            },
+        )
+        .expect("patch folded headings");
+    assert_eq!(
+        patched.meta.folded_headings,
+        vec!["1:Section A#0".to_string(), "2:Section B#0".to_string()]
+    );
+
+    let raw_after = fs::read_to_string(dir.path().join("FoldTest.md")).expect("read md after");
+    assert_eq!(raw_before, raw_after);
+
+    let reloaded = store.get_note(&created.meta.id).expect("reload");
+    assert_eq!(reloaded.meta.folded_headings, patched.meta.folded_headings);
 }

@@ -10,7 +10,10 @@ import type {
   NoteUpdatedPayload,
 } from "../../types/note";
 import {
+  DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_SHORTCUTS,
+  MAX_DOCK_PEEK_WIDTH,
+  MIN_DOCK_PEEK_WIDTH,
   type DirectorySwitchMode,
   type SettingsSnapshot,
   type ShortcutAction,
@@ -25,6 +28,7 @@ export interface WindowBootstrapPayload {
   dockState: DockStatePayload;
   autoFocusTitle?: boolean;
   shortcuts?: ShortcutConfig;
+  dockPeekWidth?: number;
 }
 
 declare global {
@@ -114,6 +118,7 @@ interface MockSettingsState {
   notesDir: string;
   autostartEnabled: boolean;
   shortcuts: ShortcutConfig;
+  dockPeekWidth: number;
 }
 
 const DEFAULT_MOCK_DIR = "C:\\Users\\Preview\\AppData\\Roaming\\com.daybreaker.daynote\\notes";
@@ -124,6 +129,7 @@ function loadMockSettings(): MockSettingsState {
       notesDir: DEFAULT_MOCK_DIR,
       autostartEnabled: false,
       shortcuts: { ...DEFAULT_SHORTCUTS },
+      dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
     };
   }
   try {
@@ -133,9 +139,14 @@ function loadMockSettings(): MockSettingsState {
         notesDir: DEFAULT_MOCK_DIR,
         autostartEnabled: false,
         shortcuts: { ...DEFAULT_SHORTCUTS },
+        dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
       };
     }
     const parsed = JSON.parse(raw) as Partial<MockSettingsState>;
+    const rawPeek =
+      typeof parsed.dockPeekWidth === "number" && Number.isFinite(parsed.dockPeekWidth)
+        ? Math.round(parsed.dockPeekWidth)
+        : DEFAULT_DOCK_PEEK_WIDTH;
     return {
       notesDir: parsed.notesDir || DEFAULT_MOCK_DIR,
       autostartEnabled: Boolean(parsed.autostartEnabled),
@@ -144,12 +155,17 @@ function loadMockSettings(): MockSettingsState {
         showAll: parsed.shortcuts?.showAll ?? DEFAULT_SHORTCUTS.showAll,
         hideAll: parsed.shortcuts?.hideAll ?? DEFAULT_SHORTCUTS.hideAll,
       },
+      dockPeekWidth: Math.min(
+        MAX_DOCK_PEEK_WIDTH,
+        Math.max(MIN_DOCK_PEEK_WIDTH, rawPeek)
+      ),
     };
   } catch {
     return {
       notesDir: DEFAULT_MOCK_DIR,
       autostartEnabled: false,
       shortcuts: { ...DEFAULT_SHORTCUTS },
+      dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
     };
   }
 }
@@ -179,6 +195,7 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
       showAllConflict: null,
       hideAllConflict: null,
     },
+    dockPeekWidth: state.dockPeekWidth,
   };
 }
 
@@ -342,6 +359,7 @@ export const noteBridge = {
         pinned: patch.pinned ?? base.meta.pinned,
         collapsed: patch.collapsed ?? base.meta.collapsed,
         visible: patch.visible ?? base.meta.visible,
+        foldedHeadings: patch.foldedHeadings ?? base.meta.foldedHeadings,
         updatedAt: new Date().toISOString(),
       },
       content: patch.content ?? base.content,
@@ -684,6 +702,19 @@ export const settingsBridge = {
       return invoke<SettingsSnapshot>("update_shortcuts", { shortcuts });
     }
     const next = { ...loadMockSettings(), shortcuts };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateDockPeekWidth(width: number): Promise<SettingsSnapshot> {
+    const clamped = Math.min(
+      MAX_DOCK_PEEK_WIDTH,
+      Math.max(MIN_DOCK_PEEK_WIDTH, Math.round(width))
+    );
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_dock_peek_width", { width: clamped });
+    }
+    const next = { ...loadMockSettings(), dockPeekWidth: clamped };
     saveMockSettings(next);
     return toSettingsSnapshot(next);
   },

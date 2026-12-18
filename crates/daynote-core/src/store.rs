@@ -714,6 +714,9 @@ impl NoteStore {
             if let Some(visible) = patch.visible {
                 meta.visible = visible;
             }
+            if let Some(folded_headings) = patch.folded_headings {
+                meta.folded_headings = folded_headings;
+            }
             meta.updated_at = Utc::now();
         }
 

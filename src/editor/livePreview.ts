@@ -109,6 +109,178 @@ class CheckboxWidget extends WidgetType {
   }
 }
 
+export interface HighlightMatch {
+  from: number;
+  to: number;
+  contentFrom: number;
+  contentTo: number;
+}
+
+/**
+ * Finds inline `==highlighted text==` spans within a single line.
+ * Skips escaped `\==`, empty `====`, and triple-or-more `===` sequences.
+ */
+export function parseHighlightsInLine(
+  lineText: string,
+  lineFrom: number
+): HighlightMatch[] {
+  const matches: HighlightMatch[] = [];
+  const len = lineText.length;
+  let i = 0;
+
+  while (i < len - 3) {
+    if (lineText[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (
+      lineText[i] === "=" &&
+      lineText[i + 1] === "=" &&
+      lineText[i + 2] !== "=" &&
+      (i === 0 || lineText[i - 1] !== "=")
+    ) {
+      const start = i;
+      const contentStart = i + 2;
+      let j = contentStart;
+      let foundEnd = -1;
+      while (j < len - 1) {
+        if (lineText[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (
+          lineText[j] === "=" &&
+          lineText[j + 1] === "=" &&
+          lineText[j + 2] !== "=" &&
+          lineText[j - 1] !== "="
+        ) {
+          if (j > contentStart) {
+            const inner = lineText.slice(contentStart, j);
+            if (inner.trim().length > 0) {
+              foundEnd = j;
+              break;
+            }
+          }
+          break;
+        }
+        j += 1;
+      }
+      if (foundEnd !== -1) {
+        matches.push({
+          from: lineFrom + start,
+          to: lineFrom + foundEnd + 2,
+          contentFrom: lineFrom + contentStart,
+          contentTo: lineFrom + foundEnd,
+        });
+        i = foundEnd + 2;
+        continue;
+      }
+    }
+    i += 1;
+  }
+
+  return matches;
+}
+
+class HorizontalRuleWidget extends WidgetType {
+  constructor(private readonly lineTo: number) {
+    super();
+  }
+
+  eq(other: HorizontalRuleWidget): boolean {
+    return other.lineTo === this.lineTo;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-lp-hr";
+    wrap.setAttribute("role", "separator");
+    wrap.setAttribute("aria-label", "分割线");
+    wrap.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const pos = Math.max(0, Math.min(this.lineTo, view.state.doc.length));
+      view.dispatch({
+        selection: { anchor: pos },
+        scrollIntoView: true,
+      });
+      view.focus();
+    });
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function buildHighlightDecorations(
+  state: EditorState,
+  visibleRanges: readonly { from: number; to: number }[],
+  frontmatter: { from: number; to: number } | null,
+  excludedRanges: readonly { from: number; to: number }[]
+): Range<Decoration>[] {
+  const decos: Range<Decoration>[] = [];
+  const visitedLines = new Set<number>();
+
+  for (const { from, to } of visibleRanges) {
+    const startLine = state.doc.lineAt(from).number;
+    const endLine = state.doc.lineAt(to).number;
+
+    for (let lineNumber = startLine; lineNumber <= endLine; lineNumber += 1) {
+      if (visitedLines.has(lineNumber)) continue;
+      visitedLines.add(lineNumber);
+
+      const line = state.doc.line(lineNumber);
+      if (
+        frontmatter &&
+        line.from < frontmatter.to &&
+        line.to > frontmatter.from
+      ) {
+        continue;
+      }
+
+      const matches = parseHighlightsInLine(line.text, line.from);
+      for (const match of matches) {
+        if (
+          frontmatter &&
+          match.from < frontmatter.to &&
+          match.to > frontmatter.from
+        ) {
+          continue;
+        }
+        if (
+          isPositionInCode(state, match.from) ||
+          isPositionInCode(state, match.to - 1)
+        ) {
+          continue;
+        }
+        if (
+          excludedRanges.some(
+            (range) => match.from < range.to && match.to > range.from
+          )
+        ) {
+          continue;
+        }
+
+        decos.push(
+          Decoration.mark({ class: "cm-lp-highlight" }).range(
+            match.from,
+            match.to
+          )
+        );
+        if (!selectionIntersects(state, match.from, match.to)) {
+          decos.push(Decoration.replace({}).range(match.from, match.contentFrom));
+          decos.push(Decoration.replace({}).range(match.contentTo, match.to));
+        }
+      }
+    }
+  }
+
+  return decos;
+}
+
 interface ImageWidgetOptions {
   src: string;
   alt: string;
@@ -435,6 +607,22 @@ function buildDecorations(
           return;
         }
 
+        // 4.5 Horizontal Rule (`---`, `***`, `___`)
+        if (name === "HorizontalRule") {
+          const line = state.doc.lineAt(node.from);
+          decos.push(
+            Decoration.line({ class: "cm-lp-hr-line" }).range(line.from)
+          );
+          if (!selectionIntersects(state, line.from, line.to)) {
+            decos.push(
+              Decoration.replace({
+                widget: new HorizontalRuleWidget(line.to),
+              }).range(node.from, node.to)
+            );
+          }
+          return false;
+        }
+
         // 5. Links: [label](url)
         if (name === "Link") {
           if (node.node.parent?.name === "Image") return;
@@ -494,8 +682,20 @@ function buildDecorations(
             )
         );
 
+  const highlightExcludedRanges = [
+    ...imageRanges,
+    ...filteredWikilinkDecos.map((deco) => ({ from: deco.from, to: deco.to })),
+  ];
+  const highlightDecos = buildHighlightDecorations(
+    state,
+    view.visibleRanges,
+    frontmatterRange,
+    highlightExcludedRanges
+  );
+
   decos.push(...filteredWikilinkDecos);
   decos.push(...imageDecos);
+  decos.push(...highlightDecos);
 
   return Decoration.set(decos, true);
 }

@@ -21,6 +21,14 @@ pub const UPDATE_DUPLICATE_ERROR: &str = "快捷键冲突：不同操作不能�
 pub const MSIX_AUTOSTART_NOTE: &str =
     "Microsoft Store 商店版请在 Windows「设置 → 应用 → 启动」中管理开机自启";
 
+pub const DEFAULT_DOCK_PEEK_WIDTH: u32 = 10;
+pub const MIN_DOCK_PEEK_WIDTH: u32 = 4;
+pub const MAX_DOCK_PEEK_WIDTH: u32 = 20;
+
+pub fn clamp_dock_peek_width(width: u32) -> u32 {
+    width.clamp(MIN_DOCK_PEEK_WIDTH, MAX_DOCK_PEEK_WIDTH)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShortcutAction {
@@ -113,6 +121,7 @@ pub struct SettingsSnapshot {
     pub autostart_note: Option<String>,
     pub shortcuts: ShortcutConfig,
     pub shortcut_status: ShortcutRegistrationStatus,
+    pub dock_peek_width: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +154,8 @@ struct PersistedSettings {
     shortcuts: ShortcutConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     dev_autostart_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dock_peek_width: Option<u32>,
 }
 
 pub fn resolve_notes_dir(
@@ -344,6 +355,38 @@ impl SettingsManager {
             .unwrap_or_default()
     }
 
+    pub fn dock_peek_width(&self) -> u32 {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.dock_peek_width)
+            .map(clamp_dock_peek_width)
+            .unwrap_or(DEFAULT_DOCK_PEEK_WIDTH)
+    }
+
+    pub fn update_dock_peek_width(
+        &self,
+        app: &AppHandle,
+        width: u32,
+    ) -> Result<SettingsSnapshot, String> {
+        let clamped = clamp_dock_peek_width(width);
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.dock_peek_width = Some(clamped);
+        self.save_config(next)?;
+
+        if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
+            dock.set_peek_strip_logical(app, clamped as f64);
+        }
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
     pub fn resolve_notes_dir(&self) -> PathBuf {
         let configured = self.config.lock().ok().and_then(|guard| {
             guard
@@ -461,6 +504,10 @@ impl SettingsManager {
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default(),
+            dock_peek_width: config
+                .dock_peek_width
+                .map(clamp_dock_peek_width)
+                .unwrap_or(DEFAULT_DOCK_PEEK_WIDTH),
         }
     }
 
@@ -747,6 +794,12 @@ pub fn current_shortcuts(app: &AppHandle) -> ShortcutConfig {
         .unwrap_or_default()
 }
 
+pub fn current_dock_peek_width(app: &AppHandle) -> u32 {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.dock_peek_width())
+        .unwrap_or(DEFAULT_DOCK_PEEK_WIDTH)
+}
+
 pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
         let _ = window.show();
@@ -821,6 +874,7 @@ mod tests {
                 show_all_conflict: None,
                 hide_all_conflict: None,
             },
+            dock_peek_width: DEFAULT_DOCK_PEEK_WIDTH,
         };
         let value = serde_json::to_value(&snapshot).expect("serialize settings snapshot");
         assert_eq!(value["notesDir"], "C:/notes");
@@ -834,6 +888,7 @@ mod tests {
         assert_eq!(value["shortcutStatus"]["newNoteConflict"], "occupied");
         assert!(value["shortcutStatus"].get("showAllConflict").is_some());
         assert!(value["shortcutStatus"].get("hideAllConflict").is_some());
+        assert_eq!(value["dockPeekWidth"], DEFAULT_DOCK_PEEK_WIDTH);
     }
 
     #[test]
@@ -918,6 +973,7 @@ mod tests {
                 hide_all: Some("Ctrl+Alt+H".to_string()),
             },
             dev_autostart_enabled: None,
+            dock_peek_width: Some(14),
         };
         let json = serde_json::to_string_pretty(&persisted).unwrap();
         atomic_write_text(&path, &json).expect("atomic write settings");
@@ -925,6 +981,9 @@ mod tests {
         let loaded = load_persisted_settings(&path);
         assert_eq!(loaded.notes_dir.as_deref(), Some("/custom/notes"));
         assert_eq!(loaded.shortcuts, persisted.shortcuts);
+        assert_eq!(loaded.dock_peek_width, Some(14));
+        assert_eq!(clamp_dock_peek_width(1), MIN_DOCK_PEEK_WIDTH);
+        assert_eq!(clamp_dock_peek_width(99), MAX_DOCK_PEEK_WIDTH);
         let _ = fs::remove_dir_all(&dir);
     }
 }

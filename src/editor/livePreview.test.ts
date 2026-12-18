@@ -5,6 +5,7 @@ import { parseFrontmatterBlock } from "./frontmatter";
 import { parseImagesInLine } from "./images";
 import {
   isSafeHttpUrl,
+  parseHighlightsInLine,
   selectionIntersects,
   toggleTaskMarkerText,
 } from "./livePreview";
@@ -361,5 +362,30 @@ describe("wikilink completion helpers", () => {
       extensions: [extension],
     });
     expect(findWikilinkQueryAtCursor(codeState)).toBeNull();
+  });
+});
+
+describe("parseHighlightsInLine", () => {
+  it("parses single and multiple ==highlight== spans and skips invalid sequences", () => {
+    const line = "pre ==重点A== mid ==重点B== ===not=== ==== \\==escaped==";
+    const matches = parseHighlightsInLine(line, 10);
+    expect(matches).toHaveLength(2);
+    expect(line.slice(matches[0].contentFrom - 10, matches[0].contentTo - 10)).toBe(
+      "重点A"
+    );
+    expect(line.slice(matches[1].contentFrom - 10, matches[1].contentTo - 10)).toBe(
+      "重点B"
+    );
+  });
+
+  it("does not mis-parse === inside a ==highlight== span", () => {
+    const line = "check ==a === b== done";
+    const spans = parseHighlightsInLine(line, 0);
+    expect(spans).toHaveLength(1);
+    expect(line.slice(spans[0].contentFrom, spans[0].contentTo)).toBe("a === b");
+  });
+
+  it("ignores trailing triple equals when looking for closing highlight delimiter", () => {
+    expect(parseHighlightsInLine("==a===", 0)).toEqual([]);
   });
 });
