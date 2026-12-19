@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::window::Color;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::WebviewUrl;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_updater::UpdaterExt;
 
@@ -305,7 +305,7 @@ pub fn open_updater_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(
+    crate::windows::webview_window_builder(
         app,
         UPDATER_WINDOW_LABEL,
         WebviewUrl::App("index.html?view=updater".into()),

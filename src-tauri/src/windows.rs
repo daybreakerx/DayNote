@@ -25,6 +25,19 @@ struct WindowBootstrapPayload<'a> {
     dock_peek_width: u32,
 }
 
+/// Creates a webview window builder with profile WebView data-directory isolation applied.
+pub fn webview_window_builder<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    url: WebviewUrl,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let builder = WebviewWindowBuilder::new(app, label, url);
+    match crate::settings::resolve_webview_data_dir(app) {
+        Some(data_dir) => builder.data_directory(data_dir),
+        None => builder,
+    }
+}
+
 pub fn window_label_for_note(id: &str) -> String {
     format!("note-{id}")
 }
@@ -138,7 +151,7 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
         dock_peek_width,
     );
 
-    let window = match WebviewWindowBuilder::new(app, &label, url)
+    let window = match webview_window_builder(app, &label, url)
         .title("DayNote")
         .visible(false)
         .skip_taskbar(true)

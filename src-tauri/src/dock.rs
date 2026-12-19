@@ -28,6 +28,9 @@ const ANIM_STEPS: usize = 12;
 const ANIM_STEP_MS: u64 = 13;
 const POST_ANIM_IGNORE_MS: u64 = 200;
 const POST_REVEAL_IGNORE_MS: u64 = 500;
+const SELF_HEAL_BASE_BACKOFF_MS: u64 = 400;
+const SELF_HEAL_MAX_BACKOFF_MS: u64 = 5_000;
+const SELF_HEAL_STYLE_INTERVAL_MS: u64 = 2_000;
 pub const NEW_NOTE_GAP_LOGICAL: f64 = 16.0;
 pub const NEW_NOTE_DOCK_MARGIN_LOGICAL: f64 = 48.0;
 const NEW_NOTE_GRID_STEP_LOGICAL: f64 = 24.0;
@@ -590,6 +593,25 @@ struct NoteWindowRuntime {
     hold_open: bool,
 }
 
+/// Per-window backoff state for hidden-position self-healing. Kept on the coordinator
+/// thread so repeated OS clamping cannot turn into a continuous reposition/restyle storm.
+#[derive(Debug, Clone, Copy)]
+struct HiddenHealState {
+    attempts: u32,
+    next_attempt_at: Instant,
+    last_style_at: Option<Instant>,
+}
+
+impl HiddenHealState {
+    fn delay_for_attempt(attempts: u32) -> Duration {
+        let exponent = attempts.saturating_sub(1).min(4);
+        let delay_ms = SELF_HEAL_BASE_BACKOFF_MS
+            .saturating_mul(1u64 << exponent)
+            .min(SELF_HEAL_MAX_BACKOFF_MS);
+        Duration::from_millis(delay_ms)
+    }
+}
+
 struct DockInner {
     windows: HashMap<String, NoteWindowRuntime>,
     peek_strip_logical: f64,
@@ -690,9 +712,11 @@ impl DockManager {
                 continue;
             }
             let _ = win.set_position(PhysicalPosition::new(hx, hy));
-            if let Ok(mut guard) = self.inner.lock() {
-                if let Some(rt) = guard.windows.get_mut(&note_id) {
-                    if let Some(updated_rect) = read_window_rect(&win) {
+            // Window getters round-trip through the main event loop, so read geometry
+            // before taking `inner` to avoid a lock-order deadlock with move/resize events.
+            if let Some(updated_rect) = read_window_rect(&win) {
+                if let Ok(mut guard) = self.inner.lock() {
+                    if let Some(rt) = guard.windows.get_mut(&note_id) {
                         rt.last_known_rect = Some(updated_rect);
                     }
                 }
@@ -1196,6 +1220,7 @@ impl DockManager {
     /// edge auto-dock/auto-detach, and cursor-proximity hover slide-out/slide-in.
     pub fn start_coordinator(&self, app: AppHandle) {
         let manager = self.clone();
+        let mut hidden_heal_states: HashMap<String, HiddenHealState> = HashMap::new();
         thread::spawn(move || loop {
             let (has_active_work, peek_strip, snapshot) = match manager.inner.lock() {
                 Ok(guard) => {
@@ -1213,6 +1238,7 @@ impl DockManager {
             };
 
             if !has_active_work {
+                hidden_heal_states.clear();
                 thread::sleep(Duration::from_millis(200));
                 continue;
             }
@@ -1227,10 +1253,14 @@ impl DockManager {
                 }
                 let label = window_label_for_note(&note_id);
                 let Some(win) = app.get_webview_window(&label) else {
+                    hidden_heal_states.remove(&note_id);
                     continue;
                 };
                 if win.is_minimized().unwrap_or(false) {
                     continue;
+                }
+                if rt.visual_state != DockVisualState::Hidden {
+                    hidden_heal_states.remove(&note_id);
                 }
 
                 // 1. Handle debounced post-move / post-resize geometry save & auto-snap/detach
@@ -1283,39 +1313,75 @@ impl DockManager {
                         peek_strip,
                     );
                     if is_hidden_position_drifted(win_rect, expected_hx, expected_hy, scale) {
-                        let still_hidden = if let Ok(mut guard) = manager.inner.lock() {
-                            if let Some(entry) = guard.windows.get_mut(&note_id) {
-                                if entry.revealed
-                                    && !entry.animating
-                                    && entry.visual_state == DockVisualState::Hidden
-                                    && entry.dock_edge == Some(edge)
-                                {
-                                    entry.ignore_moved_until =
-                                        Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
-                                    true
+                        let previous_heal = hidden_heal_states.get(&note_id).copied();
+                        let can_attempt = previous_heal
+                            .map_or(true, |state| now >= state.next_attempt_at);
+                        if can_attempt {
+                            let still_hidden = if let Ok(mut guard) = manager.inner.lock() {
+                                if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                    if entry.revealed
+                                        && !entry.animating
+                                        && entry.visual_state == DockVisualState::Hidden
+                                        && entry.dock_edge == Some(edge)
+                                    {
+                                        entry.ignore_moved_until =
+                                            Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
+                                        true
+                                    } else {
+                                        false
+                                    }
                                 } else {
                                     false
                                 }
                             } else {
                                 false
+                            };
+                            if !still_hidden {
+                                hidden_heal_states.remove(&note_id);
+                                continue;
                             }
-                        } else {
-                            false
-                        };
-                        if !still_hidden {
-                            continue;
-                        }
-                        let _ = win.set_position(PhysicalPosition::new(expected_hx, expected_hy));
-                        platform::apply_sticky_window_style(&win);
-                        let _ = win.set_always_on_top(true);
-                        if let Ok(mut guard) = manager.inner.lock() {
-                            if let Some(entry) = guard.windows.get_mut(&note_id) {
-                                if let Some(updated_rect) = read_window_rect(&win) {
-                                    entry.last_known_rect = Some(updated_rect);
+                            let _ = win.set_position(PhysicalPosition::new(expected_hx, expected_hy));
+
+                            let should_restore_style = previous_heal
+                                .and_then(|state| state.last_style_at)
+                                .map_or(true, |last| {
+                                    now.duration_since(last)
+                                        >= Duration::from_millis(SELF_HEAL_STYLE_INTERVAL_MS)
+                                });
+                            if should_restore_style {
+                                platform::apply_sticky_window_style(&win);
+                                let _ = win.set_always_on_top(true);
+                            }
+
+                            let attempts = previous_heal
+                                .map_or(1, |state| state.attempts.saturating_add(1));
+                            hidden_heal_states.insert(
+                                note_id.clone(),
+                                HiddenHealState {
+                                    attempts,
+                                    next_attempt_at: now
+                                        + HiddenHealState::delay_for_attempt(attempts),
+                                    last_style_at: if should_restore_style {
+                                        Some(now)
+                                    } else {
+                                        previous_heal.and_then(|state| state.last_style_at)
+                                    },
+                                },
+                            );
+
+                            // Read geometry outside the mutex: window getters block on the main
+                            // event loop, whose move/resize callbacks lock `inner`.
+                            if let Some(updated_rect) = read_window_rect(&win) {
+                                if let Ok(mut guard) = manager.inner.lock() {
+                                    if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                        entry.last_known_rect = Some(updated_rect);
+                                    }
                                 }
                             }
+                            continue;
                         }
-                        continue;
+                    } else {
+                        hidden_heal_states.remove(&note_id);
                     }
                 }
 
@@ -1611,6 +1677,22 @@ mod tests {
             width: 1920,
             height: 1040,
         }
+    }
+
+    #[test]
+    fn hidden_self_heal_backoff_grows_and_caps() {
+        let d1 = HiddenHealState::delay_for_attempt(1);
+        let d2 = HiddenHealState::delay_for_attempt(2);
+        let d3 = HiddenHealState::delay_for_attempt(3);
+        let d4 = HiddenHealState::delay_for_attempt(4);
+        let d5 = HiddenHealState::delay_for_attempt(5);
+        assert_eq!(d1, Duration::from_millis(SELF_HEAL_BASE_BACKOFF_MS));
+        assert!(d1 < d2 && d2 < d3 && d3 < d4);
+        assert_eq!(d5, Duration::from_millis(SELF_HEAL_MAX_BACKOFF_MS));
+        assert_eq!(
+            HiddenHealState::delay_for_attempt(50),
+            Duration::from_millis(SELF_HEAL_MAX_BACKOFF_MS)
+        );
     }
 
     #[test]

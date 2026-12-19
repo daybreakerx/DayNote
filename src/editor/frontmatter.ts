@@ -439,6 +439,11 @@ class FrontmatterCardWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    // Wrap the card in a margin-free shell; CodeMirror measures block widget heights via
+    // getBoundingClientRect(), which excludes margins, so spacing must use padding here.
+    const shell = document.createElement("div");
+    shell.className = "cm-lp-frontmatter-shell";
+
     const card = document.createElement("div");
     card.className = "cm-lp-frontmatter-card";
     card.setAttribute("aria-label", "Frontmatter 属性");
@@ -499,7 +504,8 @@ class FrontmatterCardWidget extends WidgetType {
       view.focus();
     });
 
-    return card;
+    shell.appendChild(card);
+    return shell;
   }
 
   ignoreEvent(): boolean {

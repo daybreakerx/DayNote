@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::window::Color;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_autostart::ManagerExt;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -265,13 +265,29 @@ fn is_dev_isolated_mode() -> bool {
     )
 }
 
-fn resolve_profile_paths(app: &AppHandle) -> (PathBuf, PathBuf, bool) {
-    if let Some(profile_dir) = std::env::var("DAYNOTE_PROFILE_DIR")
+fn env_profile_dir() -> Option<PathBuf> {
+    std::env::var("DAYNOTE_PROFILE_DIR")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-    {
+}
+
+fn dev_profile_root(app: &AppHandle) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.join(".daynote-dev"))
+        .unwrap_or_else(|| {
+            app.path()
+                .app_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("dev")
+        })
+}
+
+fn resolve_profile_paths(app: &AppHandle) -> (PathBuf, PathBuf, bool) {
+    if let Some(profile_dir) = env_profile_dir() {
         return (
             profile_dir.join("notes"),
             profile_dir.join("settings.json"),
@@ -280,16 +296,7 @@ fn resolve_profile_paths(app: &AppHandle) -> (PathBuf, PathBuf, bool) {
     }
 
     if is_dev_isolated_mode() {
-        let dev_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .filter(|dir| dir.is_dir())
-            .map(|dir| dir.join(".daynote-dev"))
-            .unwrap_or_else(|| {
-                app.path()
-                    .app_data_dir()
-                    .unwrap_or_else(|_| PathBuf::from("."))
-                    .join("dev")
-            });
+        let dev_root = dev_profile_root(app);
         return (
             dev_root.join("notes"),
             dev_root.join("settings.json"),
@@ -308,6 +315,23 @@ fn resolve_profile_paths(app: &AppHandle) -> (PathBuf, PathBuf, bool) {
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("settings.json");
     (default_notes_dir, settings_path, false)
+}
+
+/// Returns the isolated WebView data directory for non-production profiles.
+///
+/// Production builds return `None` so Tauri/Wry keep their default per-identifier
+/// `EBWebView` directory. Dev-isolated builds and `DAYNOTE_PROFILE_DIR` profiles must
+/// never share that directory with an installed app instance: WebView2 apps pointing at
+/// the same user data directory attach to the same browser/GPU process, which breaks
+/// account-switch recovery and cross-version testing.
+pub fn resolve_webview_data_dir(app: &AppHandle) -> Option<PathBuf> {
+    if let Some(profile_dir) = env_profile_dir() {
+        return Some(profile_dir.join("webview"));
+    }
+    if is_dev_isolated_mode() {
+        return Some(dev_profile_root(app).join("webview"));
+    }
+    None
 }
 
 pub struct SettingsManager {
@@ -808,7 +832,7 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(
+    crate::windows::webview_window_builder(
         app,
         SETTINGS_WINDOW_LABEL,
         WebviewUrl::App("index.html?view=settings".into()),

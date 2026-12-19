@@ -6,14 +6,15 @@ use serde::Serialize;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Rect, WebviewUrl,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Rect, WebviewUrl, WindowEvent,
 };
 
 use crate::commands::AppState;
 use crate::dock::{DockManager, RectPx};
 use crate::settings::{ShortcutConfig, SettingsManager};
-use crate::windows::{close_all_note_windows, open_note_window, reveal_window_once};
+use crate::windows::{
+    close_all_note_windows, open_note_window, reveal_window_once, webview_window_builder,
+};
 
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
 pub const TRAY_REFRESH_EVENT: &str = "daynote://tray-refresh";
@@ -202,7 +203,7 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
     if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
         return Ok(());
     }
-    let window = WebviewWindowBuilder::new(
+    let window = webview_window_builder(
         app,
         TRAY_MENU_LABEL,
         WebviewUrl::App("index.html?view=tray".into()),
