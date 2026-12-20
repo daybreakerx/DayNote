@@ -439,7 +439,6 @@ impl SettingsManager {
             .unwrap_or(NoteColor::Yellow)
     }
 
-    #[allow(dead_code)]
     pub fn new_note_mode(&self) -> NewNoteMode {
         self.config
             .lock()

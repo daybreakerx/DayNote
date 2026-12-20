@@ -28,6 +28,55 @@ body,
   animation: dn-popover-in 140ms cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
+/* Multi-tab seamless borderless active tab (Windows Terminal style) */
+.dn-tab-header {
+  position: relative;
+}
+
+.dn-tab-header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--dn-border) 45%, transparent);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.dn-tab-header.is-collapsed::after {
+  display: none;
+}
+
+.dn-tab-active {
+  position: relative;
+  border: 0;
+  background: var(--dn-bg);
+  border-radius: 7px 7px 0 0;
+  z-index: 2;
+}
+
+.dn-tab-active::before,
+.dn-tab-active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 4px;
+  height: 4px;
+  pointer-events: none;
+}
+
+.dn-tab-active::before {
+  left: -4px;
+  background: radial-gradient(circle at 0 0, transparent 3.8px, var(--dn-bg) 4px);
+}
+
+.dn-tab-active::after {
+  right: -4px;
+  background: radial-gradient(circle at 100% 0, transparent 3.8px, var(--dn-bg) 4px);
+}
+
 body,
 #root {
   background: inherit;

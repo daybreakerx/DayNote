@@ -137,3 +137,62 @@ pub struct NotePatch {
     pub visible: Option<bool>,
     pub folded_headings: Option<Vec<String>>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabGroupMeta {
+    pub id: String,
+    #[serde(default)]
+    pub note_ids: Vec<String>,
+    #[serde(default)]
+    pub active_note_id: String,
+    #[serde(default = "default_x")]
+    pub x: f64,
+    #[serde(default = "default_y")]
+    pub y: f64,
+    #[serde(default = "default_width")]
+    pub width: f64,
+    #[serde(default = "default_height")]
+    pub height: f64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default = "default_visible")]
+    pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_edge: Option<DockEdge>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabGroupPatch {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub pinned: Option<bool>,
+    pub collapsed: Option<bool>,
+    pub visible: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub dock_edge: Option<Option<DockEdge>>,
+    pub active_note_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachTabOutcome {
+    pub detached_note: Note,
+    pub remaining_group: Option<TabGroupMeta>,
+    pub dissolved_note: Option<Note>,
+}

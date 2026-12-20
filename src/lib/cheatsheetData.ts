@@ -360,6 +360,37 @@ export function buildShortcutGroups(shortcuts: ShortcutConfig): ShortcutGroup[] 
         },
       ],
     },
+    {
+      category: "标签页",
+      items: [
+        {
+          id: "tab-new",
+          label: "新建标签页",
+          keys: formatShortcutLabel("CmdOrCtrl+T"),
+        },
+        {
+          id: "tab-close",
+          label: "隐藏当前标签页",
+          keys: formatShortcutLabel("CmdOrCtrl+W"),
+        },
+        {
+          id: "tab-cycle",
+          label: "切换下一个 / 上一个标签",
+          keys: "Ctrl+Tab · Ctrl+Shift+Tab",
+        },
+        {
+          id: "tab-jump",
+          label: "切换到第 N 个标签",
+          keys: formatShortcutLabel("CmdOrCtrl+1…9"),
+        },
+        {
+          id: "tab-drag",
+          label: "合并 / 拆分标签",
+          keys: "拖入标题栏 · 拖出窗口",
+          isGesture: true,
+        },
+      ],
+    },
   ];
 }
 

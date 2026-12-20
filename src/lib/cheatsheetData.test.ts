@@ -60,6 +60,7 @@ describe("cheatsheetData", () => {
       "全局",
       "编辑",
       "便签窗口",
+      "标签页",
     ]);
 
     const groups = buildShortcutGroups({
@@ -77,5 +78,19 @@ describe("cheatsheetData", () => {
     expect(
       matchesShortcutQuery(globalItems[3], "全局", "速查")
     ).toBe(true);
+
+    const tabItems = groups[3].items;
+    expect(tabItems.map((item) => item.id)).toEqual([
+      "tab-new",
+      "tab-close",
+      "tab-cycle",
+      "tab-jump",
+      "tab-drag",
+    ]);
+    expect(tabItems[0].keys).toMatch(/^(Ctrl|Cmd)\+T$/);
+    expect(tabItems[1].keys).toMatch(/^(Ctrl|Cmd)\+W$/);
+    expect(tabItems[2].keys).toBe("Ctrl+Tab · Ctrl+Shift+Tab");
+    expect(tabItems[3].keys).toMatch(/^(Ctrl|Cmd)\+1…9$/);
+    expect(tabItems[4].isGesture).toBe(true);
   });
 });

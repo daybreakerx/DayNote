@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use daynote_core::{NoteColor, NotePatch};
+use daynote_core::{NoteColor, NotePatch, TabGroupPatch};
 use serde::Serialize;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
@@ -15,8 +16,9 @@ use crate::platform;
 use crate::settings::{SettingsManager, ShortcutConfig};
 use crate::updater::UpdaterManager;
 use crate::windows::{
-    close_all_note_windows, close_note_window, open_note_window, reveal_window_once,
-    webview_window_builder, window_label_for_note,
+    close_all_note_windows, close_note_window, close_window_by_label, emit_window_tabs_changed,
+    open_group_window, open_note_window, restore_visible_windows, reveal_window_once,
+    webview_window_builder, WindowHost, WindowRegistry,
 };
 
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
@@ -633,35 +635,47 @@ fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rec
 }
 
 pub fn show_all_notes_blocking(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let notes = {
+    {
+        let state = app.state::<AppState>();
         let Ok(store) = state.store.lock() else {
             return;
         };
-        let Ok(mut notes) = store.ensure_welcome_note() else {
+        if store.ensure_welcome_note().is_err() {
             return;
-        };
-        for note in &mut notes {
-            if !note.meta.visible {
-                if let Ok(updated) = store.patch_note(
+        }
+        let groups = store.list_tab_groups().unwrap_or_default();
+        let mut grouped_ids: HashSet<String> = HashSet::new();
+        for group in &groups {
+            for id in &group.note_ids {
+                grouped_ids.insert(id.clone());
+            }
+            if !group.visible {
+                let _ = store.patch_tab_group(
+                    &group.id,
+                    TabGroupPatch {
+                        visible: Some(true),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let notes = store.list_notes().unwrap_or_default();
+        for note in notes {
+            if !note.meta.visible && !grouped_ids.contains(&note.meta.id) {
+                let _ = store.patch_note(
                     &note.meta.id,
                     NotePatch {
                         visible: Some(true),
                         ..Default::default()
                     },
-                ) {
-                    *note = updated;
-                }
+                );
             }
         }
-        notes
-    };
+    }
     crate::watcher::mark_internal_write(app);
-    for note in notes {
-        if note.meta.visible {
-            let _ = open_note_window(app, &note, false);
-            reveal_window_once(app, &note.meta.id, true);
-        }
+    let _ = restore_visible_windows(app);
+    for (label, _) in app.state::<WindowRegistry>().all_entries() {
+        reveal_window_once(app, &label, true);
     }
     app.state::<DockManager>().expand_all_docked(app);
     emit_tray_refresh(app);
@@ -678,17 +692,29 @@ pub fn hide_all_notes_blocking(app: &AppHandle) {
         let Ok(store) = state.store.lock() else {
             return;
         };
-        let Ok(notes) = store.list_notes() else {
-            return;
-        };
-        for note in notes {
-            let _ = store.patch_note(
-                &note.meta.id,
-                NotePatch {
-                    visible: Some(false),
-                    ..Default::default()
-                },
-            );
+        if let Ok(groups) = store.list_tab_groups() {
+            for group in groups {
+                let _ = store.patch_tab_group(
+                    &group.id,
+                    TabGroupPatch {
+                        visible: Some(false),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if let Ok(notes) = store.list_notes() {
+            for note in notes {
+                if note.meta.visible {
+                    let _ = store.patch_note(
+                        &note.meta.id,
+                        NotePatch {
+                            visible: Some(false),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
         }
     }
     crate::watcher::mark_internal_write(app);
@@ -702,6 +728,15 @@ pub fn hide_all_notes(app: &AppHandle) {
 }
 
 pub fn restore_note_blocking(app: &AppHandle, id: &str) -> Result<(), String> {
+    let hosting_group = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.find_group_for_note(id).map_err(|e| e.to_string())?
+    };
+    if hosting_group.is_some() {
+        return focus_note_blocking(app, id);
+    }
+
     let state = app.state::<AppState>();
     let note = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -716,16 +751,84 @@ pub fn restore_note_blocking(app: &AppHandle, id: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?
     };
     crate::watcher::mark_internal_write(app);
-    open_note_window(app, &note, false)?;
-    reveal_window_once(app, id, true);
+    let label = open_note_window(app, &note, false)?;
+    reveal_window_once(app, &label, true);
     if note.meta.dock_edge.is_some() {
-        app.state::<DockManager>().expand_note_if_hidden(app, id);
+        app.state::<DockManager>()
+            .expand_window_if_hidden(app, &label);
     }
     emit_tray_refresh(app);
     Ok(())
 }
 
 pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String> {
+    let hosting_group = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .find_group_for_note(note_id)
+            .map_err(|e| e.to_string())?
+    };
+
+    if let Some(group) = hosting_group {
+        let registry = app.state::<WindowRegistry>();
+        let open_label = registry
+            .label_for_group(&group.id)
+            .filter(|label| app.get_webview_window(label).is_some());
+
+        if let Some(label) = open_label {
+            {
+                let state = app.state::<AppState>();
+                let store = state.store.lock().map_err(|e| e.to_string())?;
+                store
+                    .activate_group_tab(&group.id, note_id)
+                    .map_err(|e| e.to_string())?;
+                if !group.visible {
+                    store
+                        .patch_tab_group(
+                            &group.id,
+                            TabGroupPatch {
+                                visible: Some(true),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            crate::watcher::mark_internal_write(app);
+            let _ = emit_window_tabs_changed(app, &label);
+            app.state::<DockManager>()
+                .expand_window_if_hidden(app, &label);
+            reveal_window_once(app, &label, true);
+            emit_tray_refresh(app);
+            return Ok(());
+        }
+
+        let updated_group = {
+            let state = app.state::<AppState>();
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            store
+                .patch_tab_group(
+                    &group.id,
+                    TabGroupPatch {
+                        visible: Some(true),
+                        active_note_id: Some(note_id.to_string()),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?
+        };
+        crate::watcher::mark_internal_write(app);
+        let label = open_group_window(app, &updated_group, false)?;
+        reveal_window_once(app, &label, true);
+        if updated_group.dock_edge.is_some() {
+            app.state::<DockManager>()
+                .expand_window_if_hidden(app, &label);
+        }
+        emit_tray_refresh(app);
+        return Ok(());
+    }
+
     let note = {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -735,18 +838,53 @@ pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String>
         return restore_note_blocking(app, note_id);
     }
 
-    let label = window_label_for_note(note_id);
-    if app.get_webview_window(&label).is_none() {
-        open_note_window(app, &note, false)?;
-    }
+    let label = open_note_window(app, &note, false)?;
     if note.meta.dock_edge.is_some() {
-        app.state::<DockManager>().expand_note_if_hidden(app, note_id);
+        app.state::<DockManager>()
+            .expand_window_if_hidden(app, &label);
     }
-    reveal_window_once(app, note_id, true);
+    reveal_window_once(app, &label, true);
     Ok(())
 }
 
 pub fn hide_note_from_tray_blocking(app: &AppHandle, note_id: &str) -> Result<(), String> {
+    let hosting_group = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .find_group_for_note(note_id)
+            .map_err(|e| e.to_string())?
+    };
+
+    if let Some(group) = hosting_group {
+        let outcome = {
+            let state = app.state::<AppState>();
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            store
+                .detach_note_from_group(&group.id, note_id, None, None, false)
+                .map_err(|e| e.to_string())?
+        };
+        crate::watcher::mark_internal_write(app);
+
+        let registry = app.state::<WindowRegistry>();
+        if let Some(label) = registry.label_for_group(&group.id) {
+            if let Some(remaining_group) = outcome.remaining_group {
+                registry.set_group_members(&remaining_group.id, remaining_group.note_ids.clone());
+                let _ = emit_window_tabs_changed(app, &label);
+            } else if let Some(dissolved_note) = outcome.dissolved_note {
+                registry.remove_group_members(&group.id);
+                registry.set_host(&label, WindowHost::Single(dissolved_note.meta.id.clone()));
+                let _ = emit_window_tabs_changed(app, &label);
+            } else {
+                registry.remove_group_members(&group.id);
+                close_window_by_label(app, &label);
+            }
+        }
+        hide_tray_preview(app);
+        emit_tray_refresh(app);
+        return Ok(());
+    }
+
     {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -761,8 +899,6 @@ pub fn hide_note_from_tray_blocking(app: &AppHandle, note_id: &str) -> Result<()
             .map_err(|e| e.to_string())?;
     }
     crate::watcher::mark_internal_write(app);
-    app.state::<DockManager>()
-        .unregister_window_and_rebalance(app, note_id);
     close_note_window(app, note_id);
     hide_tray_preview(app);
     emit_tray_refresh(app);

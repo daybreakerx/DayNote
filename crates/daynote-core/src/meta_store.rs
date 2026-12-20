@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::CoreError;
-use crate::model::NoteMeta;
+use crate::model::{NoteMeta, TabGroupMeta};
 
 pub const META_DIR_NAME: &str = ".daynote";
 pub const META_FILE_NAME: &str = "meta.json";
@@ -27,12 +27,24 @@ pub struct NoteRecord {
     pub content_hash: String,
 }
 
+/// Complete persisted metadata document in `.daynote/meta.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaDocument {
+    #[serde(default)]
+    pub notes: Vec<NoteRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<TabGroupMeta>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MetaFile {
     #[serde(default = "default_version")]
     version: u32,
     #[serde(default, alias = "records", alias = "items")]
     notes: Vec<NoteRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<TabGroupMeta>,
 }
 
 fn default_version() -> u32 {
@@ -67,37 +79,60 @@ impl MetaStore {
         self.meta_path().exists()
     }
 
-    /// Loads records from `meta.json`. Missing, empty or corrupt files are treated as an
-    /// empty record set so `sync_directory` can recover from the Markdown files on disk.
-    pub fn load(&self) -> Result<Vec<NoteRecord>, CoreError> {
+    /// Loads the complete metadata document (`notes` and `groups`) from `meta.json`.
+    /// Missing, empty, or corrupt files return an empty document so `sync_directory`
+    /// can recover from the Markdown files on disk.
+    pub fn load_document(&self) -> Result<MetaDocument, CoreError> {
         let path = self.meta_path();
         let raw = match fs::read_to_string(&path) {
             Ok(raw) => raw,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(MetaDocument::default()),
             Err(err) => return Err(CoreError::Io(err)),
         };
         if raw.trim().is_empty() {
-            return Ok(Vec::new());
+            return Ok(MetaDocument::default());
         }
         if let Ok(file) = serde_json::from_str::<MetaFile>(&raw) {
-            return Ok(file.notes);
+            return Ok(MetaDocument {
+                notes: file.notes,
+                groups: file.groups,
+            });
         }
         if let Ok(list) = serde_json::from_str::<Vec<NoteRecord>>(&raw) {
-            return Ok(list);
+            return Ok(MetaDocument {
+                notes: list,
+                groups: Vec::new(),
+            });
         }
-        Ok(Vec::new())
+        Ok(MetaDocument::default())
     }
 
-    /// Atomically persists records via a temporary `.tmp` file and rename.
-    pub fn save(&self, records: &[NoteRecord]) -> Result<(), CoreError> {
+    /// Atomically persists the complete metadata document (`notes` and `groups`) via a
+    /// temporary `.tmp` file and rename.
+    pub fn save_document(&self, doc: &MetaDocument) -> Result<(), CoreError> {
         let meta_dir = self.meta_dir();
         fs::create_dir_all(&meta_dir)?;
         let file = MetaFile {
             version: META_VERSION,
-            notes: records.to_vec(),
+            notes: doc.notes.clone(),
+            groups: doc.groups.clone(),
         };
         let json = serde_json::to_string_pretty(&file).map_err(json_to_io)?;
         atomic_write(&self.meta_path(), json.as_bytes())
+    }
+
+    /// Loads records from `meta.json`. Missing, empty or corrupt files are treated as an
+    /// empty record set so `sync_directory` can recover from the Markdown files on disk.
+    pub fn load(&self) -> Result<Vec<NoteRecord>, CoreError> {
+        Ok(self.load_document()?.notes)
+    }
+
+    /// Atomically persists records via a temporary `.tmp` file and rename.
+    pub fn save(&self, records: &[NoteRecord]) -> Result<(), CoreError> {
+        self.save_document(&MetaDocument {
+            notes: records.to_vec(),
+            groups: Vec::new(),
+        })
     }
 }
 

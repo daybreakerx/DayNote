@@ -6,10 +6,13 @@ import {
   type CreateNoteInput,
   type DockEdge,
   type DockStatePayload,
+  type MergePreviewPayload,
   type Note,
   type NoteColor,
   type NotePatch,
   type NoteUpdatedPayload,
+  type TabSummary,
+  type WindowTabsPayload,
 } from "../../types/note";
 import {
   DEFAULT_DOCK_HANDLE_LENGTH,
@@ -32,7 +35,12 @@ import {
 import type { UpdateStatusPayload } from "../../types/updater";
 
 export interface WindowBootstrapPayload {
+  windowLabel: string;
+  groupId: string | null;
   note: Note;
+  tabs: TabSummary[];
+  pinned: boolean;
+  collapsed: boolean;
   dockState: DockStatePayload;
   autoFocusTitle?: boolean;
   shortcuts?: ShortcutConfig;
@@ -70,6 +78,8 @@ export interface CheatSheetTarget {
 }
 
 export const DOCK_STATE_EVENT = "daynote://dock-state";
+export const WINDOW_TABS_CHANGED_EVENT = "daynote://window-tabs-changed";
+export const MERGE_PREVIEW_EVENT = "daynote://merge-preview";
 export const UPDATER_STATE_EVENT = "daynote://updater-state";
 export const SETTINGS_CHANGED_EVENT = "daynote://settings-changed";
 export const NOTE_UPDATED_EVENT = "daynote://note-updated";
@@ -80,6 +90,20 @@ export const CHEATSHEET_TARGET_CHANGED_EVENT = "daynote://cheatsheet-target-chan
 
 const mockInsertListeners = new Set<(payload: InsertMarkdownPayload) => void>();
 const mockTargetListeners = new Set<(target: CheatSheetTarget | null) => void>();
+const mockWindowTabsListeners = new Set<(payload: WindowTabsPayload) => void>();
+const mockMergePreviewListeners = new Set<(payload: MergePreviewPayload) => void>();
+
+interface MockWindowState {
+  windowLabel: string;
+  groupId: string | null;
+  tabIds: string[];
+  activeNoteId: string;
+  pinned: boolean;
+  collapsed: boolean;
+  dockEdge: DockEdge | null;
+}
+
+const mockWindowStates = new Map<string, MockWindowState>();
 
 // Module-scoped cache so React 19 <StrictMode> double-invocations of useState initializers
 // within the same document lifecycle receive the exact same consumed payload, while a true
@@ -268,6 +292,83 @@ function nextDefaultMockTitle(notes: Note[]): string {
     idx += 1;
   }
   return `新便签 ${idx}`;
+}
+
+function getOrInitMockWindowState(windowLabel: string): MockWindowState {
+  const notes = loadMockNotes();
+  const noteMap = new Map(notes.map((n) => [n.meta.id, n]));
+  let state = mockWindowStates.get(windowLabel);
+  if (!state) {
+    const first = notes[0] ?? DEFAULT_MOCK_NOTE;
+    state = {
+      windowLabel,
+      groupId: null,
+      tabIds: [first.meta.id],
+      activeNoteId: first.meta.id,
+      pinned: first.meta.pinned,
+      collapsed: first.meta.collapsed,
+      dockEdge: first.meta.dockEdge ?? null,
+    };
+    mockWindowStates.set(windowLabel, state);
+    return state;
+  }
+  state.tabIds = state.tabIds.filter((id) => noteMap.has(id));
+  if (state.tabIds.length === 0) {
+    const fallback = notes[0] ?? DEFAULT_MOCK_NOTE;
+    state.tabIds = [fallback.meta.id];
+    state.activeNoteId = fallback.meta.id;
+    state.groupId = null;
+  } else {
+    if (!state.tabIds.includes(state.activeNoteId)) {
+      state.activeNoteId = state.tabIds[0];
+    }
+    state.groupId = state.tabIds.length >= 2 ? (state.groupId ?? `mock-group-${windowLabel}`) : null;
+  }
+  return state;
+}
+
+function buildMockWindowTabsPayload(windowLabel: string): WindowTabsPayload {
+  const state = getOrInitMockWindowState(windowLabel);
+  const notes = loadMockNotes();
+  const noteMap = new Map(notes.map((n) => [n.meta.id, n]));
+  const tabs: TabSummary[] = state.tabIds
+    .map((id) => noteMap.get(id))
+    .filter((n): n is Note => Boolean(n))
+    .map((n) => ({
+      id: n.meta.id,
+      title: n.meta.title,
+      color: n.meta.color,
+    }));
+  const activeNote =
+    noteMap.get(state.activeNoteId) ??
+    (state.tabIds.length > 0 ? noteMap.get(state.tabIds[0]) : undefined) ??
+    notes[0] ??
+    DEFAULT_MOCK_NOTE;
+
+  return {
+    windowLabel,
+    groupId: tabs.length >= 2 ? (state.groupId ?? `mock-group-${windowLabel}`) : null,
+    activeNote,
+    tabs:
+      tabs.length > 0
+        ? tabs
+        : [
+            {
+              id: activeNote.meta.id,
+              title: activeNote.meta.title,
+              color: activeNote.meta.color,
+            },
+          ],
+    pinned: state.pinned,
+    collapsed: state.collapsed,
+    dockEdge: state.dockEdge,
+  };
+}
+
+function notifyMockWindowTabs(payload: WindowTabsPayload): void {
+  for (const listener of mockWindowTabsListeners) {
+    listener(payload);
+  }
 }
 
 export const noteBridge = {
@@ -538,16 +639,236 @@ export const noteBridge = {
   },
 
   async subscribeDockState(
-    noteId: string,
+    idOrLabel: string,
     onState: (payload: DockStatePayload) => void
   ): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     const unlisten = await listen<DockStatePayload>(DOCK_STATE_EVENT, (event) => {
-      if (event.payload.noteId === noteId) {
+      if (
+        event.payload.windowLabel === idOrLabel ||
+        event.payload.noteId === idOrLabel
+      ) {
         onState(event.payload);
       }
     });
     return unlisten;
+  },
+
+  async getWindowState(windowLabel: string): Promise<WindowTabsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<WindowTabsPayload>("get_window_state", { windowLabel });
+    }
+    return buildMockWindowTabsPayload(windowLabel);
+  },
+
+  async createTabInWindow(
+    windowLabel: string,
+    color?: NoteColor
+  ): Promise<WindowTabsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<WindowTabsPayload>("create_tab_in_window", {
+        windowLabel,
+        color: color ?? null,
+      });
+    }
+    const created = await this.createNote({ color });
+    const state = getOrInitMockWindowState(windowLabel);
+    if (!state.tabIds.includes(created.meta.id)) {
+      state.tabIds = [...state.tabIds, created.meta.id];
+    }
+    state.activeNoteId = created.meta.id;
+    state.groupId = state.tabIds.length >= 2 ? (state.groupId ?? `mock-group-${windowLabel}`) : null;
+    const payload = buildMockWindowTabsPayload(windowLabel);
+    notifyMockWindowTabs(payload);
+    return payload;
+  },
+
+  async switchWindowTab(
+    windowLabel: string,
+    noteId: string
+  ): Promise<WindowTabsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<WindowTabsPayload>("switch_window_tab", {
+        windowLabel,
+        noteId,
+      });
+    }
+    const state = getOrInitMockWindowState(windowLabel);
+    if (state.tabIds.includes(noteId)) {
+      state.activeNoteId = noteId;
+    }
+    const payload = buildMockWindowTabsPayload(windowLabel);
+    notifyMockWindowTabs(payload);
+    return payload;
+  },
+
+  async reorderWindowTabs(
+    windowLabel: string,
+    orderedNoteIds: string[]
+  ): Promise<WindowTabsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<WindowTabsPayload>("reorder_window_tabs", {
+        windowLabel,
+        orderedNoteIds,
+      });
+    }
+    const state = getOrInitMockWindowState(windowLabel);
+    const existingSet = new Set(state.tabIds);
+    if (
+      orderedNoteIds.length === state.tabIds.length &&
+      orderedNoteIds.every((id) => existingSet.has(id))
+    ) {
+      state.tabIds = [...orderedNoteIds];
+    }
+    const payload = buildMockWindowTabsPayload(windowLabel);
+    notifyMockWindowTabs(payload);
+    return payload;
+  },
+
+  async detachTabToWindow(
+    windowLabel: string,
+    noteId: string,
+    x?: number,
+    y?: number
+  ): Promise<WindowTabsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<WindowTabsPayload>("detach_tab_to_window", {
+        windowLabel,
+        noteId,
+        x: x ?? null,
+        y: y ?? null,
+      });
+    }
+    const state = getOrInitMockWindowState(windowLabel);
+    state.tabIds = state.tabIds.filter((id) => id !== noteId);
+    if (x !== undefined || y !== undefined) {
+      await this.patchNote(noteId, { x, y, visible: true });
+    }
+    if (state.activeNoteId === noteId && state.tabIds.length > 0) {
+      state.activeNoteId = state.tabIds[0];
+    }
+    state.groupId = state.tabIds.length >= 2 ? state.groupId : null;
+    const payload = buildMockWindowTabsPayload(windowLabel);
+    notifyMockWindowTabs(payload);
+    return payload;
+  },
+
+  async closeTabInWindow(windowLabel: string, noteId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("close_tab_in_window", { windowLabel, noteId });
+      return;
+    }
+    await this.patchNote(noteId, { visible: false });
+    const state = getOrInitMockWindowState(windowLabel);
+    state.tabIds = state.tabIds.filter((id) => id !== noteId);
+    if (state.tabIds.length > 0) {
+      if (state.activeNoteId === noteId) {
+        state.activeNoteId = state.tabIds[0];
+      }
+      state.groupId = state.tabIds.length >= 2 ? state.groupId : null;
+      notifyMockWindowTabs(buildMockWindowTabsPayload(windowLabel));
+    }
+  },
+
+  async hideWindowNotes(windowLabel: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("hide_window_notes", { windowLabel });
+      return;
+    }
+    const state = getOrInitMockWindowState(windowLabel);
+    const notes = loadMockNotes().map((n) =>
+      state.tabIds.includes(n.meta.id)
+        ? { ...n, meta: { ...n.meta, visible: false } }
+        : n
+    );
+    saveMockNotes(notes);
+  },
+
+  async mergeAllIntoWindow(windowLabel: string): Promise<WindowTabsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<WindowTabsPayload>("merge_all_into_window", {
+        windowLabel,
+      });
+    }
+    const state = getOrInitMockWindowState(windowLabel);
+    const visibleIds = loadMockNotes()
+      .filter((n) => n.meta.visible)
+      .map((n) => n.meta.id);
+    const merged = [...state.tabIds];
+    for (const id of visibleIds) {
+      if (!merged.includes(id)) {
+        merged.push(id);
+      }
+    }
+    state.tabIds = merged;
+    state.groupId = merged.length >= 2 ? (state.groupId ?? `mock-group-${windowLabel}`) : null;
+    const payload = buildMockWindowTabsPayload(windowLabel);
+    notifyMockWindowTabs(payload);
+    return payload;
+  },
+
+  async patchWindowMeta(
+    windowLabel: string,
+    patch: { pinned?: boolean; collapsed?: boolean }
+  ): Promise<WindowTabsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<WindowTabsPayload>("patch_window_meta", {
+        windowLabel,
+        pinned: patch.pinned ?? null,
+        collapsed: patch.collapsed ?? null,
+      });
+    }
+    const state = getOrInitMockWindowState(windowLabel);
+    if (patch.pinned !== undefined) {
+      state.pinned = patch.pinned;
+    }
+    if (patch.collapsed !== undefined) {
+      state.collapsed = patch.collapsed;
+    }
+    const notes = loadMockNotes().map((n) =>
+      state.tabIds.includes(n.meta.id)
+        ? {
+            ...n,
+            meta: {
+              ...n.meta,
+              pinned: patch.pinned ?? n.meta.pinned,
+              collapsed: patch.collapsed ?? n.meta.collapsed,
+            },
+          }
+        : n
+    );
+    saveMockNotes(notes);
+    const payload = buildMockWindowTabsPayload(windowLabel);
+    notifyMockWindowTabs(payload);
+    return payload;
+  },
+
+  async subscribeWindowTabs(
+    cb: (payload: WindowTabsPayload) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<WindowTabsPayload>(WINDOW_TABS_CHANGED_EVENT, (event) =>
+        cb(event.payload)
+      );
+    }
+    mockWindowTabsListeners.add(cb);
+    return () => {
+      mockWindowTabsListeners.delete(cb);
+    };
+  },
+
+  async subscribeMergePreview(
+    cb: (payload: MergePreviewPayload) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<MergePreviewPayload>(MERGE_PREVIEW_EVENT, (event) =>
+        cb(event.payload)
+      );
+    }
+    mockMergePreviewListeners.add(cb);
+    return () => {
+      mockMergePreviewListeners.delete(cb);
+    };
   },
 
   async subscribeNoteUpdated(

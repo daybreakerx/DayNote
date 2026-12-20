@@ -10,11 +10,25 @@ import {
   noteBridge,
   type WindowBootstrapPayload,
 } from "./lib/bridge";
-import type { DockStatePayload, Note } from "./types/note";
+import type { DockStatePayload, Note, TabSummary } from "./types/note";
+
+interface ResolvedWindowState {
+  windowLabel: string;
+  groupId: string | null;
+  note: Note;
+  tabs: TabSummary[];
+  pinned: boolean;
+  collapsed: boolean;
+}
 
 function readQueryNoteId(): string | null {
   if (typeof window === "undefined") return null;
   return new URLSearchParams(window.location.search).get("noteId");
+}
+
+function readQueryWindowLabel(): string | null {
+  if (typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get("windowLabel");
 }
 
 function readQueryView(): string | null {
@@ -22,12 +36,40 @@ function readQueryView(): string | null {
   return new URLSearchParams(window.location.search).get("view");
 }
 
+function fallbackTabsForNote(note: Note): TabSummary[] {
+  return [
+    {
+      id: note.meta.id,
+      title: note.meta.title,
+      color: note.meta.color,
+    },
+  ];
+}
+
 function NoteApp() {
   const initialQueryIdRef = useRef<string | null>(readQueryNoteId());
+  const initialWindowLabelRef = useRef<string | null>(readQueryWindowLabel());
   const [bootstrap] = useState<WindowBootstrapPayload | null>(() =>
     noteBridge.consumeBootstrap(initialQueryIdRef.current)
   );
-  const [note, setNote] = useState<Note | null>(() => bootstrap?.note ?? null);
+  const [windowState, setWindowState] = useState<ResolvedWindowState | null>(() => {
+    if (!bootstrap) return null;
+    const tabs =
+      bootstrap.tabs && bootstrap.tabs.length > 0
+        ? bootstrap.tabs
+        : fallbackTabsForNote(bootstrap.note);
+    return {
+      windowLabel:
+        bootstrap.windowLabel ||
+        initialWindowLabelRef.current ||
+        `note-${bootstrap.note.meta.id}`,
+      groupId: bootstrap.groupId ?? null,
+      note: bootstrap.note,
+      tabs,
+      pinned: bootstrap.pinned ?? bootstrap.note.meta.pinned,
+      collapsed: bootstrap.collapsed ?? bootstrap.note.meta.collapsed,
+    };
+  });
   const [initialDockState] = useState<DockStatePayload | undefined>(
     () => bootstrap?.dockState
   );
@@ -36,22 +78,53 @@ function NoteApp() {
 
   // Fallback async load only when bootstrap snapshot was not consumed (e.g. F5 reload or browser preview).
   useEffect(() => {
-    if (note) return;
+    if (windowState) return;
+    const queryWindowLabel = initialWindowLabelRef.current;
     const noteId = initialQueryIdRef.current;
+
+    const toSingleState = (loaded: Note): ResolvedWindowState => ({
+      windowLabel: queryWindowLabel || `note-${loaded.meta.id}`,
+      groupId: null,
+      note: loaded,
+      tabs: fallbackTabsForNote(loaded),
+      pinned: loaded.meta.pinned,
+      collapsed: loaded.meta.collapsed,
+    });
 
     const load = async () => {
       try {
+        if (queryWindowLabel) {
+          try {
+            const state = await noteBridge.getWindowState(queryWindowLabel);
+            if (state?.activeNote) {
+              setWindowState({
+                windowLabel: state.windowLabel || queryWindowLabel,
+                groupId: state.groupId ?? null,
+                note: state.activeNote,
+                tabs:
+                  state.tabs && state.tabs.length > 0
+                    ? state.tabs
+                    : fallbackTabsForNote(state.activeNote),
+                pinned: state.pinned,
+                collapsed: state.collapsed,
+              });
+              return;
+            }
+          } catch {
+            // Fall through to note-level lookup when windowLabel is not registered yet.
+          }
+        }
         if (noteId) {
           const found = await noteBridge.getNote(noteId);
-          setNote(found);
+          setWindowState(toSingleState(found));
           return;
         }
         const all = await noteBridge.listNotes();
         if (all.length > 0) {
-          setNote(all[0]);
+          setWindowState(toSingleState(all[0]));
         } else {
           const created = await noteBridge.createNote();
-          setNote(created);
+          setWindowState(toSingleState(created));
         }
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -59,14 +132,19 @@ function NoteApp() {
     };
 
     void load();
-  }, [note]);
+  }, [windowState]);
 
   // Reveal the native window as soon as the first real frame paints (or after 60ms if
   // Chromium throttles rAF while WS_VISIBLE is false).
   useEffect(() => {
     if (revealedRef.current) return;
-    if (!note && !error) return;
-    const targetId = note?.meta.id ?? initialQueryIdRef.current;
+    if (!windowState && !error) return;
+    const targetId =
+      windowState?.windowLabel ??
+      bootstrap?.windowLabel ??
+      initialWindowLabelRef.current ??
+      windowState?.note.meta.id ??
+      initialQueryIdRef.current;
     if (!targetId) return;
 
     let done = false;
@@ -88,7 +166,7 @@ function NoteApp() {
       if (raf2) window.cancelAnimationFrame(raf2);
       window.clearTimeout(timer);
     };
-  }, [error, note]);
+  }, [bootstrap?.windowLabel, error, windowState]);
 
   if (error) {
     return (
@@ -98,7 +176,7 @@ function NoteApp() {
     );
   }
 
-  if (!note) {
+  if (!windowState) {
     return <div className="h-screen w-screen" />;
   }
 
@@ -107,7 +185,12 @@ function NoteApp() {
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
         <div className="h-[460px] w-[360px] overflow-hidden rounded-xl shadow-xl">
           <StickyNoteWindow
-            initialNote={note}
+            windowLabel={windowState.windowLabel}
+            initialGroupId={windowState.groupId}
+            initialNote={windowState.note}
+            initialTabs={windowState.tabs}
+            initialPinned={windowState.pinned}
+            initialCollapsed={windowState.collapsed}
             initialDockState={initialDockState}
             autoFocusTitle={bootstrap?.autoFocusTitle}
             initialShortcuts={bootstrap?.shortcuts}
@@ -121,7 +204,12 @@ function NoteApp() {
 
   return (
     <StickyNoteWindow
-      initialNote={note}
+      windowLabel={windowState.windowLabel}
+      initialGroupId={windowState.groupId}
+      initialNote={windowState.note}
+      initialTabs={windowState.tabs}
+      initialPinned={windowState.pinned}
+      initialCollapsed={windowState.collapsed}
       initialDockState={initialDockState}
       autoFocusTitle={bootstrap?.autoFocusTitle}
       initialShortcuts={bootstrap?.shortcuts}

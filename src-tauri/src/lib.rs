@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager, RunEvent};
 use crate::commands::AppState;
 use crate::dock::DockManager;
 use crate::settings::ShortcutAction;
-use crate::windows::open_note_window;
+use crate::windows::{restore_visible_windows, WindowRegistry};
 
 /// Spawns a brand-new note off the Win32 main UI thread so tray/shortcut callbacks never
 /// deadlock WebView2 window creation (`wry#583`).
@@ -69,7 +69,7 @@ pub fn run() {
             let settings_manager = settings::SettingsManager::new(&handle);
             let notes_dir = settings_manager.resolve_notes_dir();
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
-            let notes = store.ensure_welcome_note().map_err(|e| e.to_string())?;
+            let _ = store.ensure_welcome_note().map_err(|e| e.to_string())?;
 
             let initial_peek_width = settings_manager.dock_peek_width() as f64;
             let initial_handle_length = settings_manager.dock_handle_length() as f64;
@@ -77,6 +77,7 @@ pub fn run() {
             app.manage(AppState {
                 store: Mutex::new(store),
             });
+            app.manage(WindowRegistry::new());
             let dock_manager =
                 DockManager::with_dock_settings(initial_peek_width, initial_handle_length);
             app.manage(dock_manager.clone());
@@ -100,14 +101,10 @@ pub fn run() {
 
             settings::register_configured_shortcuts(&handle);
 
-            // Restore existing visible notes off the main UI thread with auto_focus_title = false.
+            // Restore existing visible groups & notes off the main UI thread with auto_focus_title = false.
             let startup_handle = handle.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                for note in notes {
-                    if note.meta.visible {
-                        let _ = open_note_window(&startup_handle, &note, false);
-                    }
-                }
+                let _ = restore_visible_windows(&startup_handle);
             });
 
             dock_manager.start_coordinator(handle.clone());
@@ -131,6 +128,15 @@ pub fn run() {
             commands::hide_docked_note,
             commands::notify_note_activity,
             commands::get_dock_state,
+            commands::get_window_state,
+            commands::create_tab_in_window,
+            commands::switch_window_tab,
+            commands::reorder_window_tabs,
+            commands::detach_tab_to_window,
+            commands::close_tab_in_window,
+            commands::hide_window_notes,
+            commands::merge_all_into_window,
+            commands::patch_window_meta,
             commands::open_external_url,
             commands::get_update_status,
             commands::check_for_updates,

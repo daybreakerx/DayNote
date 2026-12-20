@@ -11,6 +11,7 @@ export type DockEdge = "left" | "right" | "top";
 export type DockVisualState = "normal" | "expanded" | "hidden";
 
 export interface DockStatePayload {
+  windowLabel?: string;
   noteId: string;
   dockEdge: DockEdge | null;
   visualState: DockVisualState;
@@ -18,6 +19,27 @@ export interface DockStatePayload {
   handleOffset?: number;
   handleLength?: number;
   handleThickness?: number;
+}
+
+export interface TabSummary {
+  id: string;
+  title: string;
+  color: NoteColor;
+}
+
+export interface WindowTabsPayload {
+  windowLabel: string;
+  groupId: string | null;
+  activeNote: Note;
+  tabs: TabSummary[];
+  pinned: boolean;
+  collapsed: boolean;
+  dockEdge: DockEdge | null;
+}
+
+export interface MergePreviewPayload {
+  active: boolean;
+  incomingCount: number;
 }
 
 export interface NoteMeta {

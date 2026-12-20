@@ -1,11 +1,17 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use daynote_core::{Note, NoteColor};
+use daynote_core::{DockEdge, Note, NoteColor, NoteStore, TabGroupMeta};
 use serde::Serialize;
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+use uuid::Uuid;
 
+use crate::commands::AppState;
 use crate::dock::{
     clamp_window_to_monitors, compute_expanded_position, read_all_monitor_work_areas,
     read_window_and_work_area, read_window_rect, DockManager, DockStatePayload, RectPx,
@@ -17,10 +23,161 @@ use crate::settings::{
 
 const REVEAL_FALLBACK_TIMEOUT_MS: u64 = 1500;
 
+pub const WINDOW_TABS_CHANGED_EVENT: &str = "daynote://window-tabs-changed";
+pub const MERGE_PREVIEW_EVENT: &str = "daynote://merge-preview";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowHost {
+    Single(String),
+    Group(String),
+}
+
+#[derive(Default)]
+struct WindowRegistryInner {
+    hosts: HashMap<String, WindowHost>,
+    group_members: HashMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Default)]
+pub struct WindowRegistry {
+    inner: Arc<Mutex<WindowRegistryInner>>,
+}
+
+impl WindowRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, label: String, host: WindowHost) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.hosts.insert(label, host);
+        }
+    }
+
+    pub fn set_host(&self, label: &str, host: WindowHost) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.hosts.insert(label.to_string(), host);
+        }
+    }
+
+    pub fn remove(&self, label: &str) -> Option<WindowHost> {
+        let mut guard = self.inner.lock().ok()?;
+        guard.hosts.remove(label)
+    }
+
+    pub fn host_for_label(&self, label: &str) -> Option<WindowHost> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.hosts.get(label).cloned())
+    }
+
+    pub fn label_for_group(&self, group_id: &str) -> Option<String> {
+        self.inner.lock().ok().and_then(|guard| {
+            guard.hosts.iter().find_map(|(label, host)| match host {
+                WindowHost::Group(id) if id == group_id => Some(label.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    pub fn label_for_single_note(&self, note_id: &str) -> Option<String> {
+        self.inner.lock().ok().and_then(|guard| {
+            guard.hosts.iter().find_map(|(label, host)| match host {
+                WindowHost::Single(id) if id == note_id => Some(label.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    pub fn find_label_for_note(&self, note_id: &str, store: &NoteStore) -> Option<String> {
+        if let Some(label) = self.label_for_single_note(note_id) {
+            return Some(label);
+        }
+        if let Ok(Some(group)) = store.find_group_for_note(note_id) {
+            if let Some(label) = self.label_for_group(&group.id) {
+                return Some(label);
+            }
+        }
+        None
+    }
+
+    pub fn set_group_members(&self, group_id: &str, note_ids: Vec<String>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.group_members.insert(group_id.to_string(), note_ids);
+        }
+    }
+
+    pub fn known_group_members(&self, group_id: &str) -> Option<Vec<String>> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.group_members.get(group_id).cloned())
+    }
+
+    pub fn remove_group_members(&self, group_id: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.group_members.remove(group_id);
+        }
+    }
+
+    pub fn all_entries(&self) -> Vec<(String, WindowHost)> {
+        self.inner
+            .lock()
+            .map(|guard| {
+                guard
+                    .hosts
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.hosts.clear();
+            guard.group_members.clear();
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabSummary {
+    pub id: String,
+    pub title: String,
+    pub color: NoteColor,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowTabsPayload {
+    pub window_label: String,
+    pub group_id: Option<String>,
+    pub active_note: Note,
+    pub tabs: Vec<TabSummary>,
+    pub pinned: bool,
+    pub collapsed: bool,
+    pub dock_edge: Option<DockEdge>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePreviewPayload {
+    pub active: bool,
+    pub incoming_count: usize,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowBootstrapPayload<'a> {
+    window_label: &'a str,
+    group_id: Option<&'a str>,
     note: &'a Note,
+    tabs: &'a [TabSummary],
+    pinned: bool,
+    collapsed: bool,
     dock_state: DockStatePayload,
     auto_focus_title: bool,
     shortcuts: ShortcutConfig,
@@ -41,8 +198,72 @@ pub fn webview_window_builder<'a>(
     }
 }
 
+pub fn new_window_label() -> String {
+    format!("note-win-{}", Uuid::new_v4())
+}
+
+#[allow(dead_code)]
 pub fn window_label_for_note(id: &str) -> String {
     format!("note-{id}")
+}
+
+/// Resolves an incoming identifier (either a registered `window_label`, a `group_id`, or a
+/// `note_id`) to its currently registered sticky window label.
+pub fn resolve_window_label(app: &AppHandle, label_or_id: &str) -> Option<String> {
+    let registry = app.try_state::<WindowRegistry>()?;
+    if registry.host_for_label(label_or_id).is_some() {
+        return Some(label_or_id.to_string());
+    }
+    if let Some(label) = registry.label_for_single_note(label_or_id) {
+        return Some(label);
+    }
+    if let Some(label) = registry.label_for_group(label_or_id) {
+        return Some(label);
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(store) = state.store.lock() {
+            if let Some(label) = registry.find_label_for_note(label_or_id, &store) {
+                return Some(label);
+            }
+        }
+    }
+    None
+}
+
+/// Finds the preferred visible sticky note window label (preferring `LastFocusedNoteState`,
+/// then falling back to any open visible sticky note window).
+pub fn find_preferred_visible_window_label(app: &AppHandle) -> Option<String> {
+    let registry = app.try_state::<WindowRegistry>()?;
+
+    if let Some(last_label) = app
+        .try_state::<crate::cheatsheet::LastFocusedNoteState>()
+        .and_then(|state| state.get())
+    {
+        if registry.host_for_label(&last_label).is_some() {
+            if let Some(win) = app.get_webview_window(&last_label) {
+                if win.is_visible().unwrap_or(false) {
+                    return Some(last_label);
+                }
+            }
+        }
+    }
+
+    let mut labels: Vec<String> = registry
+        .all_entries()
+        .into_iter()
+        .map(|(label, _)| label)
+        .collect();
+    labels.sort();
+
+    for label in labels {
+        if let Some(win) = app.get_webview_window(&label) {
+            if win.is_visible().unwrap_or(false) {
+                return Some(label);
+            }
+        }
+    }
+
+    None
 }
 
 fn note_background_color(color: NoteColor) -> (Color, &'static str) {
@@ -62,8 +283,14 @@ fn escape_js_json(json: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_bootstrap_script(
+    window_label: &str,
+    group_id: Option<&str>,
     note: &Note,
+    tabs: &[TabSummary],
+    pinned: bool,
+    collapsed: bool,
     bg_hex: &str,
     dock_state: DockStatePayload,
     auto_focus_title: bool,
@@ -72,7 +299,12 @@ fn build_bootstrap_script(
     dock_handle_length: u32,
 ) -> String {
     let payload = WindowBootstrapPayload {
+        window_label,
+        group_id,
         note,
+        tabs,
+        pinned,
+        collapsed,
         dock_state,
         auto_focus_title,
         shortcuts,
@@ -94,15 +326,110 @@ fn build_bootstrap_script(
     )
 }
 
+fn tab_summary_from_note(note: &Note) -> TabSummary {
+    TabSummary {
+        id: note.meta.id.clone(),
+        title: note.meta.title.clone(),
+        color: note.meta.color,
+    }
+}
+
+/// Builds a `WindowTabsPayload` from `NoteStore` and `WindowRegistry` for the given window label.
+pub fn build_window_tabs_payload(
+    app: &AppHandle,
+    window_label: &str,
+) -> Result<WindowTabsPayload, String> {
+    let registry = app.state::<WindowRegistry>();
+    let host = registry
+        .host_for_label(window_label)
+        .ok_or_else(|| format!("window not registered: {window_label}"))?;
+
+    let state = app.state::<AppState>();
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+
+    match host {
+        WindowHost::Single(note_id) => {
+            let note = store.get_note(&note_id).map_err(|e| e.to_string())?;
+            let tabs = vec![tab_summary_from_note(&note)];
+            Ok(WindowTabsPayload {
+                window_label: window_label.to_string(),
+                group_id: None,
+                pinned: note.meta.pinned,
+                collapsed: note.meta.collapsed,
+                dock_edge: note.meta.dock_edge,
+                active_note: note,
+                tabs,
+            })
+        }
+        WindowHost::Group(group_id) => {
+            let group = store.get_tab_group(&group_id).map_err(|e| e.to_string())?;
+            let notes = store.list_notes().map_err(|e| e.to_string())?;
+            let note_map: HashMap<String, Note> = notes
+                .into_iter()
+                .map(|n| (n.meta.id.clone(), n))
+                .collect();
+
+            let mut tabs = Vec::with_capacity(group.note_ids.len());
+            for id in &group.note_ids {
+                if let Some(note) = note_map.get(id) {
+                    tabs.push(tab_summary_from_note(note));
+                }
+            }
+            let active_note = note_map
+                .get(&group.active_note_id)
+                .or_else(|| {
+                    group
+                        .note_ids
+                        .first()
+                        .and_then(|first_id| note_map.get(first_id))
+                })
+                .cloned()
+                .ok_or_else(|| format!("tab group {group_id} has no resolvable notes"))?;
+
+            registry.set_group_members(&group.id, group.note_ids.clone());
+
+            Ok(WindowTabsPayload {
+                window_label: window_label.to_string(),
+                group_id: Some(group.id),
+                active_note,
+                tabs,
+                pinned: group.pinned,
+                collapsed: group.collapsed,
+                dock_edge: group.dock_edge,
+            })
+        }
+    }
+}
+
+/// Builds the latest `WindowTabsPayload`, updates `DockManager` metadata, notifies the
+/// cheatsheet target if applicable, and emits `WINDOW_TABS_CHANGED_EVENT` to `window_label`.
+pub fn emit_window_tabs_changed(
+    app: &AppHandle,
+    window_label: &str,
+) -> Result<WindowTabsPayload, String> {
+    let payload = build_window_tabs_payload(app, window_label)?;
+    if let Some(dock) = app.try_state::<DockManager>() {
+        dock.sync_window_tab_metadata(
+            window_label,
+            &payload.active_note.meta.id,
+            payload.tabs.len(),
+        );
+    }
+    let _ = app.emit_to(window_label, WINDOW_TABS_CHANGED_EVENT, &payload);
+    crate::cheatsheet::notify_window_target_updated(app, window_label);
+    Ok(payload)
+}
+
 /// Idempotently reveals a hidden-during-boot window, applies platform taskbar suppression
 /// after `show()` (required by Windows `ITaskbarList::DeleteTab`), and marks `DockManager` ready.
-pub fn reveal_window_once(app: &AppHandle, note_id: &str, focus: bool) {
-    let label = window_label_for_note(note_id);
+pub fn reveal_window_once(app: &AppHandle, label_or_note_id: &str, focus: bool) {
+    let label = resolve_window_label(app, label_or_note_id)
+        .unwrap_or_else(|| label_or_note_id.to_string());
     let Some(win) = app.get_webview_window(&label) else {
         return;
     };
     let dock_manager = app.state::<DockManager>();
-    let already_revealed = dock_manager.is_revealed(note_id);
+    let already_revealed = dock_manager.is_revealed(&label);
 
     if !already_revealed || focus {
         let _ = win.show();
@@ -114,42 +441,70 @@ pub fn reveal_window_once(app: &AppHandle, note_id: &str, focus: bool) {
     }
 
     let rect = read_window_rect(&win);
-    dock_manager.mark_revealed(note_id, rect);
+    let scale = win.scale_factor().ok().unwrap_or(1.0).max(0.5);
+    dock_manager.mark_revealed(&label, rect, scale);
 }
 
-pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) -> Result<(), String> {
-    let label = window_label_for_note(&note.meta.id);
-    if app.get_webview_window(&label).is_some() {
-        reveal_window_once(app, &note.meta.id, true);
-        return Ok(());
-    }
+#[allow(clippy::too_many_arguments)]
+fn open_host_window(
+    app: &AppHandle,
+    host: WindowHost,
+    group_id: Option<String>,
+    active_note: &Note,
+    tabs: Vec<TabSummary>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    pinned: bool,
+    collapsed: bool,
+    dock_edge: Option<DockEdge>,
+    auto_focus_title: bool,
+) -> Result<String, String> {
+    let label = new_window_label();
+    let url = WebviewUrl::App(
+        format!(
+            "index.html?windowLabel={}&noteId={}",
+            label, active_note.meta.id
+        )
+        .into(),
+    );
+    let width = width.max(240.0);
+    let height = if collapsed { 44.0 } else { height.max(180.0) };
+    let effective_topmost = pinned || dock_edge.is_some();
+    let (bg_color, bg_hex) = note_background_color(active_note.meta.color);
 
-    let url = WebviewUrl::App(format!("index.html?noteId={}", note.meta.id).into());
-    let width = note.meta.width.max(240.0);
-    let height = if note.meta.collapsed {
-        44.0
-    } else {
-        note.meta.height.max(180.0)
-    };
-    let effective_topmost = note.meta.pinned || note.meta.dock_edge.is_some();
-    let (bg_color, bg_hex) = note_background_color(note.meta.color);
+    let registry = app.state::<WindowRegistry>().inner().clone();
+    let dock_manager = app.state::<DockManager>().inner().clone();
 
     // Register before `build()` so an early frontend `reveal_note_window` IPC can never
     // race ahead of registration; clean up if `build()` fails.
-    let dock_manager = app.state::<DockManager>().inner().clone();
+    registry.register(label.clone(), host);
+    if let Some(ref gid) = group_id {
+        let member_ids: Vec<String> = tabs.iter().map(|t| t.id.clone()).collect();
+        registry.set_group_members(gid, member_ids);
+    }
     dock_manager.register_window(
-        &note.meta.id,
-        note.meta.dock_edge,
-        note.meta.pinned,
-        note.meta.collapsed,
+        &label,
+        &active_note.meta.id,
+        tabs.len(),
+        dock_edge,
+        pinned,
+        collapsed,
         None,
     );
-    let dock_state = dock_manager.get_dock_state(&note.meta.id);
+
+    let dock_state = dock_manager.get_dock_state(&label);
     let shortcuts = current_shortcuts(app);
     let dock_peek_width = current_dock_peek_width(app);
     let dock_handle_length = current_dock_handle_length(app);
     let bootstrap_script = build_bootstrap_script(
-        note,
+        &label,
+        group_id.as_deref(),
+        active_note,
+        &tabs,
+        pinned,
+        collapsed,
         bg_hex,
         dock_state,
         auto_focus_title,
@@ -171,19 +526,20 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
         .always_on_top(effective_topmost)
         .inner_size(width, height)
         .min_inner_size(240.0, 44.0)
-        .position(note.meta.x, note.meta.y)
+        .position(x, y)
         .build()
     {
         Ok(win) => win,
         Err(e) => {
-            dock_manager.unregister_window(&note.meta.id);
+            registry.remove(&label);
+            dock_manager.unregister_window(&label);
             return Err(e.to_string());
         }
     };
 
     // Ensure restored windows are visible on an active monitor, and align docked notes cleanly.
-    if let Some((win_rect, work_rect, _scale)) = read_window_and_work_area(&window) {
-        if let Some(edge) = note.meta.dock_edge {
+    if let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&window) {
+        if let Some(edge) = dock_edge {
             let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
             let _ = window.set_position(PhysicalPosition::new(ex, ey));
         } else {
@@ -201,25 +557,30 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
                 let _ = window.set_position(PhysicalPosition::new(cx, cy));
             }
         }
+        dock_manager.set_scale_factor(&label, scale);
     }
 
     if let Some(initial_rect) = read_window_rect(&window) {
-        dock_manager.set_last_known_rect(&note.meta.id, initial_rect);
+        dock_manager.set_last_known_rect(&label, initial_rect);
     }
 
-    let note_id = note.meta.id.clone();
     let event_app = app.clone();
     let event_label = label.clone();
+    let event_registry = registry.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Focused(true) => {
-            dock_manager.on_window_focused(&event_app, &note_id);
-            crate::cheatsheet::on_note_window_focused(&event_app, &event_label, &note_id);
+            dock_manager.on_window_focused(&event_app, &event_label);
+            crate::cheatsheet::on_note_window_focused(&event_app, &event_label);
         }
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-            dock_manager.on_window_moved_or_resized(&note_id);
+        WindowEvent::Moved(pos) => {
+            dock_manager.on_window_moved(&event_label, *pos);
+        }
+        WindowEvent::Resized(_) => {
+            dock_manager.on_window_resized(&event_label);
         }
         WindowEvent::Destroyed => {
-            dock_manager.unregister_window_and_rebalance(&event_app, &note_id);
+            event_registry.remove(&event_label);
+            dock_manager.unregister_window_and_rebalance(&event_app, &event_label);
             crate::cheatsheet::on_note_window_destroyed(&event_app, &event_label);
         }
         _ => {}
@@ -227,32 +588,269 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
 
     if auto_focus_title {
         // Newly created notes appear immediately at the front with keyboard focus.
-        reveal_window_once(app, &note.meta.id, true);
+        reveal_window_once(app, &label, true);
     }
 
     // Safety fallback: guarantee the window becomes visible even if frontend reveal never fires.
     let fallback_app = app.clone();
-    let fallback_id = note.meta.id.clone();
+    let fallback_label = label.clone();
     let fallback_focus = auto_focus_title;
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(REVEAL_FALLBACK_TIMEOUT_MS));
-        if !fallback_app.state::<DockManager>().is_revealed(&fallback_id) {
-            reveal_window_once(&fallback_app, &fallback_id, fallback_focus);
+        if !fallback_app
+            .state::<DockManager>()
+            .is_revealed(&fallback_label)
+        {
+            reveal_window_once(&fallback_app, &fallback_label, fallback_focus);
         }
     });
+
+    Ok(label)
+}
+
+pub fn open_note_window(
+    app: &AppHandle,
+    note: &Note,
+    auto_focus_title: bool,
+) -> Result<String, String> {
+    let registry = app.state::<WindowRegistry>();
+
+    if let Some(existing_label) = registry.label_for_single_note(&note.meta.id) {
+        if app.get_webview_window(&existing_label).is_some() {
+            reveal_window_once(app, &existing_label, true);
+            return Ok(existing_label);
+        }
+        registry.remove(&existing_label);
+    }
+
+    // If the note belongs to a tab group, open/focus that group window instead of duplicating.
+    let hosting_group = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .find_group_for_note(&note.meta.id)
+            .map_err(|e| e.to_string())?
+    };
+    if let Some(group) = hosting_group {
+        return open_group_window(app, &group, auto_focus_title);
+    }
+
+    let tabs = vec![tab_summary_from_note(note)];
+    open_host_window(
+        app,
+        WindowHost::Single(note.meta.id.clone()),
+        None,
+        note,
+        tabs,
+        note.meta.x,
+        note.meta.y,
+        note.meta.width,
+        note.meta.height,
+        note.meta.pinned,
+        note.meta.collapsed,
+        note.meta.dock_edge,
+        auto_focus_title,
+    )
+}
+
+pub fn open_group_window(
+    app: &AppHandle,
+    group: &TabGroupMeta,
+    auto_focus_title: bool,
+) -> Result<String, String> {
+    let registry = app.state::<WindowRegistry>();
+
+    if let Some(existing_label) = registry.label_for_group(&group.id) {
+        if app.get_webview_window(&existing_label).is_some() {
+            reveal_window_once(app, &existing_label, true);
+            let _ = emit_window_tabs_changed(app, &existing_label);
+            return Ok(existing_label);
+        }
+        registry.remove(&existing_label);
+    }
+
+    let notes = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.list_notes().map_err(|e| e.to_string())?
+    };
+    let note_map: HashMap<String, Note> = notes
+        .into_iter()
+        .map(|n| (n.meta.id.clone(), n))
+        .collect();
+
+    let mut tabs = Vec::with_capacity(group.note_ids.len());
+    for id in &group.note_ids {
+        if let Some(note) = note_map.get(id) {
+            tabs.push(tab_summary_from_note(note));
+        }
+    }
+    let active_note = note_map
+        .get(&group.active_note_id)
+        .or_else(|| {
+            group
+                .note_ids
+                .first()
+                .and_then(|first_id| note_map.get(first_id))
+        })
+        .ok_or_else(|| format!("tab group {} has no resolvable notes", group.id))?;
+
+    if tabs.len() == 1 {
+        return open_note_window(app, active_note, auto_focus_title);
+    }
+
+    open_host_window(
+        app,
+        WindowHost::Group(group.id.clone()),
+        Some(group.id.clone()),
+        active_note,
+        tabs,
+        group.x,
+        group.y,
+        group.width,
+        group.height,
+        group.pinned,
+        group.collapsed,
+        group.dock_edge,
+        auto_focus_title,
+    )
+}
+
+/// Restores every visible `TabGroupMeta` once and every visible ungrouped `Note` once.
+pub fn restore_visible_windows(app: &AppHandle) -> Result<(), String> {
+    let (groups, notes) = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let groups = store.list_tab_groups().map_err(|e| e.to_string())?;
+        let notes = store.list_notes().map_err(|e| e.to_string())?;
+        (groups, notes)
+    };
+
+    let mut grouped_note_ids: HashSet<String> = HashSet::new();
+    for group in &groups {
+        for note_id in &group.note_ids {
+            grouped_note_ids.insert(note_id.clone());
+        }
+    }
+
+    for group in &groups {
+        if group.visible {
+            let _ = open_group_window(app, group, false);
+        }
+    }
+
+    for note in &notes {
+        if note.meta.visible && !grouped_note_ids.contains(&note.meta.id) {
+            let _ = open_note_window(app, note, false);
+        }
+    }
 
     Ok(())
 }
 
-pub fn close_note_window(app: &AppHandle, id: &str) {
-    let label = window_label_for_note(id);
-    if let Some(window) = app.get_webview_window(&label) {
+/// Merges `source_label`'s hosted note(s) into `target_label` without recreating `target_label`.
+pub fn merge_windows_into_target(
+    app: &AppHandle,
+    target_label: &str,
+    source_label: &str,
+) -> Result<WindowTabsPayload, String> {
+    if target_label == source_label {
+        return Err("cannot merge a window into itself".to_string());
+    }
+
+    let registry = app.state::<WindowRegistry>();
+    let target_host = registry
+        .host_for_label(target_label)
+        .ok_or_else(|| format!("target window not registered: {target_label}"))?;
+    let source_host = registry
+        .host_for_label(source_label)
+        .ok_or_else(|| format!("source window not registered: {source_label}"))?;
+
+    let group = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+
+        let (source_ids, source_active_id) = match &source_host {
+            WindowHost::Single(note_id) => (vec![note_id.clone()], note_id.clone()),
+            WindowHost::Group(group_id) => {
+                let src_group = store.get_tab_group(group_id).map_err(|e| e.to_string())?;
+                (src_group.note_ids, src_group.active_note_id)
+            }
+        };
+
+        let target_id = match &target_host {
+            WindowHost::Single(note_id) => note_id.clone(),
+            WindowHost::Group(group_id) => group_id.clone(),
+        };
+
+        store
+            .merge_into_group(&target_id, &source_ids, Some(&source_active_id))
+            .map_err(|e| e.to_string())?
+    };
+
+    crate::watcher::mark_internal_write(app);
+
+    // Clear merge preview highlight on target window.
+    let _ = app.emit_to(
+        target_label,
+        MERGE_PREVIEW_EVENT,
+        MergePreviewPayload {
+            active: false,
+            incoming_count: 0,
+        },
+    );
+
+    // Update registry: target stays open in place, source is removed.
+    registry.set_host(target_label, WindowHost::Group(group.id.clone()));
+    registry.set_group_members(&group.id, group.note_ids.clone());
+    if let WindowHost::Group(old_src_gid) = source_host {
+        if old_src_gid != group.id {
+            registry.remove_group_members(&old_src_gid);
+        }
+    }
+    registry.remove(source_label);
+
+    // Unregister source window from DockManager & close it.
+    if let Some(dock) = app.try_state::<DockManager>() {
+        dock.unregister_window_and_rebalance(app, source_label);
+        dock.update_flags(app, target_label, Some(group.pinned), Some(group.collapsed));
+    }
+    if let Some(src_win) = app.get_webview_window(source_label) {
+        platform::set_window_clip_rect(&src_win, None);
+        let _ = src_win.close();
+    }
+
+    let payload = emit_window_tabs_changed(app, target_label)?;
+
+    if let Some(target_win) = app.get_webview_window(target_label) {
+        let _ = target_win.set_focus();
+    }
+    crate::cheatsheet::on_note_window_focused(app, target_label);
+    crate::tray::emit_tray_refresh(app);
+
+    Ok(payload)
+}
+
+pub fn close_window_by_label(app: &AppHandle, label: &str) {
+    if let Some(registry) = app.try_state::<WindowRegistry>() {
+        registry.remove(label);
+    }
+    if let Some(dock) = app.try_state::<DockManager>() {
+        dock.unregister_window_and_rebalance(app, label);
+    }
+    if let Some(window) = app.get_webview_window(label) {
         platform::set_window_clip_rect(&window, None);
         let _ = window.close();
     }
 }
 
-/// Closes every open `note-*` window and clears `DockManager` runtime state.
+pub fn close_note_window(app: &AppHandle, id_or_label: &str) {
+    let label = resolve_window_label(app, id_or_label)
+        .unwrap_or_else(|| window_label_for_note(id_or_label));
+    close_window_by_label(app, &label);
+}
+
+/// Closes every open `note-*` window and clears `WindowRegistry` and `DockManager` runtime state.
 pub fn close_all_note_windows(app: &AppHandle) {
     let labels: Vec<String> = app
         .webview_windows()
@@ -260,13 +858,15 @@ pub fn close_all_note_windows(app: &AppHandle) {
         .filter(|label| label.starts_with("note-"))
         .cloned()
         .collect();
+    if let Some(registry) = app.try_state::<WindowRegistry>() {
+        registry.clear();
+    }
     for label in labels {
-        if let Some(id) = label.strip_prefix("note-") {
-            if let Some(dock) = app.try_state::<DockManager>() {
-                dock.unregister_window(id);
-            }
+        if let Some(dock) = app.try_state::<DockManager>() {
+            dock.unregister_window(&label);
         }
         if let Some(window) = app.get_webview_window(&label) {
+            platform::set_window_clip_rect(&window, None);
             let _ = window.close();
         }
     }
@@ -274,4 +874,82 @@ pub fn close_all_note_windows(app: &AppHandle) {
         dock.clear_all();
     }
     crate::cheatsheet::on_all_note_windows_closed(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_registry_tracks_single_group_and_transitions() {
+        let registry = WindowRegistry::new();
+        registry.register(
+            "note-win-1".to_string(),
+            WindowHost::Single("note-a".to_string()),
+        );
+        registry.register(
+            "note-win-2".to_string(),
+            WindowHost::Group("grp-1".to_string()),
+        );
+
+        assert_eq!(
+            registry.host_for_label("note-win-1"),
+            Some(WindowHost::Single("note-a".to_string()))
+        );
+        assert_eq!(
+            registry.label_for_single_note("note-a").as_deref(),
+            Some("note-win-1")
+        );
+        assert_eq!(
+            registry.label_for_group("grp-1").as_deref(),
+            Some("note-win-2")
+        );
+        assert_eq!(registry.all_entries().len(), 2);
+
+        // Transition single -> group in place without changing label.
+        registry.set_host("note-win-1", WindowHost::Group("grp-2".to_string()));
+        assert_eq!(registry.label_for_single_note("note-a"), None);
+        assert_eq!(
+            registry.label_for_group("grp-2").as_deref(),
+            Some("note-win-1")
+        );
+
+        assert_eq!(
+            registry.remove("note-win-2"),
+            Some(WindowHost::Group("grp-1".to_string()))
+        );
+        assert_eq!(registry.label_for_group("grp-1"), None);
+
+        registry.clear();
+        assert!(registry.all_entries().is_empty());
+    }
+
+    #[test]
+    fn new_window_label_matches_note_capability_prefix() {
+        let label = new_window_label();
+        assert!(label.starts_with("note-win-"));
+        assert!(label.starts_with("note-"));
+    }
+
+    #[test]
+    fn merge_preview_and_tab_summary_serialize_camel_case() {
+        let preview = MergePreviewPayload {
+            active: true,
+            incoming_count: 3,
+        };
+        assert_eq!(
+            serde_json::to_value(&preview).unwrap(),
+            serde_json::json!({ "active": true, "incomingCount": 3 })
+        );
+
+        let tab = TabSummary {
+            id: "n1".to_string(),
+            title: "计划".to_string(),
+            color: NoteColor::Mint,
+        };
+        assert_eq!(
+            serde_json::to_value(&tab).unwrap(),
+            serde_json::json!({ "id": "n1", "title": "计划", "color": "mint" })
+        );
+    }
 }

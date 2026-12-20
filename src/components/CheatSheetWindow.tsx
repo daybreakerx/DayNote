@@ -56,31 +56,53 @@ function getErrorMessage(error: unknown): string {
 }
 
 function KeycapSequence({ label }: { label: string }) {
-  const parts = label
-    .split("+")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return null;
+  const sequences = label
+    .split(" · ")
+    .map((seq) =>
+      seq
+        .split("+")
+        .map((part) => part.trim())
+        .filter(Boolean)
+    )
+    .filter((parts) => parts.length > 0);
+  if (sequences.length === 0) return null;
 
   return (
-    <span className="inline-flex items-center gap-0.5">
-      {parts.map((part, index) => (
-        <span key={`${part}-${index}`} className="inline-flex items-center gap-0.5">
-          {index > 0 && (
-            <span className="text-[9.5px]" style={{ color: THEME.faint }}>
-              +
+    <span className="inline-flex items-center gap-1.5">
+      {sequences.map((parts, seqIndex) => (
+        <span
+          key={`${parts.join("+")}-${seqIndex}`}
+          className="inline-flex items-center gap-1.5"
+        >
+          {seqIndex > 0 && (
+            <span className="text-[10px]" style={{ color: THEME.faint }}>
+              ·
             </span>
           )}
-          <kbd
-            className="inline-flex h-[18px] items-center rounded border border-b-2 px-[5px] font-mono text-[10px] font-medium leading-none whitespace-nowrap"
-            style={{
-              backgroundColor: "#FFFDF0",
-              borderColor: THEME.borderStrong,
-              color: "#4B4535",
-            }}
-          >
-            {part}
-          </kbd>
+          <span className="inline-flex items-center gap-0.5">
+            {parts.map((part, index) => (
+              <span
+                key={`${part}-${index}`}
+                className="inline-flex items-center gap-0.5"
+              >
+                {index > 0 && (
+                  <span className="text-[9.5px]" style={{ color: THEME.faint }}>
+                    +
+                  </span>
+                )}
+                <kbd
+                  className="inline-flex h-[18px] items-center rounded border border-b-2 px-[5px] font-mono text-[10px] font-medium leading-none whitespace-nowrap"
+                  style={{
+                    backgroundColor: "#FFFDF0",
+                    borderColor: THEME.borderStrong,
+                    color: "#4B4535",
+                  }}
+                >
+                  {part}
+                </kbd>
+              </span>
+            ))}
+          </span>
         </span>
       ))}
     </span>

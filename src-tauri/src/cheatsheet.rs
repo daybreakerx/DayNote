@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl};
 
 use crate::commands::AppState;
 use crate::dock::{read_window_and_work_area, DockManager};
-use crate::windows::webview_window_builder;
+use crate::windows::{webview_window_builder, WindowHost, WindowRegistry};
 
 pub const CHEATSHEET_WINDOW_LABEL: &str = "cheatsheet";
 pub const INSERT_MARKDOWN_EVENT: &str = "daynote://insert-markdown";
@@ -76,32 +76,44 @@ pub struct CheatSheetTarget {
     pub title: String,
 }
 
-fn note_id_from_window_label(label: &str) -> Option<&str> {
-    label.strip_prefix("note-")
-}
-
-fn lookup_note_title(app: &AppHandle, note_id: &str) -> Option<String> {
+fn resolve_active_note_for_label(app: &AppHandle, label: &str) -> Option<(String, String)> {
+    let registry = app.try_state::<WindowRegistry>()?;
+    let host = registry.host_for_label(label)?;
     let state = app.try_state::<AppState>()?;
     let store = state.store.lock().ok()?;
-    store.get_note(note_id).ok().map(|note| note.meta.title)
+    match host {
+        WindowHost::Single(note_id) => {
+            let note = store.get_note(&note_id).ok()?;
+            Some((note.meta.id, note.meta.title))
+        }
+        WindowHost::Group(group_id) => {
+            let group = store.get_tab_group(&group_id).ok()?;
+            let active_id = if !group.active_note_id.is_empty() {
+                group.active_note_id
+            } else {
+                group.note_ids.first()?.clone()
+            };
+            let note = store.get_note(&active_id).ok()?;
+            Some((note.meta.id, note.meta.title))
+        }
+    }
 }
 
 fn build_target_for_label(app: &AppHandle, label: &str) -> Option<CheatSheetTarget> {
-    let note_id = note_id_from_window_label(label)?;
     let win = app.get_webview_window(label)?;
     if !win.is_visible().unwrap_or(false) {
         return None;
     }
-    let title = lookup_note_title(app, note_id)?;
+    let (note_id, title) = resolve_active_note_for_label(app, label)?;
     Some(CheatSheetTarget {
         window_label: label.to_string(),
-        note_id: note_id.to_string(),
+        note_id,
         title,
     })
 }
 
 /// Resolves the target note for cheatsheet insertion: prefers the last focused visible
-/// `note-*` window and falls back to any open visible `note-*` window.
+/// sticky note window and falls back to any open visible sticky note window.
 pub fn get_cheatsheet_target(app: &AppHandle) -> Option<CheatSheetTarget> {
     if let Some(label) = app
         .try_state::<LastFocusedNoteState>()
@@ -113,11 +125,9 @@ pub fn get_cheatsheet_target(app: &AppHandle) -> Option<CheatSheetTarget> {
     }
 
     let mut labels: Vec<String> = app
-        .webview_windows()
-        .keys()
-        .filter(|label| label.starts_with("note-"))
-        .cloned()
-        .collect();
+        .try_state::<WindowRegistry>()
+        .map(|reg| reg.all_entries().into_iter().map(|(label, _)| label).collect())
+        .unwrap_or_default();
     labels.sort();
 
     for label in labels {
@@ -139,25 +149,45 @@ fn emit_target_if_cheatsheet_open(app: &AppHandle, target: Option<CheatSheetTarg
     }
 }
 
-/// Records the focused `note-*` window and notifies an open cheatsheet window without
+/// Records the focused sticky note window and notifies an open cheatsheet window without
 /// performing blocking Win32 window queries inside `on_window_event`.
-pub fn on_note_window_focused(app: &AppHandle, window_label: &str, note_id: &str) {
+pub fn on_note_window_focused(app: &AppHandle, window_label: &str) {
     if let Some(state) = app.try_state::<LastFocusedNoteState>() {
         state.set_focused(window_label.to_string());
     }
     if app.get_webview_window(CHEATSHEET_WINDOW_LABEL).is_none() {
         return;
     }
-    if let Some(title) = lookup_note_title(app, note_id) {
-        emit_target_if_cheatsheet_open(
-            app,
-            Some(CheatSheetTarget {
-                window_label: window_label.to_string(),
-                note_id: note_id.to_string(),
-                title,
-            }),
-        );
+    let app_handle = app.clone();
+    let label_owned = window_label.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some((note_id, title)) = resolve_active_note_for_label(&app_handle, &label_owned) {
+            emit_target_if_cheatsheet_open(
+                &app_handle,
+                Some(CheatSheetTarget {
+                    window_label: label_owned,
+                    note_id,
+                    title,
+                }),
+            );
+        }
+    });
+}
+
+/// Refreshes the cheatsheet footer when a window's active tab or tabs change.
+pub fn notify_window_target_updated(app: &AppHandle, window_label: &str) {
+    if app.get_webview_window(CHEATSHEET_WINDOW_LABEL).is_none() {
+        return;
     }
+    let app_handle = app.clone();
+    let updated_label = window_label.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(target) = get_cheatsheet_target(&app_handle) {
+            if target.window_label == updated_label {
+                emit_target_if_cheatsheet_open(&app_handle, Some(target));
+            }
+        }
+    });
 }
 
 /// Clears focus tracking if the destroyed window was the last focused note and asynchronously
@@ -274,7 +304,7 @@ pub fn insert_markdown_into_last_note_blocking(
     let target = get_cheatsheet_target(app).ok_or_else(|| NO_OPEN_NOTE_ERROR.to_string())?;
 
     if let Some(dock) = app.try_state::<DockManager>() {
-        dock.expand_note_if_hidden(app, &target.note_id);
+        dock.expand_window_if_hidden(app, &target.window_label);
     }
 
     app.emit_to(&target.window_label, INSERT_MARKDOWN_EVENT, &payload)

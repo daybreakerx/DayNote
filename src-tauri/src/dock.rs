@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use daynote_core::{DockEdge, Note};
+use daynote_core::{DockEdge, Note, TabGroupPatch};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
@@ -13,7 +13,9 @@ use crate::settings::{
     DEFAULT_DOCK_HANDLE_LENGTH, DEFAULT_DOCK_PEEK_WIDTH, MAX_DOCK_HANDLE_LENGTH,
     MAX_DOCK_PEEK_WIDTH, MIN_DOCK_HANDLE_LENGTH, MIN_DOCK_PEEK_WIDTH,
 };
-use crate::windows::window_label_for_note;
+use crate::windows::{
+    MergePreviewPayload, WindowHost, WindowRegistry, MERGE_PREVIEW_EVENT,
+};
 
 pub const DOCK_STATE_EVENT: &str = "daynote://dock-state";
 
@@ -47,6 +49,8 @@ const SELF_HEAL_STYLE_INTERVAL_MS: u64 = 2_000;
 pub const NEW_NOTE_GAP_LOGICAL: f64 = 16.0;
 pub const NEW_NOTE_DOCK_MARGIN_LOGICAL: f64 = 48.0;
 const NEW_NOTE_GRID_STEP_LOGICAL: f64 = 24.0;
+pub const HEADER_BAND_LOGICAL_HEIGHT: f64 = 44.0;
+const RESIZE_SUPPRESS_MERGE_MS: u64 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +63,7 @@ pub enum DockVisualState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockStatePayload {
+    pub window_label: String,
     pub note_id: String,
     pub dock_edge: Option<DockEdge>,
     pub visual_state: DockVisualState,
@@ -763,7 +768,75 @@ pub fn clamp_window_to_monitors(win: RectPx, monitors: &[RectPx]) -> (i32, i32) 
 }
 
 #[derive(Debug, Clone)]
+pub struct MergeCandidateRect {
+    pub window_label: String,
+    pub rect: RectPx,
+    pub scale: f64,
+}
+
+/// Computes the physical header band rectangle (`top 44 * scale` px) for a sticky window.
+pub fn header_band_rect(rect: RectPx, scale: f64) -> RectPx {
+    let safe_scale = if scale.is_finite() && scale > 0.1 {
+        scale
+    } else {
+        1.0
+    };
+    let header_h = (HEADER_BAND_LOGICAL_HEIGHT * safe_scale)
+        .round()
+        .max(1.0) as i32;
+    let clamped_h = if rect.height > 0 {
+        header_h.min(rect.height)
+    } else {
+        header_h
+    };
+    RectPx {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width.max(0),
+        height: clamped_h,
+    }
+}
+
+fn rect_px_overlap_area(a: RectPx, b: RectPx) -> i64 {
+    let overlap_w = (a.right().min(b.right()) - a.x.max(b.x)).max(0) as i64;
+    let overlap_h = (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0) as i64;
+    overlap_w * overlap_h
+}
+
+/// Finds the best non-self candidate window whose header band (`top 44 * scale` px) intersects
+/// the dragged window's header band, selecting the candidate with the largest overlap area.
+pub fn find_merge_target_window(
+    dragged_label: &str,
+    dragged_rect: RectPx,
+    dragged_scale: f64,
+    candidates: &[MergeCandidateRect],
+) -> Option<String> {
+    let dragged_band = header_band_rect(dragged_rect, dragged_scale);
+    let mut best: Option<(i64, &str)> = None;
+
+    for candidate in candidates {
+        if candidate.window_label == dragged_label {
+            continue;
+        }
+        let target_band = header_band_rect(candidate.rect, candidate.scale);
+        let area = rect_px_overlap_area(dragged_band, target_band);
+        if area > 0
+            && best.map_or(true, |(best_area, best_label)| {
+                area > best_area
+                    || (area == best_area && candidate.window_label.as_str() < best_label)
+            })
+        {
+            best = Some((area, candidate.window_label.as_str()));
+        }
+    }
+
+    best.map(|(_, label)| label.to_string())
+}
+
+#[derive(Debug, Clone)]
 struct NoteWindowRuntime {
+    active_note_id: String,
+    tab_count: usize,
     dock_edge: Option<DockEdge>,
     visual_state: DockVisualState,
     pinned: bool,
@@ -771,7 +844,12 @@ struct NoteWindowRuntime {
     auto_hide_paused: bool,
     effective_topmost: bool,
     revealed: bool,
+    last_scale_factor: f64,
     last_known_rect: Option<RectPx>,
+    latest_moved_pos: Option<PhysicalPosition<i32>>,
+    last_move_event_at: Option<Instant>,
+    last_resize_event_at: Option<Instant>,
+    active_merge_target: Option<String>,
     expanded_rect: Option<RectPx>,
     handle_slot: Option<(i32, i32)>,
     handle_metrics: Option<(f64, f64, f64)>,
@@ -885,9 +963,12 @@ impl DockManager {
         self.recompute_stagger_slots(app, None);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn register_window(
         &self,
-        note_id: &str,
+        window_label: &str,
+        active_note_id: &str,
+        tab_count: usize,
         dock_edge: Option<DockEdge>,
         pinned: bool,
         collapsed: bool,
@@ -900,8 +981,10 @@ impl DockManager {
         };
         if let Ok(mut guard) = self.inner.lock() {
             guard.windows.insert(
-                note_id.to_string(),
+                window_label.to_string(),
                 NoteWindowRuntime {
+                    active_note_id: active_note_id.to_string(),
+                    tab_count: tab_count.max(1),
                     dock_edge,
                     visual_state,
                     pinned,
@@ -909,7 +992,12 @@ impl DockManager {
                     auto_hide_paused: false,
                     effective_topmost: pinned || dock_edge.is_some(),
                     revealed: false,
+                    last_scale_factor: 1.0,
                     last_known_rect: initial_rect,
+                    latest_moved_pos: None,
+                    last_move_event_at: None,
+                    last_resize_event_at: None,
+                    active_merge_target: None,
                     expanded_rect: if dock_edge.is_some() {
                         initial_rect
                     } else {
@@ -933,21 +1021,54 @@ impl DockManager {
         }
     }
 
-    pub fn is_revealed(&self, note_id: &str) -> bool {
+    pub fn sync_window_tab_metadata(
+        &self,
+        window_label: &str,
+        active_note_id: &str,
+        tab_count: usize,
+    ) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
+                rt.active_note_id = active_note_id.to_string();
+                rt.tab_count = tab_count.max(1);
+            }
+        }
+    }
+
+    pub fn set_scale_factor(&self, window_label: &str, scale: f64) {
+        let safe_scale = if scale.is_finite() && scale > 0.1 {
+            scale
+        } else {
+            1.0
+        };
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
+                rt.last_scale_factor = safe_scale;
+            }
+        }
+    }
+
+    pub fn is_revealed(&self, window_label: &str) -> bool {
         self.inner
             .lock()
             .ok()
-            .and_then(|g| g.windows.get(note_id).map(|rt| rt.revealed))
+            .and_then(|g| g.windows.get(window_label).map(|rt| rt.revealed))
             .unwrap_or(false)
     }
 
     /// Marks the window as revealed (idempotent). Returns `true` on the first transition
     /// from hidden-during-boot to visible, seeding `last_known_rect` and resetting grace timers.
-    pub fn mark_revealed(&self, note_id: &str, rect: Option<RectPx>) -> bool {
+    pub fn mark_revealed(&self, window_label: &str, rect: Option<RectPx>, scale: f64) -> bool {
+        let safe_scale = if scale.is_finite() && scale > 0.1 {
+            scale
+        } else {
+            1.0
+        };
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(rt) = guard.windows.get_mut(note_id) {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
                 let first_time = !rt.revealed;
                 rt.revealed = true;
+                rt.last_scale_factor = safe_scale;
                 if let Some(r) = rect {
                     rt.last_known_rect = Some(r);
                     if rt.dock_edge.is_some() && rt.visual_state != DockVisualState::Hidden {
@@ -958,6 +1079,7 @@ impl DockManager {
                     rt.ignore_moved_until =
                         Some(Instant::now() + Duration::from_millis(POST_REVEAL_IGNORE_MS));
                     rt.last_user_move_at = None;
+                    rt.latest_moved_pos = None;
                     rt.mouse_left_at = None;
                     rt.hover_entered_at = None;
                 }
@@ -967,9 +1089,9 @@ impl DockManager {
         false
     }
 
-    pub fn set_last_known_rect(&self, note_id: &str, rect: RectPx) {
+    pub fn set_last_known_rect(&self, window_label: &str, rect: RectPx) {
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(rt) = guard.windows.get_mut(note_id) {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
                 rt.last_known_rect = Some(rect);
                 if rt.dock_edge.is_some() && rt.visual_state != DockVisualState::Hidden {
                     rt.expanded_rect = Some(rect);
@@ -978,21 +1100,41 @@ impl DockManager {
         }
     }
 
-    pub fn unregister_window(&self, note_id: &str) -> Option<DockEdge> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.windows.remove(note_id).and_then(|rt| rt.dock_edge))
+    pub fn unregister_window(&self, window_label: &str) -> Option<DockEdge> {
+        let mut guard = self.inner.lock().ok()?;
+        for rt in guard.windows.values_mut() {
+            if rt.active_merge_target.as_deref() == Some(window_label) {
+                rt.active_merge_target = None;
+            }
+        }
+        guard
+            .windows
+            .remove(window_label)
+            .and_then(|rt| rt.dock_edge)
     }
 
-    /// Unregisters a note window, clears any active Win32 clip region, and asynchronously
-    /// re-staggers remaining docked handles along its former edge.
-    pub fn unregister_window_and_rebalance(&self, app: &AppHandle, note_id: &str) {
-        let label = window_label_for_note(note_id);
-        if let Some(win) = app.get_webview_window(&label) {
+    /// Unregisters a sticky window, clears any active Win32 clip region and merge preview,
+    /// and asynchronously re-staggers remaining docked handles along its former edge.
+    pub fn unregister_window_and_rebalance(&self, app: &AppHandle, window_label: &str) {
+        if let Some(win) = app.get_webview_window(window_label) {
             platform::set_window_clip_rect(&win, None);
         }
-        if let Some(old_edge) = self.unregister_window(note_id) {
+        let stale_preview_target = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.windows.get(window_label).and_then(|rt| rt.active_merge_target.clone()));
+        if let Some(target_label) = stale_preview_target {
+            let _ = app.emit_to(
+                &target_label,
+                MERGE_PREVIEW_EVENT,
+                MergePreviewPayload {
+                    active: false,
+                    incoming_count: 0,
+                },
+            );
+        }
+        if let Some(old_edge) = self.unregister_window(window_label) {
             let manager = self.clone();
             let app_handle = app.clone();
             thread::spawn(move || {
@@ -1001,14 +1143,14 @@ impl DockManager {
         }
     }
 
-    /// Immediately expands a hidden docked note when the user clicks or focuses its tag.
-    pub fn on_window_focused(&self, app: &AppHandle, note_id: &str) {
+    /// Immediately expands a hidden docked window when the user clicks or focuses its tag.
+    pub fn on_window_focused(&self, app: &AppHandle, window_label: &str) {
         let edge = self
             .inner
             .lock()
             .ok()
             .and_then(|g| {
-                g.windows.get(note_id).and_then(|rt| {
+                g.windows.get(window_label).and_then(|rt| {
                     if rt.revealed
                         && !rt.animating
                         && rt.visual_state == DockVisualState::Hidden
@@ -1022,9 +1164,9 @@ impl DockManager {
         if let Some(edge) = edge {
             let manager = self.clone();
             let app_handle = app.clone();
-            let note_id_owned = note_id.to_string();
+            let label_owned = window_label.to_string();
             thread::spawn(move || {
-                manager.expand_docked_window(&app_handle, &note_id_owned, edge);
+                manager.expand_docked_window(&app_handle, &label_owned, edge);
             });
         }
     }
@@ -1037,13 +1179,13 @@ impl DockManager {
 
     /// Updates `always_on_top` only when the effective topmost flag actually changed,
     /// avoiding redundant `SetWindowPos(HWND_TOPMOST / HWND_NOTOPMOST)` calls on Windows.
-    fn sync_effective_topmost(&self, note_id: &str, win: &WebviewWindow, desired: bool) {
+    fn sync_effective_topmost(&self, window_label: &str, win: &WebviewWindow, desired: bool) {
         let should_apply = self
             .inner
             .lock()
             .ok()
             .and_then(|mut guard| {
-                let rt = guard.windows.get_mut(note_id)?;
+                let rt = guard.windows.get_mut(window_label)?;
                 if rt.effective_topmost == desired {
                     Some(false)
                 } else {
@@ -1061,12 +1203,12 @@ impl DockManager {
     pub fn update_flags(
         &self,
         app: &AppHandle,
-        note_id: &str,
+        window_label: &str,
         pinned: Option<bool>,
         collapsed: Option<bool>,
     ) {
         let desired_topmost = if let Ok(mut guard) = self.inner.lock() {
-            if let Some(rt) = guard.windows.get_mut(note_id) {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
                 if let Some(p) = pinned {
                     rt.pinned = p;
                 }
@@ -1083,16 +1225,15 @@ impl DockManager {
         };
 
         if let Some(topmost) = desired_topmost {
-            let label = window_label_for_note(note_id);
-            if let Some(win) = app.get_webview_window(&label) {
-                self.sync_effective_topmost(note_id, &win, topmost);
+            if let Some(win) = app.get_webview_window(window_label) {
+                self.sync_effective_topmost(window_label, &win, topmost);
             }
         }
     }
 
-    pub fn notify_activity(&self, note_id: &str, typing: bool, hold_open: Option<bool>) {
+    pub fn notify_activity(&self, window_label: &str, typing: bool, hold_open: Option<bool>) {
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(rt) = guard.windows.get_mut(note_id) {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
                 if typing {
                     rt.last_typing_at = Some(Instant::now());
                 }
@@ -1104,10 +1245,10 @@ impl DockManager {
         }
     }
 
-    pub fn on_window_moved_or_resized(&self, note_id: &str) {
+    pub fn on_window_moved(&self, window_label: &str, pos: PhysicalPosition<i32>) {
         let now = Instant::now();
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(rt) = guard.windows.get_mut(note_id) {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
                 if !rt.revealed || rt.animating {
                     return;
                 }
@@ -1119,14 +1260,42 @@ impl DockManager {
                 if rt.visual_state == DockVisualState::Hidden {
                     return;
                 }
+                rt.latest_moved_pos = Some(pos);
+                rt.last_move_event_at = Some(now);
                 rt.last_user_move_at = Some(now);
             }
         }
     }
 
-    pub fn get_dock_state(&self, note_id: &str) -> DockStatePayload {
+    pub fn on_window_resized(&self, window_label: &str) {
+        let now = Instant::now();
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
+                if !rt.revealed || rt.animating {
+                    return;
+                }
+                if let Some(until) = rt.ignore_moved_until {
+                    if now < until {
+                        return;
+                    }
+                }
+                if rt.visual_state == DockVisualState::Hidden {
+                    return;
+                }
+                rt.last_resize_event_at = Some(now);
+                rt.last_user_move_at = Some(now);
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn on_window_moved_or_resized(&self, window_label: &str) {
+        self.on_window_resized(window_label);
+    }
+
+    pub fn get_dock_state(&self, window_label: &str) -> DockStatePayload {
         if let Ok(guard) = self.inner.lock() {
-            if let Some(rt) = guard.windows.get(note_id) {
+            if let Some(rt) = guard.windows.get(window_label) {
                 let (handle_offset, handle_length, handle_thickness) =
                     if rt.visual_state == DockVisualState::Hidden {
                         match rt.handle_metrics {
@@ -1137,7 +1306,8 @@ impl DockManager {
                         (None, None, None)
                     };
                 return DockStatePayload {
-                    note_id: note_id.to_string(),
+                    window_label: window_label.to_string(),
+                    note_id: rt.active_note_id.clone(),
                     dock_edge: rt.dock_edge,
                     visual_state: rt.visual_state,
                     auto_hide_paused: rt.auto_hide_paused,
@@ -1148,7 +1318,8 @@ impl DockManager {
             }
         }
         DockStatePayload {
-            note_id: note_id.to_string(),
+            window_label: window_label.to_string(),
+            note_id: window_label.to_string(),
             dock_edge: None,
             visual_state: DockVisualState::Normal,
             auto_hide_paused: false,
@@ -1158,11 +1329,11 @@ impl DockManager {
         }
     }
 
-    /// Toggles the in-memory "pause auto-hide" flag for a docked note without moving any
-    /// expanded window. Returns `None` when the note is not docked or unknown.
-    pub fn toggle_auto_hide_paused_state(&self, note_id: &str) -> Option<DockStatePayload> {
+    /// Toggles the in-memory "pause auto-hide" flag for a docked window without moving any
+    /// expanded window. Returns `None` when the window is not docked or unknown.
+    pub fn toggle_auto_hide_paused_state(&self, window_label: &str) -> Option<DockStatePayload> {
         let mut guard = self.inner.lock().ok()?;
-        let rt = guard.windows.get_mut(note_id)?;
+        let rt = guard.windows.get_mut(window_label)?;
         if rt.dock_edge.is_none() {
             return None;
         }
@@ -1177,7 +1348,8 @@ impl DockManager {
                 (None, None, None)
             };
         Some(DockStatePayload {
-            note_id: note_id.to_string(),
+            window_label: window_label.to_string(),
+            note_id: rt.active_note_id.clone(),
             dock_edge: rt.dock_edge,
             visual_state: rt.visual_state,
             auto_hide_paused: rt.auto_hide_paused,
@@ -1187,37 +1359,36 @@ impl DockManager {
         })
     }
 
-    /// Toggles the temporary "pause auto-hide" lock for a docked note. Expanded windows are
+    /// Toggles the temporary "pause auto-hide" lock for a docked window. Expanded windows are
     /// never moved; a paused window currently in `Hidden` state first expands cleanly.
-    pub fn toggle_auto_hide_paused(&self, app: &AppHandle, note_id: &str) -> DockStatePayload {
-        let Some(payload) = self.toggle_auto_hide_paused_state(note_id) else {
-            return self.get_dock_state(note_id);
+    pub fn toggle_auto_hide_paused(&self, app: &AppHandle, window_label: &str) -> DockStatePayload {
+        let Some(payload) = self.toggle_auto_hide_paused_state(window_label) else {
+            return self.get_dock_state(window_label);
         };
-        let label = window_label_for_note(note_id);
         if should_expand_after_pause_toggle(&payload) {
             if let Some(edge) = payload.dock_edge {
-                self.expand_docked_window(app, note_id, edge);
-                return self.get_dock_state(note_id);
+                self.expand_docked_window(app, window_label, edge);
+                return self.get_dock_state(window_label);
             }
         }
-        let _ = app.emit_to(&label, DOCK_STATE_EVENT, &payload);
+        let _ = app.emit_to(window_label, DOCK_STATE_EVENT, &payload);
         payload
     }
 
-    /// Manually sets or clears the dock edge for a note window.
+    /// Manually sets or clears the dock edge for a sticky window.
     pub fn set_dock_edge(
         &self,
         app: &AppHandle,
-        note_id: &str,
+        window_label: &str,
         target_edge: Option<DockEdge>,
     ) -> Result<(), String> {
-        let label = window_label_for_note(note_id);
-        let Some(win) = app.get_webview_window(&label) else {
+        let Some(win) = app.get_webview_window(window_label) else {
             return Ok(());
         };
         let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
             return Ok(());
         };
+        self.set_scale_factor(window_label, scale);
 
         let (prev_edge, pinned, saved_expanded) = self
             .inner
@@ -1225,7 +1396,7 @@ impl DockManager {
             .ok()
             .and_then(|g| {
                 g.windows
-                    .get(note_id)
+                    .get(window_label)
                     .map(|rt| (rt.dock_edge, rt.pinned, rt.expanded_rect))
             })
             .unwrap_or((None, false, None));
@@ -1251,17 +1422,32 @@ impl DockManager {
                     height: win_rect.height,
                 };
                 if let Ok(mut guard) = self.inner.lock() {
-                    if let Some(rt) = guard.windows.get_mut(note_id) {
+                    if let Some(rt) = guard.windows.get_mut(window_label) {
                         rt.expanded_rect = Some(exp_rect);
                         rt.handle_metrics = None;
                         rt.applied_clip_rect = None;
                         rt.hover_entered_at = None;
                     }
                 }
-                self.sync_effective_topmost(note_id, &win, true);
+                self.sync_effective_topmost(window_label, &win, true);
 
-                persist_geometry_and_dock(app, note_id, exp_x, exp_y, win_rect, scale, Some(edge));
-                self.animate_to(app, note_id, exp_x, exp_y, Some(edge), DockVisualState::Expanded);
+                persist_geometry_and_dock(
+                    app,
+                    window_label,
+                    exp_x,
+                    exp_y,
+                    win_rect,
+                    scale,
+                    Some(edge),
+                );
+                self.animate_to(
+                    app,
+                    window_label,
+                    exp_x,
+                    exp_y,
+                    Some(edge),
+                    DockVisualState::Expanded,
+                );
                 self.recompute_stagger_slots(app, Some(edge));
                 if let Some(old_edge) = prev_edge {
                     if old_edge != edge {
@@ -1276,9 +1462,9 @@ impl DockManager {
                     (base_rect.x, base_rect.y)
                 };
 
-                self.sync_effective_topmost(note_id, &win, pinned);
+                self.sync_effective_topmost(window_label, &win, pinned);
                 if let Ok(mut guard) = self.inner.lock() {
-                    if let Some(rt) = guard.windows.get_mut(note_id) {
+                    if let Some(rt) = guard.windows.get_mut(window_label) {
                         rt.auto_hide_paused = false;
                         rt.expanded_rect = None;
                         rt.handle_slot = None;
@@ -1288,8 +1474,23 @@ impl DockManager {
                     }
                 }
 
-                persist_geometry_and_dock(app, note_id, target_x, target_y, win_rect, scale, None);
-                self.animate_to(app, note_id, target_x, target_y, None, DockVisualState::Normal);
+                persist_geometry_and_dock(
+                    app,
+                    window_label,
+                    target_x,
+                    target_y,
+                    win_rect,
+                    scale,
+                    None,
+                );
+                self.animate_to(
+                    app,
+                    window_label,
+                    target_x,
+                    target_y,
+                    None,
+                    DockVisualState::Normal,
+                );
                 if let Some(old_edge) = prev_edge {
                     self.recompute_stagger_slots(app, Some(old_edge));
                 }
@@ -1299,21 +1500,20 @@ impl DockManager {
     }
 
     /// Toggles docking: if already docked, undocks; otherwise snaps to the nearest outer Left/Right/Top edge.
-    pub fn toggle_dock(&self, app: &AppHandle, note_id: &str) -> Result<Option<DockEdge>, String> {
+    pub fn toggle_dock(&self, app: &AppHandle, window_label: &str) -> Result<Option<DockEdge>, String> {
         let current_edge = self
             .inner
             .lock()
             .ok()
-            .and_then(|g| g.windows.get(note_id).and_then(|rt| rt.dock_edge));
+            .and_then(|g| g.windows.get(window_label).and_then(|rt| rt.dock_edge));
 
         if current_edge.is_some() {
-            self.set_dock_edge(app, note_id, None)?;
+            self.set_dock_edge(app, window_label, None)?;
             return Ok(None);
         }
 
-        let label = window_label_for_note(note_id);
         let all_monitors = read_all_monitor_work_areas(app);
-        let edge = if let Some(win) = app.get_webview_window(&label) {
+        let edge = if let Some(win) = app.get_webview_window(window_label) {
             if let Some((win_rect, work_rect, _)) = read_window_and_work_area(&win) {
                 nearest_dock_edge(win_rect, work_rect, &all_monitors)
             } else {
@@ -1323,31 +1523,31 @@ impl DockManager {
             DockEdge::Right
         };
 
-        self.set_dock_edge(app, note_id, Some(edge))?;
+        self.set_dock_edge(app, window_label, Some(edge))?;
         Ok(Some(edge))
     }
 
-    /// Immediately hides a docked note (e.g. triggered by Esc key).
-    pub fn hide_docked_now(&self, app: &AppHandle, note_id: &str) {
+    /// Immediately hides a docked window (e.g. triggered by Esc key).
+    pub fn hide_docked_now(&self, app: &AppHandle, window_label: &str) {
         let edge = self
             .inner
             .lock()
             .ok()
-            .and_then(|g| g.windows.get(note_id).and_then(|rt| rt.dock_edge));
+            .and_then(|g| g.windows.get(window_label).and_then(|rt| rt.dock_edge));
         let Some(edge) = edge else {
             return;
         };
-        self.hide_docked_window(app, note_id, edge);
+        self.hide_docked_window(app, window_label, edge);
     }
 
-    /// Expands a single docked note if it is currently in the hidden state.
-    pub fn expand_note_if_hidden(&self, app: &AppHandle, note_id: &str) {
+    /// Expands a single docked window if it is currently in the hidden state.
+    pub fn expand_window_if_hidden(&self, app: &AppHandle, window_label: &str) {
         let edge = self
             .inner
             .lock()
             .ok()
             .and_then(|g| {
-                g.windows.get(note_id).and_then(|rt| {
+                g.windows.get(window_label).and_then(|rt| {
                     if rt.visual_state == DockVisualState::Hidden {
                         rt.dock_edge
                     } else {
@@ -1358,10 +1558,10 @@ impl DockManager {
         let Some(edge) = edge else {
             return;
         };
-        self.expand_docked_window(app, note_id, edge);
+        self.expand_docked_window(app, window_label, edge);
     }
 
-    /// Expands all currently hidden docked notes (e.g. when user clicks "Show All Notes" in tray).
+    /// Expands all currently hidden docked windows (e.g. when user clicks "Show All Notes" in tray).
     pub fn expand_all_docked(&self, app: &AppHandle) {
         let targets: Vec<(String, DockEdge)> = self
             .inner
@@ -1370,9 +1570,9 @@ impl DockManager {
             .map(|g| {
                 g.windows
                     .iter()
-                    .filter_map(|(id, rt)| {
+                    .filter_map(|(label, rt)| {
                         if rt.visual_state == DockVisualState::Hidden {
-                            rt.dock_edge.map(|e| (id.clone(), e))
+                            rt.dock_edge.map(|e| (label.clone(), e))
                         } else {
                             None
                         }
@@ -1381,21 +1581,21 @@ impl DockManager {
             })
             .unwrap_or_default();
 
-        for (note_id, edge) in targets {
-            self.expand_docked_window(app, &note_id, edge);
+        for (window_label, edge) in targets {
+            self.expand_docked_window(app, &window_label, edge);
         }
     }
 
     /// Transitions a docked window into the hidden bookmark-tag state without altering its
     /// true `expanded_rect` or `.daynote/meta.json` coordinates.
-    fn hide_docked_window(&self, app: &AppHandle, note_id: &str, edge: DockEdge) {
-        let label = window_label_for_note(note_id);
-        let Some(win) = app.get_webview_window(&label) else {
+    fn hide_docked_window(&self, app: &AppHandle, window_label: &str, edge: DockEdge) {
+        let Some(win) = app.get_webview_window(window_label) else {
             return;
         };
         let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
             return;
         };
+        self.set_scale_factor(window_label, scale);
 
         let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
         let current_exp = RectPx {
@@ -1409,7 +1609,7 @@ impl DockManager {
         {
             let _ = scale;
             let transitioned = if let Ok(mut guard) = self.inner.lock() {
-                if let Some(rt) = guard.windows.get_mut(note_id) {
+                if let Some(rt) = guard.windows.get_mut(window_label) {
                     if rt.dock_edge == Some(edge) {
                         if rt.visual_state != DockVisualState::Hidden || rt.expanded_rect.is_none()
                         {
@@ -1420,6 +1620,7 @@ impl DockManager {
                         rt.visual_state = DockVisualState::Hidden;
                         rt.applied_clip_rect = None;
                         rt.last_user_move_at = None;
+                        rt.latest_moved_pos = None;
                         rt.mouse_left_at = None;
                         rt.hover_entered_at = None;
                         rt.ignore_moved_until =
@@ -1443,7 +1644,7 @@ impl DockManager {
         #[cfg(not(target_os = "windows"))]
         {
             if let Ok(mut guard) = self.inner.lock() {
-                if let Some(rt) = guard.windows.get_mut(note_id) {
+                if let Some(rt) = guard.windows.get_mut(window_label) {
                     if rt.dock_edge != Some(edge) {
                         return;
                     }
@@ -1456,27 +1657,27 @@ impl DockManager {
             let peek_strip = self.peek_strip_logical();
             let (hx, hy) =
                 compute_hidden_position_with_peek(current_exp, work_rect, edge, scale, peek_strip);
-            self.animate_to(app, note_id, hx, hy, Some(edge), DockVisualState::Hidden);
+            self.animate_to(app, window_label, hx, hy, Some(edge), DockVisualState::Hidden);
             self.recompute_stagger_slots(app, Some(edge));
         }
     }
 
     /// Transitions a hidden docked window back to `Expanded`, clearing any Win32 clip region
     /// first and restoring its exact `expanded_rect`.
-    fn expand_docked_window(&self, app: &AppHandle, note_id: &str, edge: DockEdge) {
-        let label = window_label_for_note(note_id);
-        let Some(win) = app.get_webview_window(&label) else {
+    fn expand_docked_window(&self, app: &AppHandle, window_label: &str, edge: DockEdge) {
+        let Some(win) = app.get_webview_window(window_label) else {
             return;
         };
-        let Some((win_rect, work_rect, _scale)) = read_window_and_work_area(&win) else {
+        let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
             return;
         };
+        self.set_scale_factor(window_label, scale);
 
         let saved_exp = self
             .inner
             .lock()
             .ok()
-            .and_then(|g| g.windows.get(note_id).and_then(|rt| rt.expanded_rect));
+            .and_then(|g| g.windows.get(window_label).and_then(|rt| rt.expanded_rect));
         let base_rect = saved_exp
             .map(|exp| RectPx {
                 x: exp.x,
@@ -1496,8 +1697,8 @@ impl DockManager {
         #[cfg(target_os = "windows")]
         {
             let now = Instant::now();
-            let auto_hide_paused = if let Ok(mut guard) = self.inner.lock() {
-                let Some(rt) = guard.windows.get_mut(note_id) else {
+            let (auto_hide_paused, active_note_id) = if let Ok(mut guard) = self.inner.lock() {
+                let Some(rt) = guard.windows.get_mut(window_label) else {
                     return;
                 };
                 if rt.dock_edge != Some(edge) {
@@ -1510,10 +1711,11 @@ impl DockManager {
                 rt.handle_metrics = None;
                 rt.applied_clip_rect = None;
                 rt.last_user_move_at = None;
+                rt.latest_moved_pos = None;
                 rt.mouse_left_at = None;
                 rt.hover_entered_at = None;
                 rt.ignore_moved_until = Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
-                rt.auto_hide_paused
+                (rt.auto_hide_paused, rt.active_note_id.clone())
             } else {
                 return;
             };
@@ -1524,10 +1726,11 @@ impl DockManager {
                 let _ = win.set_position(PhysicalPosition::new(ex, ey));
             }
             let _ = app.emit_to(
-                &label,
+                window_label,
                 DOCK_STATE_EVENT,
                 DockStatePayload {
-                    note_id: note_id.to_string(),
+                    window_label: window_label.to_string(),
+                    note_id: active_note_id,
                     dock_edge: Some(edge),
                     visual_state: DockVisualState::Expanded,
                     auto_hide_paused,
@@ -1538,7 +1741,7 @@ impl DockManager {
             );
             if let Some(updated_rect) = read_window_rect(&win) {
                 if let Ok(mut guard) = self.inner.lock() {
-                    if let Some(rt) = guard.windows.get_mut(note_id) {
+                    if let Some(rt) = guard.windows.get_mut(window_label) {
                         if rt.visual_state == DockVisualState::Expanded {
                             rt.last_known_rect = Some(updated_rect);
                         }
@@ -1552,14 +1755,14 @@ impl DockManager {
         {
             platform::set_window_clip_rect(&win, None);
             if let Ok(mut guard) = self.inner.lock() {
-                if let Some(rt) = guard.windows.get_mut(note_id) {
+                if let Some(rt) = guard.windows.get_mut(window_label) {
                     rt.expanded_rect = Some(target_exp);
                     rt.handle_metrics = None;
                     rt.applied_clip_rect = None;
                     rt.hover_entered_at = None;
                 }
             }
-            self.animate_to(app, note_id, ex, ey, Some(edge), DockVisualState::Expanded);
+            self.animate_to(app, window_label, ex, ey, Some(edge), DockVisualState::Expanded);
             self.recompute_stagger_slots(app, Some(edge));
         }
     }
@@ -1573,7 +1776,7 @@ impl DockManager {
                 let list: Vec<(String, DockEdge, DockVisualState, Option<RectPx>)> = guard
                     .windows
                     .iter()
-                    .filter_map(|(id, rt)| {
+                    .filter_map(|(label, rt)| {
                         let edge = rt.dock_edge?;
                         if !rt.revealed {
                             return None;
@@ -1583,7 +1786,7 @@ impl DockManager {
                                 return None;
                             }
                         }
-                        Some((id.clone(), edge, rt.visual_state, rt.expanded_rect))
+                        Some((label.clone(), edge, rt.visual_state, rt.expanded_rect))
                     })
                     .collect();
                 (guard.peek_strip_logical, guard.handle_length_logical, list)
@@ -1596,7 +1799,7 @@ impl DockManager {
         }
 
         struct DockedEntry {
-            note_id: String,
+            window_label: String,
             win: WebviewWindow,
             win_rect: RectPx,
             exp_rect: RectPx,
@@ -1608,9 +1811,8 @@ impl DockManager {
         let mut groups: HashMap<(RectPx, u8), (RectPx, DockEdge, f64, Vec<DockedEntry>)> =
             HashMap::new();
 
-        for (note_id, edge, visual_state, saved_exp) in candidates {
-            let label = window_label_for_note(&note_id);
-            let Some(win) = app.get_webview_window(&label) else {
+        for (window_label, edge, visual_state, saved_exp) in candidates {
+            let Some(win) = app.get_webview_window(&window_label) else {
                 continue;
             };
             let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
@@ -1645,7 +1847,7 @@ impl DockManager {
                 .or_insert_with(|| (work_rect, edge, scale, Vec::new()))
                 .3
                 .push(DockedEntry {
-                    note_id,
+                    window_label,
                     win,
                     win_rect,
                     exp_rect,
@@ -1659,7 +1861,7 @@ impl DockManager {
         for (_key, (work_rect, edge, group_scale, entries)) in groups {
             let items: Vec<(String, i32, i32)> = entries
                 .iter()
-                .map(|e| (e.note_id.clone(), e.pref_start, e.slot_len))
+                .map(|e| (e.window_label.clone(), e.pref_start, e.slot_len))
                 .collect();
             let work_bounds = match edge {
                 DockEdge::Left | DockEdge::Right => (work_rect.y, work_rect.bottom()),
@@ -1669,7 +1871,7 @@ impl DockManager {
             let slots = compute_staggered_handle_slots(&items, work_bounds, gap);
 
             for entry in entries {
-                let Some(&slot_start) = slots.get(&entry.note_id) else {
+                let Some(&slot_start) = slots.get(&entry.window_label) else {
                     continue;
                 };
                 let geom = compute_tag_clip_geometry(
@@ -1687,8 +1889,8 @@ impl DockManager {
                     geom.handle_thickness,
                 );
 
-                let apply_info: Option<bool> = if let Ok(mut guard) = self.inner.lock() {
-                    if let Some(rt) = guard.windows.get_mut(&entry.note_id) {
+                let apply_info: Option<(bool, String)> = if let Ok(mut guard) = self.inner.lock() {
+                    if let Some(rt) = guard.windows.get_mut(&entry.window_label) {
                         if rt.dock_edge != Some(edge) {
                             None
                         } else {
@@ -1696,6 +1898,7 @@ impl DockManager {
                             let prev_metrics = rt.handle_metrics;
                             let prev_clip = rt.applied_clip_rect;
                             rt.handle_slot = Some((slot_start, entry.slot_len));
+                            rt.last_scale_factor = entry.scale;
                             if rt.visual_state != DockVisualState::Hidden
                                 || rt.expanded_rect.is_none()
                             {
@@ -1728,7 +1931,7 @@ impl DockManager {
                                     rt.ignore_moved_until = Some(
                                         now + Duration::from_millis(POST_ANIM_IGNORE_MS),
                                     );
-                                    Some(rt.auto_hide_paused)
+                                    Some((rt.auto_hide_paused, rt.active_note_id.clone()))
                                 } else {
                                     None
                                 }
@@ -1743,16 +1946,16 @@ impl DockManager {
                     None
                 };
 
-                let Some(auto_hide_paused) = apply_info else {
+                let Some((auto_hide_paused, active_note_id)) = apply_info else {
                     continue;
                 };
 
-                let label = window_label_for_note(&entry.note_id);
                 let _ = app.emit_to(
-                    &label,
+                    &entry.window_label,
                     DOCK_STATE_EVENT,
                     DockStatePayload {
-                        note_id: entry.note_id.clone(),
+                        window_label: entry.window_label.clone(),
+                        note_id: active_note_id,
                         dock_edge: Some(edge),
                         visual_state: DockVisualState::Hidden,
                         auto_hide_paused,
@@ -1789,7 +1992,7 @@ impl DockManager {
                 // Read geometry outside the mutex to prevent lock-order deadlocks.
                 if let Some(updated_rect) = read_window_rect(&entry.win) {
                     if let Ok(mut guard) = self.inner.lock() {
-                        if let Some(rt) = guard.windows.get_mut(&entry.note_id) {
+                        if let Some(rt) = guard.windows.get_mut(&entry.window_label) {
                             if rt.visual_state == DockVisualState::Hidden {
                                 rt.last_known_rect = Some(updated_rect);
                             }
@@ -1806,14 +2009,13 @@ impl DockManager {
     fn animate_to(
         &self,
         app: &AppHandle,
-        note_id: &str,
+        window_label: &str,
         target_x: i32,
         target_y: i32,
         dock_edge: Option<DockEdge>,
         target_state: DockVisualState,
     ) {
-        let label = window_label_for_note(note_id);
-        let Some(win) = app.get_webview_window(&label) else {
+        let Some(win) = app.get_webview_window(window_label) else {
             return;
         };
         if target_state != DockVisualState::Hidden {
@@ -1823,11 +2025,11 @@ impl DockManager {
             return;
         };
 
-        let (my_gen, auto_hide_paused, metrics) = {
+        let (my_gen, auto_hide_paused, metrics, active_note_id) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
-            let Some(rt) = guard.windows.get_mut(note_id) else {
+            let Some(rt) = guard.windows.get_mut(window_label) else {
                 return;
             };
             rt.anim_gen = rt.anim_gen.wrapping_add(1);
@@ -1844,6 +2046,7 @@ impl DockManager {
                 rt.applied_clip_rect = None;
             }
             rt.last_user_move_at = None;
+            rt.latest_moved_pos = None;
             rt.mouse_left_at = None;
             rt.hover_entered_at = None;
             let metrics = if target_state == DockVisualState::Hidden {
@@ -1851,7 +2054,12 @@ impl DockManager {
             } else {
                 None
             };
-            (rt.anim_gen, rt.auto_hide_paused, metrics)
+            (
+                rt.anim_gen,
+                rt.auto_hide_paused,
+                metrics,
+                rt.active_note_id.clone(),
+            )
         };
 
         let (handle_offset, handle_length, handle_thickness) = match metrics {
@@ -1859,10 +2067,11 @@ impl DockManager {
             None => (None, None, None),
         };
         let _ = app.emit_to(
-            &label,
+            window_label,
             DOCK_STATE_EVENT,
             DockStatePayload {
-                note_id: note_id.to_string(),
+                window_label: window_label.to_string(),
+                note_id: active_note_id,
                 dock_edge,
                 visual_state: target_state,
                 auto_hide_paused,
@@ -1873,7 +2082,7 @@ impl DockManager {
         );
 
         let inner = Arc::clone(&self.inner);
-        let note_id_owned = note_id.to_string();
+        let label_owned = window_label.to_string();
         let sx = start_pos.x as f64;
         let sy = start_pos.y as f64;
         let dx = target_x as f64 - sx;
@@ -1887,7 +2096,7 @@ impl DockManager {
                     let still_current = inner
                         .lock()
                         .ok()
-                        .and_then(|g| g.windows.get(&note_id_owned).map(|rt| rt.anim_gen == my_gen))
+                        .and_then(|g| g.windows.get(&label_owned).map(|rt| rt.anim_gen == my_gen))
                         .unwrap_or(false);
                     if !still_current {
                         return;
@@ -1904,10 +2113,11 @@ impl DockManager {
 
             let final_rect = read_window_rect(&win);
             if let Ok(mut guard) = inner.lock() {
-                if let Some(rt) = guard.windows.get_mut(&note_id_owned) {
+                if let Some(rt) = guard.windows.get_mut(&label_owned) {
                     if rt.anim_gen == my_gen {
                         rt.animating = false;
                         rt.last_user_move_at = None;
+                        rt.latest_moved_pos = None;
                         if let Some(r) = final_rect {
                             rt.last_known_rect = Some(r);
                             if rt.visual_state == DockVisualState::Expanded {
@@ -1923,7 +2133,8 @@ impl DockManager {
     }
 
     /// Starts the single background coordinator thread handling debounced geometry saves,
-    /// edge auto-dock/auto-detach, and cursor-proximity hover expand/auto-hide.
+    /// drag-to-merge titlebar overlap previews, edge auto-dock/auto-detach, and cursor-proximity
+    /// hover expand/auto-hide.
     pub fn start_coordinator(&self, app: AppHandle) {
         let manager = self.clone();
         let mut hidden_heal_states: HashMap<String, HiddenHealState> = HashMap::new();
@@ -1932,7 +2143,11 @@ impl DockManager {
             {
                 Ok(guard) => {
                     let active = guard.windows.values().any(|rt| {
-                        rt.revealed && (rt.dock_edge.is_some() || rt.last_user_move_at.is_some())
+                        rt.revealed
+                            && (rt.dock_edge.is_some()
+                                || rt.last_user_move_at.is_some()
+                                || rt.active_merge_target.is_some()
+                                || rt.latest_moved_pos.is_some())
                     });
                     let snap: Vec<(String, NoteWindowRuntime)> = guard
                         .windows
@@ -1957,22 +2172,164 @@ impl DockManager {
 
             let mouse_down = platform::is_primary_mouse_down();
             let now = Instant::now();
+
+            // 0. Mid-drag titlebar overlap detection & merge-on-drop (strictly using cached
+            //    `latest_moved_pos` / `last_known_rect` so we never deadlock on Win32 main thread).
+            if mouse_down {
+                let active_drag = snapshot
+                    .iter()
+                    .filter(|(_, rt)| {
+                        if !rt.revealed
+                            || rt.animating
+                            || rt.visual_state == DockVisualState::Hidden
+                        {
+                            return false;
+                        }
+                        let (Some(moved), Some(base)) = (rt.latest_moved_pos, rt.last_known_rect)
+                        else {
+                            return false;
+                        };
+                        let actually_moved =
+                            (moved.x - base.x).abs() > 2 || (moved.y - base.y).abs() > 2;
+                        let recently_resized = rt.last_resize_event_at.is_some_and(|t| {
+                            now.duration_since(t) <= Duration::from_millis(RESIZE_SUPPRESS_MERGE_MS)
+                        });
+                        actually_moved && !recently_resized
+                    })
+                    .max_by_key(|(_, rt)| rt.last_move_event_at);
+
+                if let Some((dragged_label, dragged_rt)) = active_drag {
+                    let moved = dragged_rt.latest_moved_pos.unwrap();
+                    let base = dragged_rt.last_known_rect.unwrap();
+                    let dragged_rect = RectPx {
+                        x: moved.x,
+                        y: moved.y,
+                        width: base.width,
+                        height: base.height,
+                    };
+                    let candidates: Vec<MergeCandidateRect> = snapshot
+                        .iter()
+                        .filter_map(|(other_label, other_rt)| {
+                            if other_label == dragged_label
+                                || !other_rt.revealed
+                                || other_rt.animating
+                                || other_rt.visual_state == DockVisualState::Hidden
+                            {
+                                return None;
+                            }
+                            if app.get_webview_window(other_label).is_none() {
+                                return None;
+                            }
+                            let rect = other_rt.last_known_rect?;
+                            Some(MergeCandidateRect {
+                                window_label: other_label.clone(),
+                                rect,
+                                scale: other_rt.last_scale_factor,
+                            })
+                        })
+                        .collect();
+
+                    let next_target = find_merge_target_window(
+                        dragged_label,
+                        dragged_rect,
+                        dragged_rt.last_scale_factor,
+                        &candidates,
+                    );
+
+                    if next_target != dragged_rt.active_merge_target {
+                        let prev_target = if let Ok(mut guard) = manager.inner.lock() {
+                            if let Some(entry) = guard.windows.get_mut(dragged_label) {
+                                let prev = entry.active_merge_target.take();
+                                entry.active_merge_target = next_target.clone();
+                                prev
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
+                        if let Some(prev) = prev_target {
+                            let _ = app.emit_to(
+                                &prev,
+                                MERGE_PREVIEW_EVENT,
+                                MergePreviewPayload {
+                                    active: false,
+                                    incoming_count: 0,
+                                },
+                            );
+                        }
+                        if let Some(next) = next_target {
+                            let _ = app.emit_to(
+                                &next,
+                                MERGE_PREVIEW_EVENT,
+                                MergePreviewPayload {
+                                    active: true,
+                                    incoming_count: dragged_rt.tab_count.max(1),
+                                },
+                            );
+                        }
+                    }
+                }
+            } else {
+                // Mouse released: if any dragged window had an active merge target, merge
+                // immediately BEFORE debounced auto-dock (`detect_snap_edge`) can trigger!
+                let mut merged_any = false;
+                for (dragged_label, rt) in &snapshot {
+                    if rt.active_merge_target.is_none() {
+                        continue;
+                    }
+                    let claimed_target = if let Ok(mut guard) = manager.inner.lock() {
+                        if let Some(entry) = guard.windows.get_mut(dragged_label) {
+                            let target = entry.active_merge_target.take();
+                            entry.latest_moved_pos = None;
+                            entry.last_user_move_at = None;
+                            target
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some(target_label) = claimed_target {
+                        let _ = app.emit_to(
+                            &target_label,
+                            MERGE_PREVIEW_EVENT,
+                            MergePreviewPayload {
+                                active: false,
+                                incoming_count: 0,
+                            },
+                        );
+                        let _ = crate::windows::merge_windows_into_target(
+                            &app,
+                            &target_label,
+                            dragged_label,
+                        );
+                        merged_any = true;
+                    }
+                }
+                if merged_any {
+                    thread::sleep(Duration::from_millis(ACTIVE_POLL_MS));
+                    continue;
+                }
+            }
+
             let cursor = app.cursor_position().ok();
 
-            for (note_id, rt) in snapshot {
+            for (window_label, rt) in snapshot {
                 if rt.animating || !rt.revealed {
                     continue;
                 }
-                let label = window_label_for_note(&note_id);
-                let Some(win) = app.get_webview_window(&label) else {
-                    hidden_heal_states.remove(&note_id);
+                let Some(win) = app.get_webview_window(&window_label) else {
+                    hidden_heal_states.remove(&window_label);
                     continue;
                 };
-                if win.is_minimized().unwrap_or(false) {
+                if !mouse_down && win.is_minimized().unwrap_or(false) {
                     continue;
                 }
                 if rt.visual_state != DockVisualState::Hidden {
-                    hidden_heal_states.remove(&note_id);
+                    hidden_heal_states.remove(&window_label);
                 }
 
                 // 1. Handle debounced post-move / post-resize geometry save & auto-snap/detach
@@ -1984,13 +2341,14 @@ impl DockManager {
                                 .lock()
                                 .ok()
                                 .map(|mut guard| {
-                                    if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                    if let Some(entry) = guard.windows.get_mut(&window_label) {
                                         if entry.last_user_move_at == Some(moved_at)
                                             && entry.revealed
                                             && !entry.animating
                                             && entry.visual_state != DockVisualState::Hidden
                                         {
                                             entry.last_user_move_at = None;
+                                            entry.latest_moved_pos = None;
                                             return true;
                                         }
                                     }
@@ -1998,7 +2356,7 @@ impl DockManager {
                                 })
                                 .unwrap_or(false);
                             if claimed {
-                                manager.handle_settled_geometry(&app, &win, &note_id, &rt);
+                                manager.handle_settled_geometry(&app, &win, &window_label, &rt);
                                 continue;
                             }
                         }
@@ -2009,9 +2367,14 @@ impl DockManager {
                 let Some(edge) = rt.dock_edge else {
                     continue;
                 };
+                // Skip blocking Win32 geometry queries while dragging.
+                if mouse_down {
+                    continue;
+                }
                 let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
                     continue;
                 };
+                manager.set_scale_factor(&window_label, scale);
 
                 let exp_rect = rt
                     .expanded_rect
@@ -2059,12 +2422,12 @@ impl DockManager {
                     };
 
                     if is_hidden_position_drifted(win_rect, expected_hx, expected_hy, scale) {
-                        let previous_heal = hidden_heal_states.get(&note_id).copied();
+                        let previous_heal = hidden_heal_states.get(&window_label).copied();
                         let can_attempt = previous_heal
                             .map_or(true, |state| now >= state.next_attempt_at);
                         if can_attempt {
                             let still_hidden = if let Ok(mut guard) = manager.inner.lock() {
-                                if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                if let Some(entry) = guard.windows.get_mut(&window_label) {
                                     if entry.revealed
                                         && !entry.animating
                                         && entry.visual_state == DockVisualState::Hidden
@@ -2083,7 +2446,7 @@ impl DockManager {
                                 false
                             };
                             if !still_hidden {
-                                hidden_heal_states.remove(&note_id);
+                                hidden_heal_states.remove(&window_label);
                                 continue;
                             }
                             let _ =
@@ -2106,7 +2469,7 @@ impl DockManager {
                             let attempts = previous_heal
                                 .map_or(1, |state| state.attempts.saturating_add(1));
                             hidden_heal_states.insert(
-                                note_id.clone(),
+                                window_label.clone(),
                                 HiddenHealState {
                                     attempts,
                                     next_attempt_at: now
@@ -2123,7 +2486,7 @@ impl DockManager {
                             // event loop, whose move/resize callbacks lock `inner`.
                             if let Some(updated_rect) = read_window_rect(&win) {
                                 if let Ok(mut guard) = manager.inner.lock() {
-                                    if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                    if let Some(entry) = guard.windows.get_mut(&window_label) {
                                         entry.last_known_rect = Some(updated_rect);
                                     }
                                 }
@@ -2131,7 +2494,7 @@ impl DockManager {
                             continue;
                         }
                     } else {
-                        hidden_heal_states.remove(&note_id);
+                        hidden_heal_states.remove(&window_label);
                     }
                 }
 
@@ -2157,7 +2520,7 @@ impl DockManager {
                                 Some(t) => t,
                                 None => {
                                     if let Ok(mut guard) = manager.inner.lock() {
-                                        if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                        if let Some(entry) = guard.windows.get_mut(&window_label) {
                                             entry.hover_entered_at = Some(now);
                                         }
                                     }
@@ -2167,11 +2530,11 @@ impl DockManager {
                             if now.duration_since(entered_at)
                                 >= Duration::from_millis(HOVER_EXPAND_DEBOUNCE_MS)
                             {
-                                manager.expand_docked_window(&app, &note_id, edge);
+                                manager.expand_docked_window(&app, &window_label, edge);
                             }
                         } else if rt.hover_entered_at.is_some() {
                             if let Ok(mut guard) = manager.inner.lock() {
-                                if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                if let Some(entry) = guard.windows.get_mut(&window_label) {
                                     entry.hover_entered_at = None;
                                 }
                             }
@@ -2195,7 +2558,7 @@ impl DockManager {
                         if keep_open {
                             if rt.mouse_left_at.is_some() {
                                 if let Ok(mut guard) = manager.inner.lock() {
-                                    if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                    if let Some(entry) = guard.windows.get_mut(&window_label) {
                                         entry.mouse_left_at = None;
                                     }
                                 }
@@ -2205,7 +2568,7 @@ impl DockManager {
                                 Some(t) => t,
                                 None => {
                                     if let Ok(mut guard) = manager.inner.lock() {
-                                        if let Some(entry) = guard.windows.get_mut(&note_id) {
+                                        if let Some(entry) = guard.windows.get_mut(&window_label) {
                                             entry.mouse_left_at = Some(now);
                                         }
                                     }
@@ -2215,7 +2578,7 @@ impl DockManager {
                             if now.duration_since(left_at)
                                 >= Duration::from_millis(HIDE_LEAVE_DELAY_MS)
                             {
-                                manager.hide_docked_window(&app, &note_id, edge);
+                                manager.hide_docked_window(&app, &window_label, edge);
                             }
                         }
                     }
@@ -2231,21 +2594,21 @@ impl DockManager {
         &self,
         app: &AppHandle,
         win: &WebviewWindow,
-        note_id: &str,
+        window_label: &str,
         rt: &NoteWindowRuntime,
     ) {
         let Some((win_rect, work_rect, scale)) = read_window_and_work_area(win) else {
             return;
         };
+        self.set_scale_factor(window_label, scale);
         let all_monitors = read_all_monitor_work_areas(app);
-        let label = window_label_for_note(note_id);
 
         if let Some(edge) = rt.dock_edge {
             if should_detach_dock(win_rect, work_rect, edge, scale) {
                 // User dragged the docked window away from the screen edge -> auto-undock.
                 platform::set_window_clip_rect(win, None);
-                let latest_pinned = if let Ok(mut guard) = self.inner.lock() {
-                    if let Some(entry) = guard.windows.get_mut(note_id) {
+                let (latest_pinned, active_note_id) = if let Ok(mut guard) = self.inner.lock() {
+                    if let Some(entry) = guard.windows.get_mut(window_label) {
                         entry.dock_edge = None;
                         entry.visual_state = DockVisualState::Normal;
                         entry.auto_hide_paused = false;
@@ -2256,17 +2619,18 @@ impl DockManager {
                         entry.mouse_left_at = None;
                         entry.hover_entered_at = None;
                         entry.last_known_rect = Some(win_rect);
-                        entry.pinned
+                        entry.latest_moved_pos = None;
+                        (entry.pinned, entry.active_note_id.clone())
                     } else {
-                        rt.pinned
+                        (rt.pinned, rt.active_note_id.clone())
                     }
                 } else {
-                    rt.pinned
+                    (rt.pinned, rt.active_note_id.clone())
                 };
-                self.sync_effective_topmost(note_id, win, latest_pinned);
+                self.sync_effective_topmost(window_label, win, latest_pinned);
                 persist_geometry_and_dock(
                     app,
-                    note_id,
+                    window_label,
                     win_rect.x,
                     win_rect.y,
                     win_rect,
@@ -2274,10 +2638,11 @@ impl DockManager {
                     None,
                 );
                 let _ = app.emit_to(
-                    &label,
+                    window_label,
                     DOCK_STATE_EVENT,
                     DockStatePayload {
-                        note_id: note_id.to_string(),
+                        window_label: window_label.to_string(),
+                        note_id: active_note_id,
                         dock_edge: None,
                         visual_state: DockVisualState::Normal,
                         auto_hide_paused: false,
@@ -2298,20 +2663,28 @@ impl DockManager {
                 };
                 if (ex - win_rect.x).abs() > 1 || (ey - win_rect.y).abs() > 1 {
                     if let Ok(mut guard) = self.inner.lock() {
-                        if let Some(entry) = guard.windows.get_mut(note_id) {
+                        if let Some(entry) = guard.windows.get_mut(window_label) {
                             entry.expanded_rect = Some(exp_rect);
                         }
                     }
-                    self.animate_to(app, note_id, ex, ey, Some(edge), DockVisualState::Expanded);
+                    self.animate_to(
+                        app,
+                        window_label,
+                        ex,
+                        ey,
+                        Some(edge),
+                        DockVisualState::Expanded,
+                    );
                 } else if let Ok(mut guard) = self.inner.lock() {
-                    if let Some(entry) = guard.windows.get_mut(note_id) {
+                    if let Some(entry) = guard.windows.get_mut(window_label) {
                         entry.last_known_rect = Some(win_rect);
+                        entry.latest_moved_pos = None;
                         entry.expanded_rect = Some(exp_rect);
                     }
                 }
                 persist_geometry_and_dock(
                     app,
-                    note_id,
+                    window_label,
                     ex,
                     ey,
                     win_rect,
@@ -2333,22 +2706,30 @@ impl DockManager {
                 height: win_rect.height,
             };
             if let Ok(mut guard) = self.inner.lock() {
-                if let Some(entry) = guard.windows.get_mut(note_id) {
+                if let Some(entry) = guard.windows.get_mut(window_label) {
                     entry.expanded_rect = Some(exp_rect);
                 }
             }
-            self.sync_effective_topmost(note_id, win, true);
-            persist_geometry_and_dock(app, note_id, ex, ey, win_rect, scale, Some(edge));
-            self.animate_to(app, note_id, ex, ey, Some(edge), DockVisualState::Expanded);
+            self.sync_effective_topmost(window_label, win, true);
+            persist_geometry_and_dock(app, window_label, ex, ey, win_rect, scale, Some(edge));
+            self.animate_to(
+                app,
+                window_label,
+                ex,
+                ey,
+                Some(edge),
+                DockVisualState::Expanded,
+            );
             self.recompute_stagger_slots(app, Some(edge));
         } else {
             // Normal window move/resize -> persist logical geometry and update baseline rect.
             if let Ok(mut guard) = self.inner.lock() {
-                if let Some(entry) = guard.windows.get_mut(note_id) {
+                if let Some(entry) = guard.windows.get_mut(window_label) {
                     entry.last_known_rect = Some(win_rect);
+                    entry.latest_moved_pos = None;
                 }
             }
-            persist_normal_geometry(app, note_id, win_rect, scale, rt.collapsed);
+            persist_normal_geometry(app, window_label, win_rect, scale, rt.collapsed);
         }
     }
 }
@@ -2400,7 +2781,7 @@ pub fn read_all_monitor_work_areas(app: &AppHandle) -> Vec<RectPx> {
 
 fn persist_normal_geometry(
     app: &AppHandle,
-    note_id: &str,
+    window_label: &str,
     win_rect: RectPx,
     scale: f64,
     collapsed: bool,
@@ -2414,15 +2795,41 @@ fn persist_normal_geometry(
         Some((win_rect.height as f64 / scale).round().max(180.0))
     };
 
+    let Some(host) = app
+        .try_state::<WindowRegistry>()
+        .and_then(|reg| reg.host_for_label(window_label))
+    else {
+        return;
+    };
+
     let state = app.state::<AppState>();
     if let Ok(store) = state.store.lock() {
-        let _ = store.update_geometry(note_id, lx, ly, lw, lh);
+        match host {
+            WindowHost::Single(note_id) => {
+                let _ = store.set_geometry(&note_id, lx, ly, lw, lh);
+            }
+            WindowHost::Group(group_id) => {
+                if let Some(height) = lh {
+                    let _ = store.set_tab_group_geometry(&group_id, lx, ly, lw, height);
+                } else {
+                    let _ = store.patch_tab_group(
+                        &group_id,
+                        TabGroupPatch {
+                            x: Some(lx),
+                            y: Some(ly),
+                            width: Some(lw),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
     };
 }
 
 fn persist_geometry_and_dock(
     app: &AppHandle,
-    note_id: &str,
+    window_label: &str,
     phys_x: i32,
     phys_y: i32,
     win_rect: RectPx,
@@ -2434,7 +2841,7 @@ fn persist_geometry_and_dock(
         .inner
         .lock()
         .ok()
-        .and_then(|g| g.windows.get(note_id).map(|rt| rt.collapsed))
+        .and_then(|g| g.windows.get(window_label).map(|rt| rt.collapsed))
         .unwrap_or(false);
 
     let lx = (phys_x as f64 / scale).round();
@@ -2446,10 +2853,37 @@ fn persist_geometry_and_dock(
         Some((win_rect.height as f64 / scale).round().max(180.0))
     };
 
+    let Some(host) = app
+        .try_state::<WindowRegistry>()
+        .and_then(|reg| reg.host_for_label(window_label))
+    else {
+        return;
+    };
+
     let state = app.state::<AppState>();
     if let Ok(store) = state.store.lock() {
-        let _ = store.update_geometry(note_id, lx, ly, lw, lh);
-        let _ = store.set_dock_edge(note_id, dock_edge);
+        match host {
+            WindowHost::Single(note_id) => {
+                let _ = store.set_geometry(&note_id, lx, ly, lw, lh);
+                let _ = store.set_dock_edge(&note_id, dock_edge);
+            }
+            WindowHost::Group(group_id) => {
+                if let Some(height) = lh {
+                    let _ = store.set_tab_group_geometry(&group_id, lx, ly, lw, height);
+                } else {
+                    let _ = store.patch_tab_group(
+                        &group_id,
+                        TabGroupPatch {
+                            x: Some(lx),
+                            y: Some(ly),
+                            width: Some(lw),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let _ = store.set_tab_group_dock_edge(&group_id, dock_edge);
+            }
+        }
     };
 }
 
@@ -2582,23 +3016,33 @@ mod tests {
             width: 320,
             height: 360,
         };
-        mgr.register_window("note-a", Some(DockEdge::Right), false, false, Some(rect_a));
-        mgr.register_window("note-b", None, false, false, Some(rect_b));
+        mgr.register_window(
+            "note-win-a",
+            "note-a",
+            1,
+            Some(DockEdge::Right),
+            false,
+            false,
+            Some(rect_a),
+        );
+        mgr.register_window("note-win-b", "note-b", 1, None, false, false, Some(rect_b));
 
-        assert!(!mgr.is_revealed("note-a"));
-        mgr.on_window_moved_or_resized("note-b");
+        assert!(!mgr.is_revealed("note-win-a"));
+        mgr.on_window_moved_or_resized("note-win-b");
         {
             let guard = mgr.inner.lock().unwrap();
-            assert!(guard.windows["note-b"].last_user_move_at.is_none());
+            assert!(guard.windows["note-win-b"].last_user_move_at.is_none());
         }
 
         // First mark_revealed returns true, second is idempotent false
-        assert!(mgr.mark_revealed("note-a", Some(rect_a)));
-        assert!(!mgr.mark_revealed("note-a", Some(rect_a)));
-        assert!(mgr.is_revealed("note-a"));
-        assert!(!mgr.is_revealed("note-b"));
+        assert!(mgr.mark_revealed("note-win-a", Some(rect_a), 1.0));
+        assert!(!mgr.mark_revealed("note-win-a", Some(rect_a), 1.0));
+        assert!(mgr.is_revealed("note-win-a"));
+        assert!(!mgr.is_revealed("note-win-b"));
 
-        let state_b = mgr.get_dock_state("note-b");
+        let state_b = mgr.get_dock_state("note-win-b");
+        assert_eq!(state_b.window_label, "note-win-b");
+        assert_eq!(state_b.note_id, "note-b");
         assert_eq!(state_b.dock_edge, None);
         assert_eq!(state_b.visual_state, DockVisualState::Normal);
     }
@@ -2985,15 +3429,31 @@ mod tests {
             width: 320,
             height: 360,
         };
-        mgr.register_window("note-docked", Some(DockEdge::Right), false, false, Some(rect));
-        mgr.register_window("note-normal", None, false, false, Some(rect));
+        mgr.register_window(
+            "note-win-docked",
+            "note-docked",
+            1,
+            Some(DockEdge::Right),
+            false,
+            false,
+            Some(rect),
+        );
+        mgr.register_window(
+            "note-win-normal",
+            "note-normal",
+            1,
+            None,
+            false,
+            false,
+            Some(rect),
+        );
 
-        let initial = mgr.get_dock_state("note-docked");
+        let initial = mgr.get_dock_state("note-win-docked");
         assert!(!initial.auto_hide_paused);
         assert_eq!(initial.visual_state, DockVisualState::Expanded);
 
         let toggled = mgr
-            .toggle_auto_hide_paused_state("note-docked")
+            .toggle_auto_hide_paused_state("note-win-docked")
             .expect("docked note should toggle");
         assert!(toggled.auto_hide_paused);
         assert_eq!(toggled.dock_edge, Some(DockEdge::Right));
@@ -3001,23 +3461,23 @@ mod tests {
         assert!(!should_expand_after_pause_toggle(&toggled));
 
         let toggled_off = mgr
-            .toggle_auto_hide_paused_state("note-docked")
+            .toggle_auto_hide_paused_state("note-win-docked")
             .expect("docked note should toggle off");
         assert!(!toggled_off.auto_hide_paused);
 
-        assert!(mgr.toggle_auto_hide_paused_state("note-normal").is_none());
-        let normal = mgr.get_dock_state("note-normal");
+        assert!(mgr.toggle_auto_hide_paused_state("note-win-normal").is_none());
+        let normal = mgr.get_dock_state("note-win-normal");
         assert!(!normal.auto_hide_paused);
         assert_eq!(normal.dock_edge, None);
 
         // Hidden paused note requests expansion without mutating the expanded flag logic.
         {
             let mut guard = mgr.inner.lock().unwrap();
-            let rt = guard.windows.get_mut("note-docked").unwrap();
+            let rt = guard.windows.get_mut("note-win-docked").unwrap();
             rt.visual_state = DockVisualState::Hidden;
         }
         let hidden_toggled = mgr
-            .toggle_auto_hide_paused_state("note-docked")
+            .toggle_auto_hide_paused_state("note-win-docked")
             .expect("hidden docked note should toggle");
         assert!(hidden_toggled.auto_hide_paused);
         assert_eq!(hidden_toggled.visual_state, DockVisualState::Hidden);
@@ -3090,5 +3550,95 @@ mod tests {
             height: 360,
         };
         assert!(is_hidden_position_drifted(os_clamped_win, hx, hy, 1.0));
+    }
+
+    #[test]
+    fn find_merge_target_window_matches_header_bands_and_picks_largest_overlap() {
+        let target_a = MergeCandidateRect {
+            window_label: "note-win-a".to_string(),
+            rect: RectPx {
+                x: 100,
+                y: 100,
+                width: 320,
+                height: 360,
+            },
+            scale: 1.0,
+        };
+        let target_b = MergeCandidateRect {
+            window_label: "note-win-b".to_string(),
+            rect: RectPx {
+                x: 340,
+                y: 100,
+                width: 320,
+                height: 360,
+            },
+            scale: 1.0,
+        };
+        let candidates = vec![target_a.clone(), target_b.clone()];
+
+        // Body-only overlap (dragged header is below target headers at y=160) -> no merge.
+        let body_only = RectPx {
+            x: 120,
+            y: 160,
+            width: 320,
+            height: 360,
+        };
+        assert_eq!(
+            find_merge_target_window("note-win-drag", body_only, 1.0, &candidates),
+            None
+        );
+
+        // Overlaps target_a's header only -> picks target_a.
+        let over_a = RectPx {
+            x: 110,
+            y: 120,
+            width: 320,
+            height: 360,
+        };
+        // Note: over_a spans x=[110..430]: overlaps target_a [100..420] by 310px, target_b [340..660] by 90px.
+        assert_eq!(
+            find_merge_target_window("note-win-drag", over_a, 1.0, &candidates).as_deref(),
+            Some("note-win-a")
+        );
+
+        // Overlaps target_b more strongly -> picks target_b.
+        let over_b = RectPx {
+            x: 360,
+            y: 110,
+            width: 320,
+            height: 360,
+        };
+        assert_eq!(
+            find_merge_target_window("note-win-drag", over_b, 1.0, &candidates).as_deref(),
+            Some("note-win-b")
+        );
+
+        // Never merges with itself.
+        assert_eq!(
+            find_merge_target_window("note-win-a", target_a.rect, 1.0, &[target_a]),
+            None
+        );
+
+        // High-DPI scaling (1.5x -> header height = 66px): y=155 still overlaps target starting at y=100.
+        let hidpi_target = MergeCandidateRect {
+            window_label: "note-win-hidpi".to_string(),
+            rect: RectPx {
+                x: 200,
+                y: 100,
+                width: 480,
+                height: 540,
+            },
+            scale: 1.5,
+        };
+        let hidpi_drag = RectPx {
+            x: 220,
+            y: 155,
+            width: 480,
+            height: 540,
+        };
+        assert_eq!(
+            find_merge_target_window("note-win-drag", hidpi_drag, 1.5, &[hidpi_target]).as_deref(),
+            Some("note-win-hidpi")
+        );
     }
 }

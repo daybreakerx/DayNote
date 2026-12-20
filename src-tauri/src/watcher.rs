@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -9,8 +10,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::AppState;
-use crate::dock::DockManager;
-use crate::windows::{close_note_window, window_label_for_note};
+use crate::windows::{
+    close_window_by_label, emit_window_tabs_changed, WindowHost, WindowRegistry,
+};
 
 pub const NOTE_UPDATED_EVENT: &str = "daynote://note-updated";
 
@@ -163,7 +165,9 @@ fn debounce_worker(
 
 fn reconcile(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let (report, refreshed_notes) = {
+    let registry = app.state::<WindowRegistry>();
+
+    let (renamed_targets, content_targets, labels_to_close, mut tabs_to_refresh) = {
         let Ok(store) = state.store.lock() else {
             return;
         };
@@ -173,32 +177,94 @@ fn reconcile(app: &AppHandle) {
         if report.is_empty() {
             return;
         }
-        let mut refreshed = Vec::new();
-        for note_id in &report.content_changed {
-            if let Ok(note) = store.get_note(note_id) {
-                refreshed.push(note);
+
+        let mut renamed_targets = Vec::new();
+        for (note_id, new_title) in &report.renamed {
+            if let Some(label) = registry.find_label_for_note(note_id, &store) {
+                renamed_targets.push((label, note_id.clone(), new_title.clone()));
             }
         }
-        (report, refreshed)
+
+        let mut content_targets = Vec::new();
+        for note_id in &report.content_changed {
+            if let Ok(note) = store.get_note(note_id) {
+                if let Some(label) = registry.find_label_for_note(note_id, &store) {
+                    content_targets.push((label, note));
+                }
+            }
+        }
+
+        let existing_note_ids: HashSet<String> = store
+            .list_notes()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n| n.meta.id)
+            .collect();
+        let existing_groups = store.list_tab_groups().unwrap_or_default();
+
+        let mut labels_to_close: Vec<String> = Vec::new();
+        let mut tabs_to_refresh: HashSet<String> = HashSet::new();
+
+        for (label, host) in registry.all_entries() {
+            match host {
+                WindowHost::Single(note_id) => {
+                    if !existing_note_ids.contains(&note_id) {
+                        labels_to_close.push(label);
+                    }
+                }
+                WindowHost::Group(group_id) => {
+                    if let Some(group) = existing_groups.iter().find(|g| g.id == group_id) {
+                        let prev_members = registry.known_group_members(&group_id);
+                        if prev_members.as_ref() != Some(&group.note_ids)
+                            || !report.removed.is_empty()
+                        {
+                            registry.set_group_members(&group_id, group.note_ids.clone());
+                            tabs_to_refresh.insert(label);
+                        }
+                    } else {
+                        // Group was dissolved to 1 remaining note or lost all notes.
+                        let remaining: Vec<String> = registry
+                            .known_group_members(&group_id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|id| existing_note_ids.contains(id))
+                            .collect();
+                        registry.remove_group_members(&group_id);
+                        if remaining.len() == 1 {
+                            registry.set_host(&label, WindowHost::Single(remaining[0].clone()));
+                            tabs_to_refresh.insert(label);
+                        } else {
+                            labels_to_close.push(label);
+                        }
+                    }
+                }
+            }
+        }
+
+        (
+            renamed_targets,
+            content_targets,
+            labels_to_close,
+            tabs_to_refresh,
+        )
     };
 
-    for (note_id, new_title) in &report.renamed {
-        let label = window_label_for_note(note_id);
+    for (label, note_id, new_title) in renamed_targets {
         if app.get_webview_window(&label).is_some() {
             let _ = app.emit_to(
                 &label,
                 NOTE_UPDATED_EVENT,
                 NoteUpdatedPayload {
-                    note_id: note_id.clone(),
-                    title: new_title.clone(),
+                    note_id,
+                    title: new_title,
                     content: None,
                 },
             );
+            tabs_to_refresh.insert(label);
         }
     }
 
-    for note in refreshed_notes {
-        let label = window_label_for_note(&note.meta.id);
+    for (label, note) in content_targets {
         if app.get_webview_window(&label).is_some() {
             let _ = app.emit_to(
                 &label,
@@ -209,13 +275,19 @@ fn reconcile(app: &AppHandle) {
                     content: Some(note.content),
                 },
             );
+            tabs_to_refresh.insert(label);
         }
     }
 
-    let dock = app.state::<DockManager>();
-    for note_id in &report.removed {
-        dock.unregister_window_and_rebalance(app, note_id);
-        close_note_window(app, note_id);
+    let closed_set: HashSet<String> = labels_to_close.iter().cloned().collect();
+    for label in labels_to_close {
+        close_window_by_label(app, &label);
+    }
+
+    for label in tabs_to_refresh {
+        if !closed_set.contains(&label) && app.get_webview_window(&label).is_some() {
+            let _ = emit_window_tabs_changed(app, &label);
+        }
     }
 
     crate::tray::emit_tray_refresh(app);

@@ -11,9 +11,10 @@ use uuid::Uuid;
 use crate::error::CoreError;
 use crate::file_id::read_file_id;
 use crate::markdown::{content_hash, extract_legacy_daynote_frontmatter};
-use crate::meta_store::{atomic_write, MetaStore, NoteRecord};
+use crate::meta_store::{atomic_write, MetaDocument, MetaStore, NoteRecord};
 use crate::model::{
-    CreateNoteInput, DirectorySwitchMode, DockEdge, Note, NoteColor, NoteMeta, NotePatch,
+    CreateNoteInput, DetachTabOutcome, DirectorySwitchMode, DockEdge, Note, NoteColor, NoteMeta,
+    NotePatch, TabGroupMeta, TabGroupPatch,
 };
 
 const WELCOME_NOTE_TITLE: &str = "欢迎使用 DayNote";
@@ -78,16 +79,16 @@ impl NoteStore {
         MetaStore::new(&self.notes_dir)
     }
 
-    fn load_records(&self) -> Result<Vec<NoteRecord>, CoreError> {
-        let mut records = self.meta_store().load()?;
-        for record in &mut records {
+    fn load_document(&self) -> Result<MetaDocument, CoreError> {
+        let mut doc = self.meta_store().load_document()?;
+        for record in &mut doc.notes {
             normalize_record(record);
         }
-        Ok(records)
+        Ok(doc)
     }
 
-    fn save_records(&self, records: &[NoteRecord]) -> Result<(), CoreError> {
-        self.meta_store().save(records)
+    fn save_document(&self, doc: &MetaDocument) -> Result<(), CoreError> {
+        self.meta_store().save_document(doc)
     }
 
     fn scan_disk(&self) -> Result<Vec<DiskFile>, CoreError> {
@@ -144,7 +145,9 @@ impl NoteStore {
         fs::create_dir_all(&self.notes_dir)?;
         let meta_store = self.meta_store();
         let meta_existed = meta_store.exists();
-        let mut records = meta_store.load()?;
+        let doc = meta_store.load_document()?;
+        let mut records = doc.notes;
+        let mut groups = doc.groups;
         let mut dirty = !meta_existed;
         for record in &mut records {
             if normalize_record(record) {
@@ -354,8 +357,15 @@ impl NoteStore {
         }
         final_records.extend(added_records);
 
+        if normalize_groups(&mut final_records, &mut groups) {
+            dirty = true;
+        }
+
         if dirty {
-            meta_store.save(&final_records)?;
+            meta_store.save_document(&MetaDocument {
+                notes: final_records,
+                groups,
+            })?;
         }
         Ok(report)
     }
@@ -387,19 +397,19 @@ impl NoteStore {
         };
 
         let meta_store = self.meta_store();
-        let mut records = meta_store.load()?;
-        for record in &mut records {
+        let mut doc = meta_store.load_document()?;
+        for record in &mut doc.notes {
             normalize_record(record);
         }
 
-        let Some(pos) = records.iter().position(|record| {
+        let Some(pos) = doc.notes.iter().position(|record| {
             old_candidates
                 .iter()
                 .any(|candidate| candidate == &record.file_name)
         }) else {
             // The event may race with (or arrive after) a directory sync.
             let _ = self.sync_directory()?;
-            let synced = self.load_records()?;
+            let synced = self.load_document()?.notes;
             let new_candidates = if new_name.ends_with(".md") {
                 vec![new_name.clone()]
             } else {
@@ -420,7 +430,8 @@ impl NoteStore {
         };
 
         let new_title = title_from_file_name(&new_name);
-        if records
+        if doc
+            .notes
             .iter()
             .enumerate()
             .any(|(idx, record)| idx != pos && name_conflicts(&record.file_name, &new_name))
@@ -429,15 +440,15 @@ impl NoteStore {
         }
 
         let target_path = self.notes_dir.join(&new_name);
-        records[pos].file_name = new_name.clone();
-        records[pos].meta.title = new_title;
+        doc.notes[pos].file_name = new_name.clone();
+        doc.notes[pos].meta.title = new_title;
         if target_path.exists() {
-            records[pos].file_id = read_file_id(&target_path);
+            doc.notes[pos].file_id = read_file_id(&target_path);
         } else {
-            records[pos].file_id = None;
+            doc.notes[pos].file_id = None;
         }
-        let meta = records[pos].meta.clone();
-        meta_store.save(&records)?;
+        let meta = doc.notes[pos].meta.clone();
+        meta_store.save_document(&doc)?;
 
         match fs::read_to_string(&target_path) {
             Ok(content) => Ok(Some(Note { meta, content })),
@@ -448,7 +459,7 @@ impl NoteStore {
 
     pub fn list_notes(&self) -> Result<Vec<Note>, CoreError> {
         self.sync_directory()?;
-        let records = self.load_records()?;
+        let records = self.load_document()?.notes;
         let mut notes = Vec::with_capacity(records.len());
         for record in records {
             let path = self.notes_dir.join(&record.file_name);
@@ -467,7 +478,7 @@ impl NoteStore {
     pub fn get_note(&self, id: &str) -> Result<Note, CoreError> {
         validate_note_id(id)?;
         self.sync_directory()?;
-        let records = self.load_records()?;
+        let records = self.load_document()?.notes;
         let pos = find_record_index(&records, id)?;
         let record = &records[pos];
         let content = read_note_file(&self.notes_dir.join(&record.file_name), id)?;
@@ -480,13 +491,13 @@ impl NoteStore {
     pub fn create_note(&self, input: Option<CreateNoteInput>) -> Result<Note, CoreError> {
         let input = input.unwrap_or_default();
         self.sync_directory()?;
-        let mut records = self.load_records()?;
+        let mut doc = self.load_document()?;
 
         let title = match input.title.as_deref() {
             Some(title) => {
                 validate_title(title)?;
                 let file_name = format_file_name(title);
-                let duplicate = records.iter().any(|r| {
+                let duplicate = doc.notes.iter().any(|r| {
                     r.meta.title == title
                         || r.file_name == file_name
                         || name_conflicts(&r.meta.title, title)
@@ -497,7 +508,7 @@ impl NoteStore {
                 }
                 title.to_string()
             }
-            None => self.next_auto_title(&records),
+            None => self.next_auto_title(&doc.notes),
         };
 
         let id = Uuid::new_v4().to_string();
@@ -511,7 +522,8 @@ impl NoteStore {
         }
 
         if let Some(anchor_id) = input.anchor_note_id.as_deref() {
-            if let Some(anchor) = records
+            if let Some(anchor) = doc
+                .notes
                 .iter()
                 .find(|record| record.meta.id == anchor_id)
                 .map(|record| record.meta.clone())
@@ -568,13 +580,13 @@ impl NoteStore {
             meta: meta.clone(),
             content,
         };
-        records.push(NoteRecord {
+        doc.notes.push(NoteRecord {
             meta,
             file_name,
             file_id,
             content_hash: hash,
         });
-        self.save_records(&records)?;
+        self.save_document(&doc)?;
         Ok(note)
     }
 
@@ -600,7 +612,7 @@ impl NoteStore {
     pub fn save_note(&self, note: &Note) -> Result<Note, CoreError> {
         validate_note_id(&note.meta.id)?;
         self.sync_directory()?;
-        let mut records = self.load_records()?;
+        let mut doc = self.load_document()?;
         let title = if note.meta.title.is_empty() {
             note.meta.id.clone()
         } else {
@@ -609,9 +621,9 @@ impl NoteStore {
         validate_title(&title)?;
         let file_name = format_file_name(&title);
 
-        if let Some(pos) = records.iter().position(|r| r.meta.id == note.meta.id) {
-            let old_file_name = records[pos].file_name.clone();
-            if records.iter().enumerate().any(|(idx, record)| {
+        if let Some(pos) = doc.notes.iter().position(|r| r.meta.id == note.meta.id) {
+            let old_file_name = doc.notes[pos].file_name.clone();
+            if doc.notes.iter().enumerate().any(|(idx, record)| {
                 idx != pos
                     && (name_conflicts(&record.file_name, &file_name)
                         || name_conflicts(&record.meta.title, &title))
@@ -634,19 +646,19 @@ impl NoteStore {
             let new_file_id = read_file_id(&target_path);
             let mut new_meta = note.meta.clone();
             new_meta.title = title;
-            records[pos] = NoteRecord {
+            doc.notes[pos] = NoteRecord {
                 meta: new_meta.clone(),
                 file_name,
                 file_id: new_file_id,
                 content_hash: content_hash(&note.content),
             };
-            self.save_records(&records)?;
+            self.save_document(&doc)?;
             Ok(Note {
                 meta: new_meta,
                 content: note.content.clone(),
             })
         } else {
-            if records.iter().any(|record| {
+            if doc.notes.iter().any(|record| {
                 name_conflicts(&record.file_name, &file_name)
                     || name_conflicts(&record.meta.title, &title)
             }) || self.notes_dir.join(&file_name).exists()
@@ -658,13 +670,13 @@ impl NoteStore {
             let path = self.notes_dir.join(&file_name);
             atomic_write(&path, note.content.as_bytes())?;
             let new_file_id = read_file_id(&path);
-            records.push(NoteRecord {
+            doc.notes.push(NoteRecord {
                 meta: new_meta.clone(),
                 file_name,
                 file_id: new_file_id,
                 content_hash: content_hash(&note.content),
             });
-            self.save_records(&records)?;
+            self.save_document(&doc)?;
             Ok(Note {
                 meta: new_meta,
                 content: note.content.clone(),
@@ -677,9 +689,9 @@ impl NoteStore {
     pub fn patch_note(&self, id: &str, patch: NotePatch) -> Result<Note, CoreError> {
         validate_note_id(id)?;
         self.sync_directory()?;
-        let mut records = self.load_records()?;
-        let pos = find_record_index(&records, id)?;
-        let file_name = records[pos].file_name.clone();
+        let mut doc = self.load_document()?;
+        let pos = find_record_index(&doc.notes, id)?;
+        let file_name = doc.notes[pos].file_name.clone();
         let path = self.notes_dir.join(&file_name);
         let mut content = read_note_file(&path, id)?;
         let old_content = content.clone();
@@ -689,7 +701,7 @@ impl NoteStore {
         let content_changed = content != old_content;
 
         {
-            let meta = &mut records[pos].meta;
+            let meta = &mut doc.notes[pos].meta;
             if let Some(color) = patch.color {
                 meta.color = color;
             }
@@ -722,11 +734,11 @@ impl NoteStore {
 
         if content_changed {
             atomic_write(&path, content.as_bytes())?;
-            records[pos].content_hash = content_hash(&content);
-            records[pos].file_id = read_file_id(&path);
+            doc.notes[pos].content_hash = content_hash(&content);
+            doc.notes[pos].file_id = read_file_id(&path);
         }
-        let result_meta = records[pos].meta.clone();
-        self.save_records(&records)?;
+        let result_meta = doc.notes[pos].meta.clone();
+        self.save_document(&doc)?;
         Ok(Note {
             meta: result_meta,
             content,
@@ -739,20 +751,20 @@ impl NoteStore {
         validate_note_id(id)?;
         validate_title(new_title)?;
         self.sync_directory()?;
-        let mut records = self.load_records()?;
-        let pos = find_record_index(&records, id)?;
-        let old_title = records[pos].meta.title.clone();
-        let old_file_name = records[pos].file_name.clone();
+        let mut doc = self.load_document()?;
+        let pos = find_record_index(&doc.notes, id)?;
+        let old_title = doc.notes[pos].meta.title.clone();
+        let old_file_name = doc.notes[pos].file_name.clone();
         if new_title == old_title {
             let content = read_note_file(&self.notes_dir.join(&old_file_name), id)?;
             return Ok(Note {
-                meta: records[pos].meta.clone(),
+                meta: doc.notes[pos].meta.clone(),
                 content,
             });
         }
 
         let new_file_name = format_file_name(new_title);
-        if records.iter().enumerate().any(|(idx, record)| {
+        if doc.notes.iter().enumerate().any(|(idx, record)| {
             idx != pos
                 && (record.meta.title == new_title
                     || record.file_name == new_file_name
@@ -774,12 +786,12 @@ impl NoteStore {
         }
 
         self.rename_file_on_disk(&old_path, &new_path, case_only_change)?;
-        records[pos].file_name = new_file_name;
-        records[pos].meta.title = new_title.to_string();
-        records[pos].meta.updated_at = Utc::now();
-        records[pos].file_id = read_file_id(&new_path);
-        let meta = records[pos].meta.clone();
-        self.save_records(&records)?;
+        doc.notes[pos].file_name = new_file_name;
+        doc.notes[pos].meta.title = new_title.to_string();
+        doc.notes[pos].meta.updated_at = Utc::now();
+        doc.notes[pos].file_id = read_file_id(&new_path);
+        let meta = doc.notes[pos].meta.clone();
+        self.save_document(&doc)?;
         let content = read_note_file(&new_path, id)?;
         Ok(Note { meta, content })
     }
@@ -795,17 +807,17 @@ impl NoteStore {
     ) -> Result<Note, CoreError> {
         validate_note_id(id)?;
         self.sync_directory()?;
-        let mut records = self.load_records()?;
-        let pos = find_record_index(&records, id)?;
-        records[pos].meta.x = x;
-        records[pos].meta.y = y;
-        records[pos].meta.width = width;
+        let mut doc = self.load_document()?;
+        let pos = find_record_index(&doc.notes, id)?;
+        doc.notes[pos].meta.x = x;
+        doc.notes[pos].meta.y = y;
+        doc.notes[pos].meta.width = width;
         if let Some(height) = height {
-            records[pos].meta.height = height;
+            doc.notes[pos].meta.height = height;
         }
-        let meta = records[pos].meta.clone();
-        let file_name = records[pos].file_name.clone();
-        self.save_records(&records)?;
+        let meta = doc.notes[pos].meta.clone();
+        let file_name = doc.notes[pos].file_name.clone();
+        self.save_document(&doc)?;
         let content = read_note_file(&self.notes_dir.join(&file_name), id)?;
         Ok(Note { meta, content })
     }
@@ -830,12 +842,12 @@ impl NoteStore {
     ) -> Result<Note, CoreError> {
         validate_note_id(id)?;
         self.sync_directory()?;
-        let mut records = self.load_records()?;
-        let pos = find_record_index(&records, id)?;
-        records[pos].meta.dock_edge = dock_edge;
-        let meta = records[pos].meta.clone();
-        let file_name = records[pos].file_name.clone();
-        self.save_records(&records)?;
+        let mut doc = self.load_document()?;
+        let pos = find_record_index(&doc.notes, id)?;
+        doc.notes[pos].meta.dock_edge = dock_edge;
+        let meta = doc.notes[pos].meta.clone();
+        let file_name = doc.notes[pos].file_name.clone();
+        self.save_document(&doc)?;
         let content = read_note_file(&self.notes_dir.join(&file_name), id)?;
         Ok(Note { meta, content })
     }
@@ -843,9 +855,9 @@ impl NoteStore {
     pub fn delete_note(&self, id: &str) -> Result<(), CoreError> {
         validate_note_id(id)?;
         self.sync_directory()?;
-        let mut records = self.load_records()?;
-        let pos = find_record_index(&records, id)?;
-        let file_name = records[pos].file_name.clone();
+        let mut doc = self.load_document()?;
+        let pos = find_record_index(&doc.notes, id)?;
+        let file_name = doc.notes[pos].file_name.clone();
         let path = self.notes_dir.join(&file_name);
         if !path.exists() {
             return Err(CoreError::NotFound(id.to_string()));
@@ -857,8 +869,9 @@ impl NoteStore {
             }
             Err(err) => return Err(CoreError::Io(err)),
         }
-        records.remove(pos);
-        self.save_records(&records)?;
+        doc.notes.remove(pos);
+        normalize_groups(&mut doc.notes, &mut doc.groups);
+        self.save_document(&doc)?;
         Ok(())
     }
 
@@ -904,21 +917,24 @@ impl NoteStore {
             }
             DirectorySwitchMode::Migrate => {
                 self.sync_directory()?;
-                let source_records = self.load_records()?;
+                let source_doc = self.load_document()?;
                 let target_store = NoteStore::new(target_dir.clone())?;
-                let mut target_records = target_store.load_records()?;
-                let mut used_file_names: Vec<String> = target_records
+                let mut target_doc = target_store.load_document()?;
+                let mut used_file_names: Vec<String> = target_doc
+                    .notes
                     .iter()
                     .map(|record| record.file_name.clone())
                     .collect();
-                let mut used_ids: HashSet<String> = target_records
+                let mut used_ids: HashSet<String> = target_doc
+                    .notes
                     .iter()
                     .map(|record| record.meta.id.clone())
                     .collect();
+                let mut id_remap: HashMap<String, String> = HashMap::new();
                 let mut migrated_sources: Vec<PathBuf> = Vec::new();
                 let mut migrated_records: Vec<NoteRecord> = Vec::new();
 
-                for source in &source_records {
+                for source in &source_doc.notes {
                     let source_path = self.notes_dir.join(&source.file_name);
                     if !source_path.is_file() {
                         continue;
@@ -961,11 +977,13 @@ impl NoteStore {
                     }
                     let new_file_id = read_file_id(&dest_path);
                     let mut meta = source.meta.clone();
+                    let old_id = meta.id.clone();
                     if used_ids.contains(&meta.id) {
                         meta.id = generate_unique_id(&mut used_ids);
                     } else {
                         used_ids.insert(meta.id.clone());
                     }
+                    id_remap.insert(old_id, meta.id.clone());
                     meta.title = candidate_title;
                     migrated_records.push(NoteRecord {
                         meta,
@@ -977,8 +995,32 @@ impl NoteStore {
                     migrated_sources.push(source_path);
                 }
 
-                target_records.extend(migrated_records);
-                target_store.save_records(&target_records)?;
+                let mut used_group_ids: HashSet<String> = target_doc
+                    .groups
+                    .iter()
+                    .map(|group| group.id.clone())
+                    .collect();
+                for mut group in source_doc.groups {
+                    if used_group_ids.contains(&group.id) {
+                        group.id = generate_unique_id(&mut used_group_ids);
+                    } else {
+                        used_group_ids.insert(group.id.clone());
+                    }
+                    group.note_ids = group
+                        .note_ids
+                        .into_iter()
+                        .filter_map(|id| id_remap.get(&id).cloned())
+                        .collect();
+                    group.active_note_id = id_remap
+                        .get(&group.active_note_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    target_doc.groups.push(group);
+                }
+
+                target_doc.notes.extend(migrated_records);
+                normalize_groups(&mut target_doc.notes, &mut target_doc.groups);
+                target_store.save_document(&target_doc)?;
 
                 for source_path in migrated_sources {
                     if source_path.exists() {
@@ -1001,7 +1043,7 @@ impl NoteStore {
             return Ok(None);
         }
         self.sync_directory()?;
-        let records = self.load_records()?;
+        let records = self.load_document()?.notes;
         let matched = records
             .iter()
             .find(|r| r.meta.title.eq_ignore_ascii_case(trimmed) || r.meta.title.to_lowercase() == trimmed.to_lowercase());
@@ -1013,6 +1055,391 @@ impl NoteStore {
             meta: record.meta.clone(),
             content,
         }))
+    }
+
+    pub fn list_tab_groups(&self) -> Result<Vec<TabGroupMeta>, CoreError> {
+        self.sync_directory()?;
+        Ok(self.load_document()?.groups)
+    }
+
+    pub fn get_tab_group(&self, group_id: &str) -> Result<TabGroupMeta, CoreError> {
+        validate_note_id(group_id)?;
+        self.sync_directory()?;
+        let doc = self.load_document()?;
+        let pos = find_group_index(&doc.groups, group_id)?;
+        Ok(doc.groups[pos].clone())
+    }
+
+    pub fn find_group_for_note(&self, note_id: &str) -> Result<Option<TabGroupMeta>, CoreError> {
+        validate_note_id(note_id)?;
+        self.sync_directory()?;
+        let doc = self.load_document()?;
+        Ok(doc
+            .groups
+            .into_iter()
+            .find(|group| group.note_ids.iter().any(|id| id == note_id)))
+    }
+
+    pub fn merge_into_group(
+        &self,
+        target_note_or_group_id: &str,
+        source_note_ids: &[String],
+        activate_note_id: Option<&str>,
+    ) -> Result<TabGroupMeta, CoreError> {
+        validate_note_id(target_note_or_group_id)?;
+        for src_id in source_note_ids {
+            validate_note_id(src_id)?;
+        }
+        if let Some(active_id) = activate_note_id {
+            validate_note_id(active_id)?;
+        }
+
+        self.sync_directory()?;
+        let mut doc = self.load_document()?;
+
+        // Verify all source notes exist.
+        for src_id in source_note_ids {
+            find_record_index(&doc.notes, src_id)?;
+        }
+
+        // Resolve target: existing group id, note inside an existing group, or standalone note.
+        let now = Utc::now();
+        let target_group_id = if let Some(group) = doc
+            .groups
+            .iter()
+            .find(|g| g.id == target_note_or_group_id)
+        {
+            group.id.clone()
+        } else if let Some(group) = doc
+            .groups
+            .iter()
+            .find(|g| g.note_ids.iter().any(|id| id == target_note_or_group_id))
+        {
+            group.id.clone()
+        } else {
+            let note_pos = find_record_index(&doc.notes, target_note_or_group_id)?;
+            let target_meta = doc.notes[note_pos].meta.clone();
+            let mut used_group_ids: HashSet<String> =
+                doc.groups.iter().map(|g| g.id.clone()).collect();
+            let new_group_id = generate_unique_id(&mut used_group_ids);
+            doc.groups.push(TabGroupMeta {
+                id: new_group_id.clone(),
+                note_ids: vec![target_meta.id.clone()],
+                active_note_id: target_meta.id.clone(),
+                x: target_meta.x,
+                y: target_meta.y,
+                width: target_meta.width,
+                height: target_meta.height,
+                pinned: target_meta.pinned,
+                collapsed: target_meta.collapsed,
+                visible: target_meta.visible,
+                dock_edge: target_meta.dock_edge,
+                created_at: now,
+                updated_at: now,
+            });
+            new_group_id
+        };
+
+        // Collect deduplicated source note ids that are not already in target group.
+        let target_pos = find_group_index(&doc.groups, &target_group_id)?;
+        let mut seen: HashSet<String> = doc.groups[target_pos].note_ids.iter().cloned().collect();
+        let mut to_append: Vec<String> = Vec::new();
+        for src_id in source_note_ids {
+            if seen.insert(src_id.clone()) {
+                to_append.push(src_id.clone());
+            }
+        }
+
+        if doc.groups[target_pos].note_ids.len() + to_append.len() < 2 {
+            return Err(CoreError::Io(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "tab group requires at least 2 distinct notes",
+            )));
+        }
+
+        // Remove moved notes from any other groups they previously belonged to.
+        let moved_set: HashSet<&str> = to_append.iter().map(String::as_str).collect();
+        for group in &mut doc.groups {
+            if group.id == target_group_id {
+                continue;
+            }
+            group
+                .note_ids
+                .retain(|id| !moved_set.contains(id.as_str()));
+        }
+
+        // Append new source notes to target group and apply optional activation.
+        let target_group = &mut doc.groups[target_pos];
+        target_group.note_ids.extend(to_append);
+        if let Some(active_id) = activate_note_id {
+            if !target_group.note_ids.iter().any(|id| id == active_id) {
+                return Err(CoreError::NotFound(active_id.to_string()));
+            }
+            let prev_active = target_group.active_note_id.clone();
+            promote_tab_into_top_two(&mut target_group.note_ids, &prev_active, active_id);
+            target_group.active_note_id = active_id.to_string();
+        }
+        target_group.updated_at = now;
+
+        normalize_groups(&mut doc.notes, &mut doc.groups);
+        self.save_document(&doc)?;
+
+        let final_pos = find_group_index(&doc.groups, &target_group_id)?;
+        Ok(doc.groups[final_pos].clone())
+    }
+
+    pub fn activate_group_tab(
+        &self,
+        group_id: &str,
+        note_id: &str,
+    ) -> Result<TabGroupMeta, CoreError> {
+        validate_note_id(group_id)?;
+        validate_note_id(note_id)?;
+        self.sync_directory()?;
+        let mut doc = self.load_document()?;
+        let pos = find_group_index(&doc.groups, group_id)?;
+        if !doc.groups[pos].note_ids.iter().any(|id| id == note_id) {
+            return Err(CoreError::NotFound(note_id.to_string()));
+        }
+        let prev_active = doc.groups[pos].active_note_id.clone();
+        promote_tab_into_top_two(&mut doc.groups[pos].note_ids, &prev_active, note_id);
+        doc.groups[pos].active_note_id = note_id.to_string();
+        doc.groups[pos].updated_at = Utc::now();
+        let updated = doc.groups[pos].clone();
+        self.save_document(&doc)?;
+        Ok(updated)
+    }
+
+    pub fn reorder_group_tabs(
+        &self,
+        group_id: &str,
+        ordered_note_ids: &[String],
+    ) -> Result<TabGroupMeta, CoreError> {
+        validate_note_id(group_id)?;
+        self.sync_directory()?;
+        let mut doc = self.load_document()?;
+        let pos = find_group_index(&doc.groups, group_id)?;
+        let existing_set: HashSet<&str> = doc.groups[pos]
+            .note_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let incoming_set: HashSet<&str> = ordered_note_ids.iter().map(String::as_str).collect();
+        if ordered_note_ids.len() != doc.groups[pos].note_ids.len()
+            || incoming_set.len() != ordered_note_ids.len()
+            || incoming_set != existing_set
+        {
+            return Err(CoreError::Io(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "ordered_note_ids must contain the exact same set of note ids",
+            )));
+        }
+
+        doc.groups[pos].note_ids = ordered_note_ids.to_vec();
+        let active_pos = doc.groups[pos]
+            .note_ids
+            .iter()
+            .position(|id| id == &doc.groups[pos].active_note_id);
+        if active_pos.is_none_or(|idx| idx >= 2) {
+            doc.groups[pos].active_note_id = doc.groups[pos].note_ids[0].clone();
+        }
+        doc.groups[pos].updated_at = Utc::now();
+        let updated = doc.groups[pos].clone();
+        self.save_document(&doc)?;
+        Ok(updated)
+    }
+
+    pub fn detach_note_from_group(
+        &self,
+        group_id: &str,
+        note_id: &str,
+        new_x: Option<f64>,
+        new_y: Option<f64>,
+        visible: bool,
+    ) -> Result<DetachTabOutcome, CoreError> {
+        validate_note_id(group_id)?;
+        validate_note_id(note_id)?;
+        self.sync_directory()?;
+        let mut doc = self.load_document()?;
+        let group_pos = find_group_index(&doc.groups, group_id)?;
+        let Some(tab_pos) = doc.groups[group_pos]
+            .note_ids
+            .iter()
+            .position(|id| id == note_id)
+        else {
+            return Err(CoreError::NotFound(note_id.to_string()));
+        };
+
+        let group_x = doc.groups[group_pos].x;
+        let group_y = doc.groups[group_pos].y;
+        let now = Utc::now();
+
+        doc.groups[group_pos].note_ids.remove(tab_pos);
+
+        // Update detached note metadata.
+        let detached_rec_pos = find_record_index(&doc.notes, note_id)?;
+        {
+            let meta = &mut doc.notes[detached_rec_pos].meta;
+            meta.x = new_x.unwrap_or(group_x + 24.0);
+            meta.y = new_y.unwrap_or(group_y + 24.0);
+            meta.visible = visible;
+            meta.dock_edge = None;
+            meta.collapsed = false;
+            meta.updated_at = now;
+        }
+
+        let dissolved_note_id = match doc.groups[group_pos].note_ids.len() {
+            0 => {
+                doc.groups.remove(group_pos);
+                None
+            }
+            1 => {
+                let group = doc.groups.remove(group_pos);
+                let remaining_id = group.note_ids[0].clone();
+                if let Some(rec) = doc.notes.iter_mut().find(|r| r.meta.id == remaining_id) {
+                    apply_group_state_to_note(&group, &mut rec.meta);
+                    rec.meta.updated_at = now;
+                }
+                Some(remaining_id)
+            }
+            _ => {
+                let group = &mut doc.groups[group_pos];
+                if group.active_note_id == note_id
+                    || !group.note_ids.iter().any(|id| id == &group.active_note_id)
+                {
+                    group.active_note_id = group.note_ids[0].clone();
+                }
+                group.updated_at = now;
+                None
+            }
+        };
+
+        normalize_groups(&mut doc.notes, &mut doc.groups);
+        self.save_document(&doc)?;
+
+        let detached_rec = &doc.notes[find_record_index(&doc.notes, note_id)?];
+        let detached_content = read_note_file(
+            &self.notes_dir.join(&detached_rec.file_name),
+            &detached_rec.meta.id,
+        )?;
+        let detached_note = Note {
+            meta: detached_rec.meta.clone(),
+            content: detached_content,
+        };
+
+        let dissolved_note = match dissolved_note_id {
+            Some(rem_id) => {
+                let rem_rec = &doc.notes[find_record_index(&doc.notes, &rem_id)?];
+                let rem_content = read_note_file(
+                    &self.notes_dir.join(&rem_rec.file_name),
+                    &rem_rec.meta.id,
+                )?;
+                Some(Note {
+                    meta: rem_rec.meta.clone(),
+                    content: rem_content,
+                })
+            }
+            None => None,
+        };
+
+        let remaining_group = doc
+            .groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .cloned();
+
+        Ok(DetachTabOutcome {
+            detached_note,
+            remaining_group,
+            dissolved_note,
+        })
+    }
+
+    pub fn patch_tab_group(
+        &self,
+        group_id: &str,
+        patch: TabGroupPatch,
+    ) -> Result<TabGroupMeta, CoreError> {
+        validate_note_id(group_id)?;
+        self.sync_directory()?;
+        let mut doc = self.load_document()?;
+        let pos = find_group_index(&doc.groups, group_id)?;
+
+        {
+            let group = &mut doc.groups[pos];
+            if let Some(x) = patch.x {
+                group.x = x;
+            }
+            if let Some(y) = patch.y {
+                group.y = y;
+            }
+            if let Some(width) = patch.width {
+                group.width = width;
+            }
+            if let Some(height) = patch.height {
+                group.height = height;
+            }
+            if let Some(pinned) = patch.pinned {
+                group.pinned = pinned;
+            }
+            if let Some(collapsed) = patch.collapsed {
+                group.collapsed = collapsed;
+            }
+            if let Some(visible) = patch.visible {
+                group.visible = visible;
+            }
+            if let Some(dock_edge) = patch.dock_edge {
+                group.dock_edge = dock_edge;
+            }
+            if let Some(active_note_id) = patch.active_note_id {
+                if !group.note_ids.iter().any(|id| id == &active_note_id) {
+                    return Err(CoreError::NotFound(active_note_id));
+                }
+                let prev_active = group.active_note_id.clone();
+                promote_tab_into_top_two(&mut group.note_ids, &prev_active, &active_note_id);
+                group.active_note_id = active_note_id;
+            }
+            group.updated_at = Utc::now();
+        }
+
+        normalize_groups(&mut doc.notes, &mut doc.groups);
+        self.save_document(&doc)?;
+        let final_pos = find_group_index(&doc.groups, group_id)?;
+        Ok(doc.groups[final_pos].clone())
+    }
+
+    pub fn set_tab_group_geometry(
+        &self,
+        group_id: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<TabGroupMeta, CoreError> {
+        self.patch_tab_group(
+            group_id,
+            TabGroupPatch {
+                x: Some(x),
+                y: Some(y),
+                width: Some(width),
+                height: Some(height),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn set_tab_group_dock_edge(
+        &self,
+        group_id: &str,
+        edge: Option<DockEdge>,
+    ) -> Result<TabGroupMeta, CoreError> {
+        self.patch_tab_group(
+            group_id,
+            TabGroupPatch {
+                dock_edge: Some(edge),
+                ..Default::default()
+            },
+        )
     }
 
     pub fn save_image_asset(
@@ -1246,6 +1673,132 @@ fn find_record_index(records: &[NoteRecord], id: &str) -> Result<usize, CoreErro
         .iter()
         .position(|record| record.meta.id == id)
         .ok_or_else(|| CoreError::NotFound(id.to_string()))
+}
+
+fn find_group_index(groups: &[TabGroupMeta], id: &str) -> Result<usize, CoreError> {
+    groups
+        .iter()
+        .position(|group| group.id == id)
+        .ok_or_else(|| CoreError::NotFound(id.to_string()))
+}
+
+fn apply_group_state_to_note(group: &TabGroupMeta, meta: &mut NoteMeta) {
+    meta.x = group.x;
+    meta.y = group.y;
+    meta.width = group.width;
+    meta.height = group.height;
+    meta.pinned = group.pinned;
+    meta.collapsed = group.collapsed;
+    meta.visible = group.visible;
+    meta.dock_edge = group.dock_edge;
+}
+
+/// Ensures `target_id` sits within the top-two visible tab slots (`0..2`).
+///
+/// - If `target_id` is already at index `0` or `1`, order is kept unchanged.
+/// - If `target_id` is in the overflow region (`>= 2`), it moves into slot `1`
+///   (or slot `0` when `current_active` occupies slot `1`), keeping the
+///   previously active tab visible right beside the newly selected tab.
+pub fn promote_tab_into_top_two(
+    note_ids: &mut Vec<String>,
+    current_active: &str,
+    target_id: &str,
+) {
+    let Some(pos) = note_ids.iter().position(|id| id == target_id) else {
+        return;
+    };
+    if pos < 2 {
+        return;
+    }
+    let target = note_ids.remove(pos);
+    if note_ids.get(1).map(String::as_str) == Some(current_active) {
+        let displaced = note_ids.remove(0);
+        note_ids.insert(0, target);
+        note_ids.insert(2, displaced);
+    } else {
+        note_ids.insert(1, target);
+    }
+}
+
+/// Enforces all tab-group invariants against `records`, dissolving 1-note groups
+/// back into standalone notes and mirroring `visible`/`dock_edge` onto members.
+pub fn normalize_groups(records: &mut [NoteRecord], groups: &mut Vec<TabGroupMeta>) -> bool {
+    let mut changed = false;
+    let existing_ids: HashSet<String> = records.iter().map(|r| r.meta.id.clone()).collect();
+    let mut claimed_note_ids: HashSet<String> = HashSet::new();
+    let mut seen_group_ids: HashSet<String> = HashSet::new();
+    let mut kept_groups: Vec<TabGroupMeta> = Vec::with_capacity(groups.len());
+
+    for mut group in groups.drain(..) {
+        let orig_note_ids = group.note_ids.clone();
+        let mut deduped = Vec::with_capacity(group.note_ids.len());
+        for note_id in &group.note_ids {
+            if existing_ids.contains(note_id) && claimed_note_ids.insert(note_id.clone()) {
+                deduped.push(note_id.clone());
+            }
+        }
+        if deduped != orig_note_ids {
+            group.note_ids = deduped;
+            changed = true;
+        }
+
+        match group.note_ids.len() {
+            0 => {
+                changed = true;
+                continue;
+            }
+            1 => {
+                let remaining_id = &group.note_ids[0];
+                if let Some(record) = records.iter_mut().find(|r| r.meta.id == *remaining_id) {
+                    apply_group_state_to_note(&group, &mut record.meta);
+                }
+                changed = true;
+                continue;
+            }
+            _ => {}
+        }
+
+        if group.id.is_empty() || !seen_group_ids.insert(group.id.clone()) {
+            group.id = generate_unique_id(&mut seen_group_ids);
+            changed = true;
+        }
+
+        if !group.note_ids.iter().any(|id| id == &group.active_note_id) {
+            group.active_note_id = group.note_ids[0].clone();
+            changed = true;
+        }
+
+        if let Some(active_pos) = group
+            .note_ids
+            .iter()
+            .position(|id| id == &group.active_note_id)
+        {
+            if active_pos >= 2 {
+                let active_id = group.active_note_id.clone();
+                let slot0 = group.note_ids[0].clone();
+                promote_tab_into_top_two(&mut group.note_ids, &slot0, &active_id);
+                changed = true;
+            }
+        }
+
+        for note_id in &group.note_ids {
+            if let Some(record) = records.iter_mut().find(|r| r.meta.id == *note_id) {
+                if record.meta.visible != group.visible {
+                    record.meta.visible = group.visible;
+                    changed = true;
+                }
+                if record.meta.dock_edge != group.dock_edge {
+                    record.meta.dock_edge = group.dock_edge;
+                    changed = true;
+                }
+            }
+        }
+
+        kept_groups.push(group);
+    }
+
+    *groups = kept_groups;
+    changed
 }
 
 fn generate_unique_id(used: &mut HashSet<String>) -> String {

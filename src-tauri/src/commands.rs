@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use daynote_core::{
     CreateNoteInput, DirectorySwitchMode, DockEdge, Note, NoteColor, NotePatch, NoteStore,
+    TabGroupPatch,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -22,8 +23,10 @@ use crate::tray;
 use crate::updater::{self, UpdateStatusPayload, UpdaterManager};
 use crate::watcher::{self, NotesWatcher};
 use crate::windows::{
-    close_all_note_windows, close_note_window, open_note_window, reveal_window_once,
-    window_label_for_note,
+    build_window_tabs_payload, close_all_note_windows, close_note_window, close_window_by_label,
+    emit_window_tabs_changed, find_preferred_visible_window_label, open_note_window,
+    resolve_window_label, restore_visible_windows, reveal_window_once, WindowHost, WindowRegistry,
+    WindowTabsPayload,
 };
 
 pub struct AppState {
@@ -37,10 +40,11 @@ fn resolve_creation_work_area(
     let all_physical = read_all_monitor_work_areas(app);
     let mut physical: Option<(RectPx, f64)> = None;
     if let Some(anchor_id) = anchor_note_id {
-        let label = window_label_for_note(anchor_id);
-        if let Some(window) = app.get_webview_window(&label) {
-            if let Some((_win_rect, work_rect, scale)) = read_window_and_work_area(&window) {
-                physical = Some((work_rect, scale));
+        if let Some(label) = resolve_window_label(app, anchor_id) {
+            if let Some(window) = app.get_webview_window(&label) {
+                if let Some((_win_rect, work_rect, scale)) = read_window_and_work_area(&window) {
+                    physical = Some((work_rect, scale));
+                }
             }
         }
     }
@@ -99,11 +103,60 @@ pub fn create_note_and_open_with_options(
 ) -> Result<Note, String> {
     let state = app.state::<AppState>();
     let mut adjusted = input.unwrap_or_default();
+    let new_note_mode = app
+        .try_state::<SettingsManager>()
+        .map(|manager| manager.new_note_mode())
+        .unwrap_or_default();
     if adjusted.color.is_none() {
         if let Some(manager) = app.try_state::<SettingsManager>() {
             adjusted.color = Some(manager.default_note_color());
         }
     }
+
+    // When `NewNoteMode::Tab` is active and no explicit coordinates were requested,
+    // add the newly created note as a tab inside the preferred visible sticky window.
+    if new_note_mode == NewNoteMode::Tab && adjusted.x.is_none() && adjusted.y.is_none() {
+        let preferred_label = adjusted
+            .anchor_note_id
+            .as_deref()
+            .and_then(|anchor_id| resolve_window_label(app, anchor_id))
+            .filter(|label| {
+                app.get_webview_window(label)
+                    .and_then(|win| win.is_visible().ok())
+                    .unwrap_or(false)
+            })
+            .or_else(|| find_preferred_visible_window_label(app));
+
+        if let Some(target_label) = preferred_label {
+            let registry = app.state::<WindowRegistry>();
+            if let Some(target_host) = registry.host_for_label(&target_label) {
+                let (note, group) = {
+                    let store = state.store.lock().map_err(|e| e.to_string())?;
+                    let note = store
+                        .create_note(Some(adjusted))
+                        .map_err(|e| e.to_string())?;
+                    let target_id = match &target_host {
+                        WindowHost::Single(id) => id.clone(),
+                        WindowHost::Group(gid) => gid.clone(),
+                    };
+                    let group = store
+                        .merge_into_group(&target_id, &[note.meta.id.clone()], Some(&note.meta.id))
+                        .map_err(|e| e.to_string())?;
+                    (note, group)
+                };
+                watcher::mark_internal_write(app);
+                registry.set_host(&target_label, WindowHost::Group(group.id.clone()));
+                registry.set_group_members(&group.id, group.note_ids.clone());
+                let _ = emit_window_tabs_changed(app, &target_label);
+                app.state::<DockManager>()
+                    .expand_window_if_hidden(app, &target_label);
+                reveal_window_once(app, &target_label, true);
+                tray::emit_tray_refresh(app);
+                return Ok(note);
+            }
+        }
+    }
+
     let existing_notes = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         store.list_notes().map_err(|e| e.to_string())?
@@ -145,7 +198,7 @@ pub fn create_note_and_open_with_options(
             .map_err(|e| e.to_string())?
     };
     watcher::mark_internal_write(app);
-    open_note_window(app, &note, auto_focus_title)?;
+    let _ = open_note_window(app, &note, auto_focus_title)?;
     tray::emit_tray_refresh(app);
     Ok(note)
 }
@@ -196,6 +249,9 @@ pub async fn rename_note(
             .map_err(|e| e.to_string())?
     };
     watcher::mark_internal_write(&app);
+    if let Some(label) = resolve_window_label(&app, &id) {
+        let _ = emit_window_tabs_changed(&app, &label);
+    }
     tray::emit_tray_refresh(&app);
     cheatsheet::notify_target_title_updated(&app, &id);
     Ok(note)
@@ -212,66 +268,117 @@ pub async fn patch_note(
     let pinned_changed = patch.pinned;
     let collapsed_changed = patch.collapsed;
     let visible_changed = patch.visible;
-    let note = {
+    let color_changed = patch.color.is_some();
+
+    let (note, hosting_group) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        store.patch_note(&id, patch).map_err(|e| e.to_string())?
+        let note = store.patch_note(&id, patch).map_err(|e| e.to_string())?;
+        let group = store.find_group_for_note(&id).ok().flatten();
+        if let Some(ref g) = group {
+            if pinned_changed.is_some() || collapsed_changed.is_some() {
+                let _ = store.patch_tab_group(
+                    &g.id,
+                    TabGroupPatch {
+                        pinned: pinned_changed,
+                        collapsed: collapsed_changed,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        (note, group)
     };
     watcher::mark_internal_write(&app);
 
+    let hosting_label = resolve_window_label(&app, &id);
+
     if pinned_changed.is_some() || collapsed_changed.is_some() {
-        dock.update_flags(&app, &id, pinned_changed, collapsed_changed);
+        if let Some(ref label) = hosting_label {
+            dock.update_flags(&app, label, pinned_changed, collapsed_changed);
+        }
     }
+
     if visible_changed == Some(false) {
-        dock.unregister_window_and_rebalance(&app, &id);
-        close_note_window(&app, &id);
-        tray::emit_tray_refresh(&app);
+        if hosting_group.is_some() {
+            let _ = tray::hide_note_from_tray_blocking(&app, &id);
+        } else {
+            close_note_window(&app, &id);
+            tray::emit_tray_refresh(&app);
+        }
     } else if visible_changed == Some(true) {
         let _ = open_note_window(&app, &note, false);
         tray::emit_tray_refresh(&app);
+    } else if color_changed || pinned_changed.is_some() || collapsed_changed.is_some() {
+        if let Some(ref label) = hosting_label {
+            let _ = emit_window_tabs_changed(&app, label);
+        }
+        if color_changed {
+            tray::emit_tray_refresh(&app);
+        }
     }
     Ok(note)
 }
 
 #[tauri::command]
-pub async fn hide_note(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    dock: State<'_, DockManager>,
-    id: String,
-) -> Result<(), String> {
-    {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        store
-            .patch_note(
-                &id,
-                NotePatch {
-                    visible: Some(false),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-    }
-    watcher::mark_internal_write(&app);
-    dock.unregister_window_and_rebalance(&app, &id);
-    close_note_window(&app, &id);
-    tray::emit_tray_refresh(&app);
-    Ok(())
+pub async fn hide_note(app: AppHandle, id: String) -> Result<(), String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if app_handle
+            .state::<WindowRegistry>()
+            .host_for_label(&id)
+            .is_some()
+        {
+            return hide_window_notes_blocking(&app_handle, &id);
+        }
+        tray::hide_note_from_tray_blocking(&app_handle, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn delete_note(
     app: AppHandle,
     state: State<'_, AppState>,
-    dock: State<'_, DockManager>,
     id: String,
 ) -> Result<(), String> {
-    {
+    let prev_group = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
+        let prev_group = store.find_group_for_note(&id).ok().flatten();
         store.delete_note(&id).map_err(|e| e.to_string())?;
-    }
+        prev_group
+    };
     watcher::mark_internal_write(&app);
-    dock.unregister_window_and_rebalance(&app, &id);
-    close_note_window(&app, &id);
+
+    if let Some(group) = prev_group {
+        let registry = app.state::<WindowRegistry>();
+        if let Some(label) = registry.label_for_group(&group.id) {
+            let remaining_group = {
+                let store = state.store.lock().map_err(|e| e.to_string())?;
+                store.get_tab_group(&group.id).ok()
+            };
+            if let Some(updated_group) = remaining_group {
+                registry.set_group_members(&updated_group.id, updated_group.note_ids.clone());
+                let _ = emit_window_tabs_changed(&app, &label);
+            } else {
+                let remaining_ids: Vec<String> = group
+                    .note_ids
+                    .into_iter()
+                    .filter(|nid| nid != &id)
+                    .collect();
+                registry.remove_group_members(&group.id);
+                if remaining_ids.len() == 1 {
+                    registry.set_host(&label, WindowHost::Single(remaining_ids[0].clone()));
+                    let _ = emit_window_tabs_changed(&app, &label);
+                } else {
+                    close_window_by_label(&app, &label);
+                }
+            }
+        }
+    } else {
+        close_note_window(&app, &id);
+    }
+
     tray::emit_tray_refresh(&app);
     Ok(())
 }
@@ -282,19 +389,36 @@ pub async fn get_notes_dir(state: State<'_, AppState>) -> Result<String, String>
     Ok(store.notes_dir().to_string_lossy().to_string())
 }
 
+fn resolve_note_for_id_or_label(app: &AppHandle, id_or_label: &str) -> Result<Note, String> {
+    let state = app.state::<AppState>();
+    let registry = app.state::<WindowRegistry>();
+    if let Some(host) = registry.host_for_label(id_or_label) {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        return match host {
+            WindowHost::Single(note_id) => store.get_note(&note_id).map_err(|e| e.to_string()),
+            WindowHost::Group(group_id) => {
+                let group = store.get_tab_group(&group_id).map_err(|e| e.to_string())?;
+                store
+                    .get_note(&group.active_note_id)
+                    .map_err(|e| e.to_string())
+            }
+        };
+    }
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    store.get_note(id_or_label).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn set_note_dock(
     app: AppHandle,
-    state: State<'_, AppState>,
     dock: State<'_, DockManager>,
     id: String,
     edge: Option<DockEdge>,
 ) -> Result<Note, String> {
-    dock.set_dock_edge(&app, &id, edge)?;
-    let note = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        store.get_note(&id).map_err(|e| e.to_string())?
-    };
+    let label = resolve_window_label(&app, &id).unwrap_or_else(|| id.clone());
+    dock.set_dock_edge(&app, &label, edge)?;
+    let _ = emit_window_tabs_changed(&app, &label);
+    let note = resolve_note_for_id_or_label(&app, &id)?;
     tray::emit_tray_refresh(&app);
     Ok(note)
 }
@@ -302,15 +426,13 @@ pub async fn set_note_dock(
 #[tauri::command]
 pub async fn toggle_note_dock(
     app: AppHandle,
-    state: State<'_, AppState>,
     dock: State<'_, DockManager>,
     id: String,
 ) -> Result<Note, String> {
-    dock.toggle_dock(&app, &id)?;
-    let note = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        store.get_note(&id).map_err(|e| e.to_string())?
-    };
+    let label = resolve_window_label(&app, &id).unwrap_or_else(|| id.clone());
+    dock.toggle_dock(&app, &label)?;
+    let _ = emit_window_tabs_changed(&app, &label);
+    let note = resolve_note_for_id_or_label(&app, &id)?;
     tray::emit_tray_refresh(&app);
     Ok(note)
 }
@@ -321,7 +443,8 @@ pub async fn toggle_dock_auto_hide_pause(
     dock: State<'_, DockManager>,
     id: String,
 ) -> Result<DockStatePayload, String> {
-    Ok(dock.toggle_auto_hide_paused(&app, &id))
+    let label = resolve_window_label(&app, &id).unwrap_or(id);
+    Ok(dock.toggle_auto_hide_paused(&app, &label))
 }
 
 #[tauri::command]
@@ -330,27 +453,448 @@ pub async fn hide_docked_note(
     dock: State<'_, DockManager>,
     id: String,
 ) -> Result<(), String> {
-    dock.hide_docked_now(&app, &id);
+    let label = resolve_window_label(&app, &id).unwrap_or(id);
+    dock.hide_docked_now(&app, &label);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn notify_note_activity(
+    app: AppHandle,
     dock: State<'_, DockManager>,
     id: String,
     typing: bool,
     hold_open: Option<bool>,
 ) -> Result<(), String> {
-    dock.notify_activity(&id, typing, hold_open);
+    let label = resolve_window_label(&app, &id).unwrap_or(id);
+    dock.notify_activity(&label, typing, hold_open);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn get_dock_state(
+    app: AppHandle,
     dock: State<'_, DockManager>,
     id: String,
 ) -> Result<DockStatePayload, String> {
-    Ok(dock.get_dock_state(&id))
+    let label = resolve_window_label(&app, &id).unwrap_or(id);
+    Ok(dock.get_dock_state(&label))
+}
+
+// ============================================================================
+// Multi-Tab Window IPC Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn get_window_state(
+    app: AppHandle,
+    window_label: String,
+) -> Result<WindowTabsPayload, String> {
+    let label = resolve_window_label(&app, &window_label).unwrap_or(window_label);
+    build_window_tabs_payload(&app, &label)
+}
+
+#[tauri::command]
+pub async fn create_tab_in_window(
+    app: AppHandle,
+    window_label: String,
+    color: Option<NoteColor>,
+) -> Result<WindowTabsPayload, String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let label = resolve_window_label(&app_handle, &window_label)
+            .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        let registry = app_handle.state::<WindowRegistry>();
+        let host = registry
+            .host_for_label(&label)
+            .ok_or_else(|| format!("window not registered: {label}"))?;
+
+        let resolved_color = color.or_else(|| {
+            app_handle
+                .try_state::<SettingsManager>()
+                .map(|m| m.default_note_color())
+        });
+
+        let group = {
+            let state = app_handle.state::<AppState>();
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            let note = store
+                .create_note(Some(CreateNoteInput {
+                    color: resolved_color,
+                    ..Default::default()
+                }))
+                .map_err(|e| e.to_string())?;
+            let target_id = match &host {
+                WindowHost::Single(id) => id.clone(),
+                WindowHost::Group(gid) => gid.clone(),
+            };
+            store
+                .merge_into_group(&target_id, &[note.meta.id.clone()], Some(&note.meta.id))
+                .map_err(|e| e.to_string())?
+        };
+
+        watcher::mark_internal_write(&app_handle);
+        registry.set_host(&label, WindowHost::Group(group.id.clone()));
+        registry.set_group_members(&group.id, group.note_ids.clone());
+        let payload = emit_window_tabs_changed(&app_handle, &label)?;
+        tray::emit_tray_refresh(&app_handle);
+        Ok(payload)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn switch_window_tab(
+    app: AppHandle,
+    window_label: String,
+    note_id: String,
+) -> Result<WindowTabsPayload, String> {
+    let label = resolve_window_label(&app, &window_label)
+        .ok_or_else(|| format!("window not registered: {window_label}"))?;
+    let registry = app.state::<WindowRegistry>();
+    let host = registry
+        .host_for_label(&label)
+        .ok_or_else(|| format!("window not registered: {label}"))?;
+
+    if let WindowHost::Group(group_id) = host {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let updated = store
+            .activate_group_tab(&group_id, &note_id)
+            .map_err(|e| e.to_string())?;
+        registry.set_group_members(&updated.id, updated.note_ids);
+        watcher::mark_internal_write(&app);
+    }
+
+    emit_window_tabs_changed(&app, &label)
+}
+
+#[tauri::command]
+pub async fn reorder_window_tabs(
+    app: AppHandle,
+    window_label: String,
+    ordered_note_ids: Vec<String>,
+) -> Result<WindowTabsPayload, String> {
+    let label = resolve_window_label(&app, &window_label)
+        .ok_or_else(|| format!("window not registered: {window_label}"))?;
+    let registry = app.state::<WindowRegistry>();
+    let host = registry
+        .host_for_label(&label)
+        .ok_or_else(|| format!("window not registered: {label}"))?;
+
+    if let WindowHost::Group(group_id) = host {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let updated = store
+            .reorder_group_tabs(&group_id, &ordered_note_ids)
+            .map_err(|e| e.to_string())?;
+        registry.set_group_members(&updated.id, updated.note_ids);
+        watcher::mark_internal_write(&app);
+    }
+
+    emit_window_tabs_changed(&app, &label)
+}
+
+#[tauri::command]
+pub async fn detach_tab_to_window(
+    app: AppHandle,
+    window_label: String,
+    note_id: String,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<WindowTabsPayload, String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let label = resolve_window_label(&app_handle, &window_label)
+            .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        let registry = app_handle.state::<WindowRegistry>();
+        let host = registry
+            .host_for_label(&label)
+            .ok_or_else(|| format!("window not registered: {label}"))?;
+
+        let WindowHost::Group(group_id) = host else {
+            return Err("cannot detach tab from a single-note window".to_string());
+        };
+
+        let outcome = {
+            let state = app_handle.state::<AppState>();
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            store
+                .detach_note_from_group(&group_id, &note_id, x, y, true)
+                .map_err(|e| e.to_string())?
+        };
+        watcher::mark_internal_write(&app_handle);
+
+        if let Some(remaining_group) = outcome.remaining_group {
+            registry.set_group_members(&remaining_group.id, remaining_group.note_ids.clone());
+        } else if let Some(dissolved_note) = outcome.dissolved_note {
+            registry.remove_group_members(&group_id);
+            registry.set_host(&label, WindowHost::Single(dissolved_note.meta.id));
+        }
+
+        let detached_label = open_note_window(&app_handle, &outcome.detached_note, false)?;
+        reveal_window_once(&app_handle, &detached_label, true);
+
+        let payload = emit_window_tabs_changed(&app_handle, &label)?;
+        tray::emit_tray_refresh(&app_handle);
+        Ok(payload)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn close_tab_in_window(
+    app: AppHandle,
+    window_label: String,
+    note_id: String,
+) -> Result<(), String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let label = resolve_window_label(&app_handle, &window_label)
+            .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        let registry = app_handle.state::<WindowRegistry>();
+        let host = registry
+            .host_for_label(&label)
+            .ok_or_else(|| format!("window not registered: {label}"))?;
+
+        match host {
+            WindowHost::Single(single_id) => {
+                {
+                    let state = app_handle.state::<AppState>();
+                    let store = state.store.lock().map_err(|e| e.to_string())?;
+                    store
+                        .patch_note(
+                            &single_id,
+                            NotePatch {
+                                visible: Some(false),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                watcher::mark_internal_write(&app_handle);
+                close_window_by_label(&app_handle, &label);
+            }
+            WindowHost::Group(group_id) => {
+                let outcome = {
+                    let state = app_handle.state::<AppState>();
+                    let store = state.store.lock().map_err(|e| e.to_string())?;
+                    store
+                        .detach_note_from_group(&group_id, &note_id, None, None, false)
+                        .map_err(|e| e.to_string())?
+                };
+                watcher::mark_internal_write(&app_handle);
+
+                if let Some(remaining_group) = outcome.remaining_group {
+                    registry
+                        .set_group_members(&remaining_group.id, remaining_group.note_ids.clone());
+                    let _ = emit_window_tabs_changed(&app_handle, &label);
+                } else if let Some(dissolved_note) = outcome.dissolved_note {
+                    registry.remove_group_members(&group_id);
+                    registry.set_host(&label, WindowHost::Single(dissolved_note.meta.id));
+                    let _ = emit_window_tabs_changed(&app_handle, &label);
+                } else {
+                    registry.remove_group_members(&group_id);
+                    close_window_by_label(&app_handle, &label);
+                }
+            }
+        }
+
+        tray::emit_tray_refresh(&app_handle);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn hide_window_notes_blocking(app: &AppHandle, window_label: &str) -> Result<(), String> {
+    let label = resolve_window_label(app, window_label)
+        .ok_or_else(|| format!("window not registered: {window_label}"))?;
+    let registry = app.state::<WindowRegistry>();
+    let host = registry
+        .host_for_label(&label)
+        .ok_or_else(|| format!("window not registered: {label}"))?;
+
+    {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        match host {
+            WindowHost::Single(note_id) => {
+                store
+                    .patch_note(
+                        &note_id,
+                        NotePatch {
+                            visible: Some(false),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            WindowHost::Group(group_id) => {
+                store
+                    .patch_tab_group(
+                        &group_id,
+                        TabGroupPatch {
+                            visible: Some(false),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    watcher::mark_internal_write(app);
+    close_window_by_label(app, &label);
+    tray::emit_tray_refresh(app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hide_window_notes(app: AppHandle, window_label: String) -> Result<(), String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        hide_window_notes_blocking(&app_handle, &window_label)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn merge_all_into_window(
+    app: AppHandle,
+    window_label: String,
+) -> Result<WindowTabsPayload, String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let target_label = resolve_window_label(&app_handle, &window_label)
+            .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        let registry = app_handle.state::<WindowRegistry>();
+        let target_host = registry
+            .host_for_label(&target_label)
+            .ok_or_else(|| format!("window not registered: {target_label}"))?;
+
+        let mut other_entries: Vec<(String, WindowHost)> = registry
+            .all_entries()
+            .into_iter()
+            .filter(|(label, _)| {
+                label != &target_label && app_handle.get_webview_window(label).is_some()
+            })
+            .collect();
+        other_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        if other_entries.is_empty() {
+            return build_window_tabs_payload(&app_handle, &target_label);
+        }
+
+        let group = {
+            let state = app_handle.state::<AppState>();
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+
+            let (target_id, target_active_id) = match &target_host {
+                WindowHost::Single(note_id) => (note_id.clone(), note_id.clone()),
+                WindowHost::Group(group_id) => {
+                    let g = store.get_tab_group(group_id).map_err(|e| e.to_string())?;
+                    (g.id, g.active_note_id)
+                }
+            };
+
+            let mut incoming_ids: Vec<String> = Vec::new();
+            for (_label, host) in &other_entries {
+                match host {
+                    WindowHost::Single(note_id) => incoming_ids.push(note_id.clone()),
+                    WindowHost::Group(group_id) => {
+                        if let Ok(g) = store.get_tab_group(group_id) {
+                            incoming_ids.extend(g.note_ids);
+                        }
+                    }
+                }
+            }
+
+            if incoming_ids.is_empty() {
+                return build_window_tabs_payload(&app_handle, &target_label);
+            }
+
+            store
+                .merge_into_group(&target_id, &incoming_ids, Some(&target_active_id))
+                .map_err(|e| e.to_string())?
+        };
+
+        watcher::mark_internal_write(&app_handle);
+        registry.set_host(&target_label, WindowHost::Group(group.id.clone()));
+        registry.set_group_members(&group.id, group.note_ids.clone());
+
+        for (other_label, other_host) in other_entries {
+            if let WindowHost::Group(old_gid) = other_host {
+                if old_gid != group.id {
+                    registry.remove_group_members(&old_gid);
+                }
+            }
+            close_window_by_label(&app_handle, &other_label);
+        }
+
+        let payload = emit_window_tabs_changed(&app_handle, &target_label)?;
+        tray::emit_tray_refresh(&app_handle);
+        Ok(payload)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn patch_window_meta(
+    app: AppHandle,
+    dock: State<'_, DockManager>,
+    window_label: String,
+    pinned: Option<bool>,
+    collapsed: Option<bool>,
+) -> Result<WindowTabsPayload, String> {
+    let label = resolve_window_label(&app, &window_label)
+        .ok_or_else(|| format!("window not registered: {window_label}"))?;
+    let registry = app.state::<WindowRegistry>();
+    let host = registry
+        .host_for_label(&label)
+        .ok_or_else(|| format!("window not registered: {label}"))?;
+
+    {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        match host {
+            WindowHost::Single(note_id) => {
+                store
+                    .patch_note(
+                        &note_id,
+                        NotePatch {
+                            pinned,
+                            collapsed,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            WindowHost::Group(group_id) => {
+                store
+                    .patch_tab_group(
+                        &group_id,
+                        TabGroupPatch {
+                            pinned,
+                            collapsed,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    watcher::mark_internal_write(&app);
+    if pinned.is_some() || collapsed.is_some() {
+        dock.update_flags(&app, &label, pinned, collapsed);
+    }
+
+    emit_window_tabs_changed(&app, &label)
 }
 
 #[tauri::command]
@@ -454,16 +998,12 @@ fn switch_notes_directory(
         watcher.mark_internal_write();
     }
 
-    let notes = {
+    {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        store.ensure_welcome_note().map_err(|e| e.to_string())?
-    };
-    for note in notes {
-        if note.meta.visible {
-            let _ = open_note_window(app, &note, false);
-        }
+        let _ = store.ensure_welcome_note().map_err(|e| e.to_string())?;
     }
+    restore_visible_windows(app)?;
     watcher::mark_internal_write(app);
 
     let snapshot = manager.snapshot(app);
@@ -796,29 +1336,14 @@ pub async fn open_or_create_note_by_title(
                 .map_err(|e| e.to_string())?
         };
 
-        if let Some(mut note) = existing {
-            if !note.meta.visible {
+        if let Some(note) = existing {
+            tray::focus_note_blocking(&app_handle, &note.meta.id)?;
+            let updated = {
                 let state = app_handle.state::<AppState>();
                 let store = state.store.lock().map_err(|e| e.to_string())?;
-                note = store
-                    .patch_note(
-                        &note.meta.id,
-                        NotePatch {
-                            visible: Some(true),
-                            ..Default::default()
-                        },
-                    )
-                    .map_err(|e| e.to_string())?;
-                watcher::mark_internal_write(&app_handle);
-            }
-            open_note_window(&app_handle, &note, false)?;
-            reveal_window_once(&app_handle, &note.meta.id, true);
-            if note.meta.dock_edge.is_some() {
-                let dock = app_handle.state::<DockManager>();
-                dock.expand_note_if_hidden(&app_handle, &note.meta.id);
-            }
-            tray::emit_tray_refresh(&app_handle);
-            return Ok(note);
+                store.get_note(&note.meta.id).map_err(|e| e.to_string())?
+            };
+            return Ok(updated);
         }
 
         create_note_and_open_with_options(

@@ -11,9 +11,10 @@ pub use markdown::{
     content_hash, extract_legacy_daynote_frontmatter, normalize_markdown_content,
     parse_note_markdown, serialize_note_markdown, LegacyFrontmatter,
 };
-pub use meta_store::{MetaStore, NoteRecord};
+pub use meta_store::{MetaDocument, MetaStore, NoteRecord};
 pub use model::{
-    CreateNoteInput, DirectorySwitchMode, DockEdge, Note, NoteColor, NoteMeta, NotePatch,
+    CreateNoteInput, DetachTabOutcome, DirectorySwitchMode, DockEdge, Note, NoteColor, NoteMeta,
+    NotePatch, TabGroupMeta, TabGroupPatch,
 };
 pub use store::{validate_title, NoteStore, SyncReport};
 
