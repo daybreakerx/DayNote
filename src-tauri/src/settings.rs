@@ -485,6 +485,10 @@ impl SettingsManager {
         next.dock_handle_length = Some(clamped);
         self.save_config(next)?;
 
+        if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
+            dock.set_handle_length(app, clamped as f64);
+        }
+
         let snapshot = self.snapshot(app);
         let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
         Ok(snapshot)

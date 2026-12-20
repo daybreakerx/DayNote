@@ -24,6 +24,19 @@ pub fn apply_sticky_window_style(window: &WebviewWindow) {
     linux::apply_sticky_window_style(window);
 }
 
+/// Applies or clears a rounded-rectangle window clip region in physical window-local pixels.
+/// `Some((left, top, right, bottom, corner_radius_px))` clips the window; `None` restores full bounds.
+pub fn set_window_clip_rect(window: &WebviewWindow, rect: Option<(i32, i32, i32, i32, i32)>) {
+    #[cfg(target_os = "windows")]
+    windows::set_window_clip_rect(window, rect);
+
+    #[cfg(target_os = "macos")]
+    macos::set_window_clip_rect(window, rect);
+
+    #[cfg(target_os = "linux")]
+    linux::set_window_clip_rect(window, rect);
+}
+
 /// Shows a window without activating or stealing keyboard focus where supported.
 pub fn show_window_no_activate(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]

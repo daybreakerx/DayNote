@@ -222,7 +222,7 @@ pub async fn patch_note(
         dock.update_flags(&app, &id, pinned_changed, collapsed_changed);
     }
     if visible_changed == Some(false) {
-        dock.unregister_window(&id);
+        dock.unregister_window_and_rebalance(&app, &id);
         close_note_window(&app, &id);
         tray::emit_tray_refresh(&app);
     } else if visible_changed == Some(true) {
@@ -252,7 +252,7 @@ pub async fn hide_note(
             .map_err(|e| e.to_string())?;
     }
     watcher::mark_internal_write(&app);
-    dock.unregister_window(&id);
+    dock.unregister_window_and_rebalance(&app, &id);
     close_note_window(&app, &id);
     tray::emit_tray_refresh(&app);
     Ok(())
@@ -270,7 +270,7 @@ pub async fn delete_note(
         store.delete_note(&id).map_err(|e| e.to_string())?;
     }
     watcher::mark_internal_write(&app);
-    dock.unregister_window(&id);
+    dock.unregister_window_and_rebalance(&app, &id);
     close_note_window(&app, &id);
     tray::emit_tray_refresh(&app);
     Ok(())

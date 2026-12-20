@@ -6,6 +6,8 @@ pub fn apply_sticky_window_style(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);
 }
 
+pub fn set_window_clip_rect(_window: &WebviewWindow, _rect: Option<(i32, i32, i32, i32, i32)>) {}
+
 pub fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);
     let _ = window.show();

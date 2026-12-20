@@ -214,7 +214,7 @@ fn reconcile(app: &AppHandle) {
 
     let dock = app.state::<DockManager>();
     for note_id in &report.removed {
-        dock.unregister_window(note_id);
+        dock.unregister_window_and_rebalance(app, note_id);
         close_note_window(app, note_id);
     }
 

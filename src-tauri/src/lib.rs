@@ -72,11 +72,13 @@ pub fn run() {
             let notes = store.ensure_welcome_note().map_err(|e| e.to_string())?;
 
             let initial_peek_width = settings_manager.dock_peek_width() as f64;
+            let initial_handle_length = settings_manager.dock_handle_length() as f64;
             app.manage(settings_manager);
             app.manage(AppState {
                 store: Mutex::new(store),
             });
-            let dock_manager = DockManager::with_peek_width(initial_peek_width);
+            let dock_manager =
+                DockManager::with_dock_settings(initial_peek_width, initial_handle_length);
             app.manage(dock_manager.clone());
             app.manage(updater::UpdaterManager::new(&handle));
             app.manage(tray::TrayMenuState::new());

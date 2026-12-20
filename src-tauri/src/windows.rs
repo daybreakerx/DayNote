@@ -212,13 +212,14 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
     let event_label = label.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Focused(true) => {
+            dock_manager.on_window_focused(&event_app, &note_id);
             crate::cheatsheet::on_note_window_focused(&event_app, &event_label, &note_id);
         }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             dock_manager.on_window_moved_or_resized(&note_id);
         }
         WindowEvent::Destroyed => {
-            dock_manager.unregister_window(&note_id);
+            dock_manager.unregister_window_and_rebalance(&event_app, &note_id);
             crate::cheatsheet::on_note_window_destroyed(&event_app, &event_label);
         }
         _ => {}
@@ -246,6 +247,7 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
 pub fn close_note_window(app: &AppHandle, id: &str) {
     let label = window_label_for_note(id);
     if let Some(window) = app.get_webview_window(&label) {
+        platform::set_window_clip_rect(&window, None);
         let _ = window.close();
     }
 }

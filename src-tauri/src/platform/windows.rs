@@ -15,6 +15,21 @@ const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
     fn ShowWindow(hwnd: *mut core::ffi::c_void, n_cmd_show: i32) -> i32;
+    fn SetWindowRgn(hwnd: *mut core::ffi::c_void, hrgn: *mut core::ffi::c_void, b_redraw: i32)
+        -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateRoundRectRgn(
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        w: i32,
+        h: i32,
+    ) -> *mut core::ffi::c_void;
+    fn DeleteObject(ho: *mut core::ffi::c_void) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -48,6 +63,29 @@ fn path_to_wide_null(path: &Path) -> Vec<u16> {
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     // Keep sticky notes unobtrusive on the Windows taskbar; managed via system tray.
     let _ = window.set_skip_taskbar(true);
+}
+
+pub fn set_window_clip_rect(window: &WebviewWindow, rect: Option<(i32, i32, i32, i32, i32)>) {
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    unsafe {
+        match rect {
+            Some((left, top, right, bottom, radius)) => {
+                let diameter = radius.max(0).saturating_mul(2);
+                let rgn = CreateRoundRectRgn(left, top, right, bottom, diameter, diameter);
+                if !rgn.is_null() {
+                    let applied = SetWindowRgn(hwnd.0, rgn, 1);
+                    if applied == 0 {
+                        DeleteObject(rgn);
+                    }
+                }
+            }
+            None => {
+                SetWindowRgn(hwnd.0, ptr::null_mut(), 1);
+            }
+        }
+    }
 }
 
 pub fn show_window_no_activate(window: &WebviewWindow) {

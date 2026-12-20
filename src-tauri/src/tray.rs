@@ -761,7 +761,8 @@ pub fn hide_note_from_tray_blocking(app: &AppHandle, note_id: &str) -> Result<()
             .map_err(|e| e.to_string())?;
     }
     crate::watcher::mark_internal_write(app);
-    app.state::<DockManager>().unregister_window(note_id);
+    app.state::<DockManager>()
+        .unregister_window_and_rebalance(app, note_id);
     close_note_window(app, note_id);
     hide_tray_preview(app);
     emit_tray_refresh(app);

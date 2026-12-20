@@ -6,6 +6,8 @@ pub fn apply_sticky_window_style(_window: &WebviewWindow) {
     // Reserved for macOS NSVisualEffect / NSWindowCollectionBehavior tuning during macOS port.
 }
 
+pub fn set_window_clip_rect(_window: &WebviewWindow, _rect: Option<(i32, i32, i32, i32, i32)>) {}
+
 pub fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.show();
 }

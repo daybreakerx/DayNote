@@ -15,6 +15,9 @@ export interface DockStatePayload {
   dockEdge: DockEdge | null;
   visualState: DockVisualState;
   autoHidePaused: boolean;
+  handleOffset?: number;
+  handleLength?: number;
+  handleThickness?: number;
 }
 
 export interface NoteMeta {
@@ -81,6 +84,7 @@ export interface NoteTheme {
   muted: string;
   swatch: string;
   accent: string;
+  edgeColor: string;
 }
 
 export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
@@ -94,6 +98,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#7A725A",
     swatch: "#F3E6AC",
     accent: "#E8844E",
+    edgeColor: "#E8BC52",
   },
   pink: {
     label: "樱粉",
@@ -105,6 +110,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#825566",
     swatch: "#F2A7C2",
     accent: "#DB2777",
+    edgeColor: "#EC7FA8",
   },
   mint: {
     label: "薄荷",
@@ -116,6 +122,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#4E7863",
     swatch: "#8FD6B2",
     accent: "#059669",
+    edgeColor: "#4BBF8B",
   },
   sky: {
     label: "晴蓝",
@@ -127,6 +134,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#4F6F8C",
     swatch: "#8DC4F4",
     accent: "#0284C7",
+    edgeColor: "#54A7EC",
   },
   lavender: {
     label: "淡紫",
@@ -138,6 +146,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#6B5A8C",
     swatch: "#BBA2F2",
     accent: "#7C3AED",
+    edgeColor: "#9B76EA",
   },
   graphite: {
     label: "深灰",
@@ -149,6 +158,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#9AA0AB",
     swatch: "#3E424B",
     accent: "#60A5FA",
+    edgeColor: "#3E424B",
   },
 };
 

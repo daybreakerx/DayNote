@@ -25,6 +25,7 @@ import {
 } from "react";
 import {
   cheatsheetBridge,
+  isTauriRuntime,
   noteBridge,
   settingsBridge,
   trayBridge,
@@ -39,6 +40,7 @@ import {
   type NoteColor,
 } from "../types/note";
 import {
+  DEFAULT_DOCK_HANDLE_LENGTH,
   DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
@@ -47,12 +49,19 @@ import {
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 import { Tooltip } from "./Tooltip";
 
+interface DockHandleMetrics {
+  offset?: number;
+  length: number;
+  thickness: number;
+}
+
 interface StickyNoteWindowProps {
   initialNote: Note;
   initialDockState?: DockStatePayload;
   autoFocusTitle?: boolean;
   initialShortcuts?: ShortcutConfig;
   initialDockPeekWidth?: number;
+  initialDockHandleLength?: number;
 }
 
 const DOCK_EDGE_LABEL: Record<DockEdge, string> = {
@@ -75,6 +84,7 @@ export function StickyNoteWindow({
   autoFocusTitle = false,
   initialShortcuts,
   initialDockPeekWidth,
+  initialDockHandleLength,
 }: StickyNoteWindowProps) {
   const initialDockEdge: DockEdge | null =
     initialDockState !== undefined
@@ -96,6 +106,24 @@ export function StickyNoteWindow({
   const [dockPeekWidth, setDockPeekWidth] = useState<number>(
     initialDockPeekWidth ?? DEFAULT_DOCK_PEEK_WIDTH
   );
+  const [dockHandleLength, setDockHandleLength] = useState<number>(
+    initialDockHandleLength ?? DEFAULT_DOCK_HANDLE_LENGTH
+  );
+  const [dockHandleMetrics, setDockHandleMetrics] =
+    useState<DockHandleMetrics | null>(() => {
+      if (initialDockState?.visualState !== "hidden") return null;
+      return {
+        offset: initialDockState.handleOffset,
+        length:
+          initialDockState.handleLength ??
+          initialDockHandleLength ??
+          DEFAULT_DOCK_HANDLE_LENGTH,
+        thickness:
+          initialDockState.handleThickness ??
+          initialDockPeekWidth ??
+          DEFAULT_DOCK_PEEK_WIDTH,
+      };
+    });
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingTitle, setEditingTitle] = useState(Boolean(autoFocusTitle));
@@ -125,6 +153,10 @@ export function StickyNoteWindow({
   collapsedRef.current = note.meta.collapsed;
   const noteWidthRef = useRef(note.meta.width);
   noteWidthRef.current = note.meta.width;
+  const dockPeekWidthRef = useRef(dockPeekWidth);
+  dockPeekWidthRef.current = dockPeekWidth;
+  const dockHandleLengthRef = useRef(dockHandleLength);
+  dockHandleLengthRef.current = dockHandleLength;
 
   const theme = NOTE_THEMES[note.meta.color] ?? NOTE_THEMES.yellow;
   const btnHoverClass = theme.isDark ? "hover:bg-white/15" : "hover:bg-black/10";
@@ -345,6 +377,19 @@ export function StickyNoteWindow({
       setDockEdge(state.dockEdge);
       setDockVisualState(state.visualState);
       setAutoHidePaused(state.autoHidePaused);
+      if (state.visualState === "hidden") {
+        setDockHandleMetrics((prev) => ({
+          offset: state.handleOffset ?? prev?.offset,
+          length:
+            state.handleLength ?? prev?.length ?? dockHandleLengthRef.current,
+          thickness:
+            state.handleThickness ??
+            prev?.thickness ??
+            dockPeekWidthRef.current,
+        }));
+      } else {
+        setDockHandleMetrics(null);
+      }
       setNote((prev) =>
         prev.meta.dockEdge === state.dockEdge
           ? prev
@@ -443,6 +488,9 @@ export function StickyNoteWindow({
           if (typeof snapshot.dockPeekWidth === "number") {
             setDockPeekWidth(snapshot.dockPeekWidth);
           }
+          if (typeof snapshot.dockHandleLength === "number") {
+            setDockHandleLength(snapshot.dockHandleLength);
+          }
           if (lastNotesDir !== undefined && snapshot.notesDir !== lastNotesDir) {
             noteBridge.clearImageCache();
             void refreshNoteTitles();
@@ -459,13 +507,20 @@ export function StickyNoteWindow({
       })
     );
 
-    if (!initialShortcuts || initialDockPeekWidth === undefined) {
+    if (
+      !initialShortcuts ||
+      initialDockPeekWidth === undefined ||
+      initialDockHandleLength === undefined
+    ) {
       fireAndForget(
         Promise.resolve(settingsBridge.getSettings()).then((snapshot) => {
           if (active && snapshot && !updatedByEvent) {
             setShortcuts(snapshot.shortcuts);
             if (typeof snapshot.dockPeekWidth === "number") {
               setDockPeekWidth(snapshot.dockPeekWidth);
+            }
+            if (typeof snapshot.dockHandleLength === "number") {
+              setDockHandleLength(snapshot.dockHandleLength);
             }
           }
         })
@@ -476,7 +531,12 @@ export function StickyNoteWindow({
       active = false;
       unsub?.();
     };
-  }, [initialDockPeekWidth, initialShortcuts, refreshNoteTitles]);
+  }, [
+    initialDockHandleLength,
+    initialDockPeekWidth,
+    initialShortcuts,
+    refreshNoteTitles,
+  ]);
 
   // Hold docked window open while popover menu or title editing is active
   useEffect(() => {
@@ -814,10 +874,20 @@ export function StickyNoteWindow({
     [note.meta.id]
   );
 
+  const isDockedHidden = dockVisualState === "hidden" && dockEdge !== null;
+  const isWindowsNativeClip =
+    isTauriRuntime() &&
+    typeof navigator !== "undefined" &&
+    /Win/i.test(navigator.userAgent);
+  const tagThickness = dockHandleMetrics?.thickness ?? dockPeekWidth;
+  const tagLength = dockHandleMetrics?.length ?? dockHandleLength;
+  const tagOffset = dockHandleMetrics?.offset;
+  const tagRadius = Math.min(6, Math.max(2, tagThickness));
+
   const themeVars = {
-    backgroundColor: theme.bg,
+    backgroundColor: isDockedHidden && isWindowsNativeClip ? theme.edgeColor : theme.bg,
     color: theme.text,
-    border: `1px solid ${theme.border}`,
+    border: isDockedHidden ? "none" : `1px solid ${theme.border}`,
     "--dn-code-bg": theme.isDark
       ? "rgba(255, 255, 255, 0.12)"
       : "rgba(0, 0, 0, 0.08)",
@@ -847,8 +917,6 @@ export function StickyNoteWindow({
   const pauseTooltip = autoHidePaused
     ? "恢复贴边自动隐藏"
     : "暂时不贴边隐藏（保持当前位置）";
-
-  const isDockedHidden = dockVisualState === "hidden" && dockEdge !== null;
 
   return (
     <div
@@ -1306,54 +1374,61 @@ export function StickyNoteWindow({
         />
       </main>
 
-      {/* Sleek exposed peek-strip overlay when window is docked and slid into the screen edge */}
+      {/* Solid bookmark-tag overlay when docked and hidden (Win32 SetWindowRgn clips to exact tag rect) */}
       {isDockedHidden && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-40"
-          style={{ backgroundColor: theme.headerBg }}
+          data-dock-handle="tag"
+          onMouseDown={(e) => e.preventDefault()}
+          className="pointer-events-auto absolute inset-0 z-40 cursor-pointer"
+          style={{
+            backgroundColor: isWindowsNativeClip ? theme.edgeColor : theme.bg,
+          }}
         >
-          {dockEdge === "left" && (
+          {!isWindowsNativeClip && dockEdge === "left" && (
             <div
-              className="absolute right-0 top-0 flex h-full items-center justify-center"
-              style={{ width: `${dockPeekWidth}px` }}
-            >
-              <div
-                className="h-14 rounded-full opacity-85"
-                style={{
-                  width: `${Math.max(2, Math.min(4, Math.round(dockPeekWidth * 0.36)))}px`,
-                  backgroundColor: theme.accent,
-                }}
-              />
-            </div>
+              className="absolute right-0"
+              style={{
+                width: `${tagThickness}px`,
+                height: `${tagLength}px`,
+                top: tagOffset !== undefined ? `${tagOffset}px` : "50%",
+                transform:
+                  tagOffset !== undefined ? undefined : "translateY(-50%)",
+                backgroundColor: theme.edgeColor,
+                borderTopRightRadius: `${tagRadius}px`,
+                borderBottomRightRadius: `${tagRadius}px`,
+              }}
+            />
           )}
-          {dockEdge === "right" && (
+          {!isWindowsNativeClip && dockEdge === "right" && (
             <div
-              className="absolute left-0 top-0 flex h-full items-center justify-center"
-              style={{ width: `${dockPeekWidth}px` }}
-            >
-              <div
-                className="h-14 rounded-full opacity-85"
-                style={{
-                  width: `${Math.max(2, Math.min(4, Math.round(dockPeekWidth * 0.36)))}px`,
-                  backgroundColor: theme.accent,
-                }}
-              />
-            </div>
+              className="absolute left-0"
+              style={{
+                width: `${tagThickness}px`,
+                height: `${tagLength}px`,
+                top: tagOffset !== undefined ? `${tagOffset}px` : "50%",
+                transform:
+                  tagOffset !== undefined ? undefined : "translateY(-50%)",
+                backgroundColor: theme.edgeColor,
+                borderTopLeftRadius: `${tagRadius}px`,
+                borderBottomLeftRadius: `${tagRadius}px`,
+              }}
+            />
           )}
-          {dockEdge === "top" && (
+          {!isWindowsNativeClip && dockEdge === "top" && (
             <div
-              className="absolute bottom-0 left-0 flex w-full items-center justify-center"
-              style={{ height: `${dockPeekWidth}px` }}
-            >
-              <div
-                className="w-16 rounded-full opacity-85"
-                style={{
-                  height: `${Math.max(2, Math.min(4, Math.round(dockPeekWidth * 0.36)))}px`,
-                  backgroundColor: theme.accent,
-                }}
-              />
-            </div>
+              className="absolute bottom-0"
+              style={{
+                height: `${tagThickness}px`,
+                width: `${tagLength}px`,
+                left: tagOffset !== undefined ? `${tagOffset}px` : "50%",
+                transform:
+                  tagOffset !== undefined ? undefined : "translateX(-50%)",
+                backgroundColor: theme.edgeColor,
+                borderBottomLeftRadius: `${tagRadius}px`,
+                borderBottomRightRadius: `${tagRadius}px`,
+              }}
+            />
           )}
         </div>
       )}

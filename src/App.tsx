@@ -112,6 +112,7 @@ function NoteApp() {
             autoFocusTitle={bootstrap?.autoFocusTitle}
             initialShortcuts={bootstrap?.shortcuts}
             initialDockPeekWidth={bootstrap?.dockPeekWidth}
+            initialDockHandleLength={bootstrap?.dockHandleLength}
           />
         </div>
       </div>
@@ -125,6 +126,7 @@ function NoteApp() {
       autoFocusTitle={bootstrap?.autoFocusTitle}
       initialShortcuts={bootstrap?.shortcuts}
       initialDockPeekWidth={bootstrap?.dockPeekWidth}
+      initialDockHandleLength={bootstrap?.dockHandleLength}
     />
   );
 }
