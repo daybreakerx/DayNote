@@ -44,13 +44,15 @@ pub enum ShortcutAction {
     NewNote,
     ShowAll,
     HideAll,
+    CheatSheet,
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 3] = [
+    pub const ALL: [ShortcutAction; 4] = [
         ShortcutAction::NewNote,
         ShortcutAction::ShowAll,
         ShortcutAction::HideAll,
+        ShortcutAction::CheatSheet,
     ];
 }
 
@@ -60,6 +62,7 @@ pub struct ShortcutConfig {
     pub new_note: Option<String>,
     pub show_all: Option<String>,
     pub hide_all: Option<String>,
+    pub cheat_sheet: Option<String>,
 }
 
 impl Default for ShortcutConfig {
@@ -68,6 +71,7 @@ impl Default for ShortcutConfig {
             new_note: Some("CommandOrControl+Alt+N".to_string()),
             show_all: Some("CommandOrControl+Alt+S".to_string()),
             hide_all: None,
+            cheat_sheet: Some("CommandOrControl+Alt+Slash".to_string()),
         }
     }
 }
@@ -78,9 +82,9 @@ impl ShortcutConfig {
             ShortcutAction::NewNote => self.new_note.as_deref(),
             ShortcutAction::ShowAll => self.show_all.as_deref(),
             ShortcutAction::HideAll => self.hide_all.as_deref(),
+            ShortcutAction::CheatSheet => self.cheat_sheet.as_deref(),
         }
     }
-
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +93,7 @@ pub struct ShortcutRegistrationStatus {
     pub new_note_conflict: Option<String>,
     pub show_all_conflict: Option<String>,
     pub hide_all_conflict: Option<String>,
+    pub cheat_sheet_conflict: Option<String>,
 }
 
 impl ShortcutRegistrationStatus {
@@ -97,6 +102,7 @@ impl ShortcutRegistrationStatus {
             ShortcutAction::NewNote => self.new_note_conflict.as_deref(),
             ShortcutAction::ShowAll => self.show_all_conflict.as_deref(),
             ShortcutAction::HideAll => self.hide_all_conflict.as_deref(),
+            ShortcutAction::CheatSheet => self.cheat_sheet_conflict.as_deref(),
         }
     }
 
@@ -105,6 +111,7 @@ impl ShortcutRegistrationStatus {
             ShortcutAction::NewNote => self.new_note_conflict = value,
             ShortcutAction::ShowAll => self.show_all_conflict = value,
             ShortcutAction::HideAll => self.hide_all_conflict = value,
+            ShortcutAction::CheatSheet => self.cheat_sheet_conflict = value,
         }
     }
 }
@@ -215,6 +222,7 @@ pub fn normalize_shortcut_config(config: ShortcutConfig) -> ShortcutConfig {
         new_note: clean(config.new_note),
         show_all: clean(config.show_all),
         hide_all: clean(config.hide_all),
+        cheat_sheet: clean(config.cheat_sheet),
     }
 }
 
@@ -989,6 +997,10 @@ mod tests {
         );
         assert_eq!(config.show_all.as_deref(), Some("CommandOrControl+Alt+S"));
         assert_eq!(config.hide_all, None);
+        assert_eq!(
+            config.cheat_sheet.as_deref(),
+            Some("CommandOrControl+Alt+Slash")
+        );
 
         let value = serde_json::to_value(&config).expect("serialize shortcut config");
         assert_eq!(
@@ -996,7 +1008,8 @@ mod tests {
             serde_json::json!({
                 "newNote": "CommandOrControl+Alt+N",
                 "showAll": "CommandOrControl+Alt+S",
-                "hideAll": null
+                "hideAll": null,
+                "cheatSheet": "CommandOrControl+Alt+Slash"
             })
         );
     }
@@ -1017,6 +1030,7 @@ mod tests {
                 new_note_conflict: Some("occupied".to_string()),
                 show_all_conflict: None,
                 hide_all_conflict: None,
+                cheat_sheet_conflict: None,
             },
             dock_peek_width: DEFAULT_DOCK_PEEK_WIDTH,
             dock_handle_length: DEFAULT_DOCK_HANDLE_LENGTH,
@@ -1035,6 +1049,7 @@ mod tests {
         assert_eq!(value["shortcutStatus"]["newNoteConflict"], "occupied");
         assert!(value["shortcutStatus"].get("showAllConflict").is_some());
         assert!(value["shortcutStatus"].get("hideAllConflict").is_some());
+        assert!(value["shortcutStatus"].get("cheatSheetConflict").is_some());
         assert_eq!(value["dockPeekWidth"], DEFAULT_DOCK_PEEK_WIDTH);
         assert_eq!(value["dockHandleLength"], DEFAULT_DOCK_HANDLE_LENGTH);
         assert_eq!(value["defaultNoteColor"], "mint");
@@ -1061,6 +1076,7 @@ mod tests {
             new_note: Some("Ctrl+Alt+N".to_string()),
             show_all: Some(" ctrl+alt+n ".to_string()),
             hide_all: None,
+            cheat_sheet: None,
         };
         assert!(has_duplicate_shortcuts(&same_raw));
 
@@ -1068,6 +1084,7 @@ mod tests {
             new_note: Some("Ctrl+Alt+N".to_string()),
             show_all: Some("Alt+Ctrl+N".to_string()),
             hide_all: None,
+            cheat_sheet: None,
         };
         assert!(has_duplicate_shortcuts(&alias_order));
 
@@ -1075,6 +1092,7 @@ mod tests {
             new_note: Some("Ctrl+Alt+N".to_string()),
             show_all: Some("Ctrl+Alt+S".to_string()),
             hide_all: None,
+            cheat_sheet: Some("Ctrl+Alt+Slash".to_string()),
         };
         assert!(!has_duplicate_shortcuts(&distinct));
     }
@@ -1092,6 +1110,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ShortcutAction::HideAll).unwrap(),
             serde_json::json!("hideAll")
+        );
+        assert_eq!(
+            serde_json::to_value(ShortcutAction::CheatSheet).unwrap(),
+            serde_json::json!("cheatSheet")
         );
         let result = ShortcutCheckResult::unavailable(CONFLICT_INVALID);
         assert_eq!(
@@ -1121,6 +1143,7 @@ mod tests {
                 new_note: Some("Ctrl+Alt+N".to_string()),
                 show_all: None,
                 hide_all: Some("Ctrl+Alt+H".to_string()),
+                cheat_sheet: Some("Ctrl+Alt+Slash".to_string()),
             },
             dev_autostart_enabled: None,
             dock_peek_width: Some(12),
@@ -1157,5 +1180,32 @@ mod tests {
         assert_eq!(loaded.default_note_color, None);
         assert_eq!(loaded.new_note_mode, None);
         assert_eq!(NewNoteMode::default(), NewNoteMode::Window);
+    }
+
+    #[test]
+    fn legacy_settings_json_populates_default_cheat_sheet_shortcut() {
+        let legacy_json = r#"{
+            "shortcuts": {
+                "newNote": "CommandOrControl+Alt+N",
+                "showAll": "CommandOrControl+Alt+S",
+                "hideAll": null
+            }
+        }"#;
+        let loaded: PersistedSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(
+            loaded.shortcuts.cheat_sheet.as_deref(),
+            Some("CommandOrControl+Alt+Slash")
+        );
+
+        let cleared_json = r#"{
+            "shortcuts": {
+                "newNote": "CommandOrControl+Alt+N",
+                "showAll": null,
+                "hideAll": null,
+                "cheatSheet": null
+            }
+        }"#;
+        let cleared: PersistedSettings = serde_json::from_str(cleared_json).unwrap();
+        assert_eq!(cleared.shortcuts.cheat_sheet, None);
     }
 }

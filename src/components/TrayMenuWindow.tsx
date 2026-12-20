@@ -1,5 +1,6 @@
 import {
   ArrowUpCircle,
+  BookOpen,
   ChevronLeft,
   Eye,
   EyeOff,
@@ -346,6 +347,11 @@ export function TrayMenuWindow() {
     fireAndForget(trayBridge.openSettings());
   };
 
+  const handleOpenCheatSheet = () => {
+    closePreviewNow();
+    fireAndForget(trayBridge.openCheatSheet());
+  };
+
   const handleCheckUpdates = () => {
     closePreviewNow();
     fireAndForget(trayBridge.checkUpdates());
@@ -594,6 +600,15 @@ export function TrayMenuWindow() {
         className="mt-1.5 flex shrink-0 items-center gap-0.5 border-t pt-1.5"
         style={{ borderColor: THEME.border }}
       >
+        <button
+          type="button"
+          onClick={handleOpenCheatSheet}
+          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[11.5px] text-[#5F584A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
+        >
+          <BookOpen className="h-3.5 w-3.5 shrink-0" />
+          <span>语法速查</span>
+        </button>
+
         <button
           type="button"
           onClick={handleCheckUpdates}

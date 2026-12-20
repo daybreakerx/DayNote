@@ -3,13 +3,21 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { Annotation, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { ListTodo } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { createFormatCommandsExtension } from "../editor/formatCommands";
 import { parseFrontmatterBlock } from "../editor/frontmatter";
 import {
   applyFoldedHeadingFingerprints,
   createHeadingFoldExtension,
 } from "../editor/headingFold";
+import { applyInsertMarkdown } from "../editor/insertMarkdown";
 import {
   createLivePreviewExtension,
   refreshLivePreviewEffect,
@@ -23,10 +31,15 @@ import {
   getWikilinkCompletionItems,
   type WikilinkCompletionItem,
 } from "../editor/wikilinks";
+import type { InsertMarkdownPayload } from "../lib/bridge";
 import { formatShortcutLabel } from "../types/settings";
 import { Tooltip } from "./Tooltip";
 
 const externalSyncAnnotation = Annotation.define<boolean>();
+
+export interface MarkdownEditorHandle {
+  insertMarkdown: (payload: InsertMarkdownPayload) => void;
+}
 
 interface MarkdownEditorProps {
   value: string;
@@ -50,19 +63,37 @@ interface CompletionState {
   query: string;
 }
 
-export function MarkdownEditor({
-  value,
-  onChange,
-  onOpenLink,
-  onOpenWikilink,
-  noteTitles,
-  onPasteImage,
-  resolveImageSrc,
-  initialFoldedHeadings,
-  onFoldedHeadingsChange,
-}: MarkdownEditorProps) {
+export const MarkdownEditor = forwardRef<
+  MarkdownEditorHandle,
+  MarkdownEditorProps
+>(function MarkdownEditor(
+  {
+    value,
+    onChange,
+    onOpenLink,
+    onOpenWikilink,
+    noteTitles,
+    onPasteImage,
+    resolveImageSrc,
+    initialFoldedHeadings,
+    onFoldedHeadingsChange,
+  },
+  ref
+) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertMarkdown(payload: InsertMarkdownPayload) {
+        const view = viewRef.current;
+        if (!view) return;
+        applyInsertMarkdown(view, payload);
+      },
+    }),
+    []
+  );
   const onChangeRef = useRef(onChange);
   const onOpenLinkRef = useRef(onOpenLink);
   const onOpenWikilinkRef = useRef(onOpenWikilink);
@@ -514,4 +545,4 @@ export function MarkdownEditor({
       )}
     </div>
   );
-}
+});

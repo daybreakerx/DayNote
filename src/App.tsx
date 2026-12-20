@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CheatSheetWindow } from "./components/CheatSheetWindow";
 import { SettingsWindow } from "./components/SettingsWindow";
 import { StickyNoteWindow } from "./components/StickyNoteWindow";
 import { TrayMenuWindow } from "./components/TrayMenuWindow";
@@ -178,6 +179,19 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
         <div className="h-[216px] w-[264px] overflow-hidden rounded-xl shadow-xl">
           <TrayPreviewWindow />
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "cheatsheet") {
+    if (isTauriRuntime()) {
+      return <CheatSheetWindow />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+        <div className="h-[600px] w-[456px] overflow-hidden rounded-xl shadow-xl">
+          <CheatSheetWindow />
         </div>
       </div>
     );

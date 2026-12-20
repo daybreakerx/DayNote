@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Lock,
@@ -22,7 +23,12 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { noteBridge, settingsBridge, trayBridge } from "../lib/bridge";
+import {
+  cheatsheetBridge,
+  noteBridge,
+  settingsBridge,
+  trayBridge,
+} from "../lib/bridge";
 import {
   NOTE_COLORS,
   NOTE_THEMES,
@@ -38,7 +44,7 @@ import {
   formatShortcutLabel,
   type ShortcutConfig,
 } from "../types/settings";
-import { MarkdownEditor } from "./MarkdownEditor";
+import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 import { Tooltip } from "./Tooltip";
 
 interface StickyNoteWindowProps {
@@ -114,6 +120,11 @@ export function StickyNoteWindow({
   const titleDragCleanupRef = useRef<(() => void) | null>(null);
   const expandedHeightRef = useRef<number>(Math.max(initialNote.meta.height, 260));
   const hasInitialDockStateRef = useRef(Boolean(initialDockState));
+  const editorRef = useRef<MarkdownEditorHandle | null>(null);
+  const collapsedRef = useRef(note.meta.collapsed);
+  collapsedRef.current = note.meta.collapsed;
+  const noteWidthRef = useRef(note.meta.width);
+  noteWidthRef.current = note.meta.width;
 
   const theme = NOTE_THEMES[note.meta.color] ?? NOTE_THEMES.yellow;
   const btnHoverClass = theme.isDark ? "hover:bg-white/15" : "hover:bg-black/10";
@@ -223,6 +234,84 @@ export function StickyNoteWindow({
       unsub?.();
     };
   }, [refreshNoteTitles]);
+
+  // Listen for Markdown insertions from the CheatSheet window.
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+    let rafId: number | null = null;
+
+    fireAndForget(
+      Promise.resolve(
+        cheatsheetBridge.subscribeInsertMarkdown((payload) => {
+          if (!active) return;
+          if (collapsedRef.current) {
+            setNote((prev) => ({
+              ...prev,
+              meta: { ...prev.meta, collapsed: false },
+            }));
+            fireAndForget(
+              noteBridge.patchNote(note.meta.id, { collapsed: false })
+            );
+            fireAndForget(
+              noteBridge.setWindowHeight(
+                noteWidthRef.current,
+                expandedHeightRef.current
+              )
+            );
+            if (rafId !== null) window.cancelAnimationFrame(rafId);
+            rafId = window.requestAnimationFrame(() => {
+              rafId = null;
+              if (!active) return;
+              editorRef.current?.insertMarkdown(payload);
+            });
+            return;
+          }
+          editorRef.current?.insertMarkdown(payload);
+        })
+      ).then((off) => {
+        if (typeof off !== "function") return;
+        if (active) {
+          unsub = off;
+        } else {
+          off();
+        }
+      })
+    );
+
+    return () => {
+      active = false;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      unsub?.();
+    };
+  }, [note.meta.id]);
+
+  // Intercept Ctrl+/ (Windows/Linux) or Cmd+/ (macOS) in capture phase before CodeMirror handles it.
+  useEffect(() => {
+    const isMac =
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad/i.test(navigator.platform);
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      const primaryMod = isMac
+        ? e.metaKey && !e.ctrlKey
+        : e.ctrlKey && !e.metaKey;
+      if (
+        primaryMod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.isComposing &&
+        (e.key === "/" || e.code === "Slash")
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        fireAndForget(cheatsheetBridge.openWindow());
+      }
+    };
+    window.addEventListener("keydown", onCaptureKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
+    };
+  }, []);
 
   // Flush unsaved content on window unload / component unmount
   useEffect(() => {
@@ -1073,7 +1162,7 @@ export function StickyNoteWindow({
               <div
                 ref={menuPopoverRef}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="dn-popover-in absolute right-0 top-9 z-30 w-44 rounded-xl p-2 shadow-xl"
+                className="dn-popover-in absolute right-0 top-9 z-30 w-48 rounded-xl p-2 shadow-xl"
                 style={{
                   backgroundColor: theme.bg,
                   border: `1px solid ${theme.border}`,
@@ -1139,6 +1228,29 @@ export function StickyNoteWindow({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    resetDeleteConfirm();
+                    fireAndForget(cheatsheetBridge.openWindow());
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
+                  }`}
+                  style={{ color: theme.text }}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">语法与快捷键速查</span>
+                  </span>
+                  <kbd
+                    className="shrink-0 font-mono text-[10px]"
+                    style={{ color: theme.muted }}
+                  >
+                    {formatShortcutLabel("CmdOrCtrl+Slash") || "Ctrl+/"}
+                  </kbd>
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleDelete()}
                   className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
                     confirmDelete
@@ -1180,6 +1292,7 @@ export function StickyNoteWindow({
         }
       >
         <MarkdownEditor
+          ref={editorRef}
           key={note.meta.id}
           value={note.content}
           onChange={scheduleContentSave}

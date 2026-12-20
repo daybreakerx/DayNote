@@ -1,0 +1,353 @@
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::window::Color;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl};
+
+use crate::commands::AppState;
+use crate::dock::{read_window_and_work_area, DockManager};
+use crate::windows::webview_window_builder;
+
+pub const CHEATSHEET_WINDOW_LABEL: &str = "cheatsheet";
+pub const INSERT_MARKDOWN_EVENT: &str = "daynote://insert-markdown";
+pub const CHEATSHEET_TARGET_CHANGED_EVENT: &str = "daynote://cheatsheet-target-changed";
+
+const CHEATSHEET_WIDTH: f64 = 456.0;
+const CHEATSHEET_HEIGHT: f64 = 600.0;
+const CHEATSHEET_MIN_WIDTH: f64 = 400.0;
+const CHEATSHEET_MIN_HEIGHT: f64 = 460.0;
+const NO_OPEN_NOTE_ERROR: &str = "请先打开一张便签";
+
+#[derive(Default)]
+pub struct LastFocusedNoteState {
+    last_focused_window_label: Mutex<Option<String>>,
+}
+
+impl LastFocusedNoteState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_focused(&self, label: String) {
+        if let Ok(mut guard) = self.last_focused_window_label.lock() {
+            *guard = Some(label);
+        }
+    }
+
+    pub fn clear_if_matching(&self, label: &str) {
+        if let Ok(mut guard) = self.last_focused_window_label.lock() {
+            if guard.as_deref() == Some(label) {
+                *guard = None;
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.last_focused_window_label.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn get(&self) -> Option<String> {
+        self.last_focused_window_label
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InsertMarkdownPayload {
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: Option<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub block: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheatSheetTarget {
+    pub window_label: String,
+    pub note_id: String,
+    pub title: String,
+}
+
+fn note_id_from_window_label(label: &str) -> Option<&str> {
+    label.strip_prefix("note-")
+}
+
+fn lookup_note_title(app: &AppHandle, note_id: &str) -> Option<String> {
+    let state = app.try_state::<AppState>()?;
+    let store = state.store.lock().ok()?;
+    store.get_note(note_id).ok().map(|note| note.meta.title)
+}
+
+fn build_target_for_label(app: &AppHandle, label: &str) -> Option<CheatSheetTarget> {
+    let note_id = note_id_from_window_label(label)?;
+    let win = app.get_webview_window(label)?;
+    if !win.is_visible().unwrap_or(false) {
+        return None;
+    }
+    let title = lookup_note_title(app, note_id)?;
+    Some(CheatSheetTarget {
+        window_label: label.to_string(),
+        note_id: note_id.to_string(),
+        title,
+    })
+}
+
+/// Resolves the target note for cheatsheet insertion: prefers the last focused visible
+/// `note-*` window and falls back to any open visible `note-*` window.
+pub fn get_cheatsheet_target(app: &AppHandle) -> Option<CheatSheetTarget> {
+    if let Some(label) = app
+        .try_state::<LastFocusedNoteState>()
+        .and_then(|state| state.get())
+    {
+        if let Some(target) = build_target_for_label(app, &label) {
+            return Some(target);
+        }
+    }
+
+    let mut labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| label.starts_with("note-"))
+        .cloned()
+        .collect();
+    labels.sort();
+
+    for label in labels {
+        if let Some(target) = build_target_for_label(app, &label) {
+            return Some(target);
+        }
+    }
+
+    None
+}
+
+fn emit_target_if_cheatsheet_open(app: &AppHandle, target: Option<CheatSheetTarget>) {
+    if app.get_webview_window(CHEATSHEET_WINDOW_LABEL).is_some() {
+        let _ = app.emit_to(
+            CHEATSHEET_WINDOW_LABEL,
+            CHEATSHEET_TARGET_CHANGED_EVENT,
+            target,
+        );
+    }
+}
+
+/// Records the focused `note-*` window and notifies an open cheatsheet window without
+/// performing blocking Win32 window queries inside `on_window_event`.
+pub fn on_note_window_focused(app: &AppHandle, window_label: &str, note_id: &str) {
+    if let Some(state) = app.try_state::<LastFocusedNoteState>() {
+        state.set_focused(window_label.to_string());
+    }
+    if app.get_webview_window(CHEATSHEET_WINDOW_LABEL).is_none() {
+        return;
+    }
+    if let Some(title) = lookup_note_title(app, note_id) {
+        emit_target_if_cheatsheet_open(
+            app,
+            Some(CheatSheetTarget {
+                window_label: window_label.to_string(),
+                note_id: note_id.to_string(),
+                title,
+            }),
+        );
+    }
+}
+
+/// Clears focus tracking if the destroyed window was the last focused note and asynchronously
+/// refreshes the cheatsheet target footer if the cheatsheet window is open.
+pub fn on_note_window_destroyed(app: &AppHandle, window_label: &str) {
+    if let Some(state) = app.try_state::<LastFocusedNoteState>() {
+        state.clear_if_matching(window_label);
+    }
+    if app.get_webview_window(CHEATSHEET_WINDOW_LABEL).is_none() {
+        return;
+    }
+    let app_handle = app.clone();
+    let destroyed_label = window_label.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = get_cheatsheet_target(&app_handle)
+            .filter(|t| t.window_label != destroyed_label);
+        emit_target_if_cheatsheet_open(&app_handle, target);
+    });
+}
+
+/// Clears focus tracking when all note windows are closed.
+pub fn on_all_note_windows_closed(app: &AppHandle) {
+    if let Some(state) = app.try_state::<LastFocusedNoteState>() {
+        state.clear();
+    }
+    emit_target_if_cheatsheet_open(app, None);
+}
+
+/// Refreshes the cheatsheet footer if a renamed note is currently the target.
+pub fn notify_target_title_updated(app: &AppHandle, note_id: &str) {
+    if app.get_webview_window(CHEATSHEET_WINDOW_LABEL).is_none() {
+        return;
+    }
+    let app_handle = app.clone();
+    let updated_id = note_id.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(target) = get_cheatsheet_target(&app_handle) {
+            if target.note_id == updated_id {
+                emit_target_if_cheatsheet_open(&app_handle, Some(target));
+            }
+        }
+    });
+}
+
+/// Opens or focuses the standalone cheatsheet window. Must be invoked off the main UI thread
+/// (via `tauri::async_runtime::spawn_blocking`) to prevent `wry#583` deadlocks.
+pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(CHEATSHEET_WINDOW_LABEL) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    let active_work_area = get_cheatsheet_target(app)
+        .and_then(|target| app.get_webview_window(&target.window_label))
+        .and_then(|note_win| read_window_and_work_area(&note_win))
+        .map(|(_win_rect, work_rect, scale)| (work_rect, scale));
+
+    let window = webview_window_builder(
+        app,
+        CHEATSHEET_WINDOW_LABEL,
+        WebviewUrl::App("index.html?view=cheatsheet".into()),
+    )
+    .title("DayNote 语法与快捷键速查")
+    .inner_size(CHEATSHEET_WIDTH, CHEATSHEET_HEIGHT)
+    .min_inner_size(CHEATSHEET_MIN_WIDTH, CHEATSHEET_MIN_HEIGHT)
+    .decorations(false)
+    .resizable(true)
+    .maximizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(true)
+    .center()
+    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    .build()
+    .map_err(|error| error.to_string())?;
+
+    if let Some((work_rect, scale)) = active_work_area {
+        let safe_scale = if scale.is_finite() && scale > 0.1 {
+            scale
+        } else {
+            1.0
+        };
+        let w_px = (CHEATSHEET_WIDTH * safe_scale).round() as i32;
+        let h_px = (CHEATSHEET_HEIGHT * safe_scale).round() as i32;
+        let cx = work_rect.x + ((work_rect.width - w_px) / 2).max(0);
+        let cy = work_rect.y + ((work_rect.height - h_px) / 2).max(0);
+        let _ = window.set_position(PhysicalPosition::new(cx, cy));
+    }
+
+    Ok(())
+}
+
+/// Spawns cheatsheet window creation/focus on a blocking worker thread so global shortcut
+/// and tray callbacks never deadlock WebView2 creation.
+pub fn open_cheatsheet_window_async(app: &AppHandle) {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = open_cheatsheet_window_blocking(&app_handle);
+    });
+}
+
+pub fn close_cheatsheet_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(CHEATSHEET_WINDOW_LABEL) {
+        let _ = window.close();
+    }
+}
+
+pub fn insert_markdown_into_last_note_blocking(
+    app: &AppHandle,
+    payload: InsertMarkdownPayload,
+) -> Result<CheatSheetTarget, String> {
+    let target = get_cheatsheet_target(app).ok_or_else(|| NO_OPEN_NOTE_ERROR.to_string())?;
+
+    if let Some(dock) = app.try_state::<DockManager>() {
+        dock.expand_note_if_hidden(app, &target.note_id);
+    }
+
+    app.emit_to(&target.window_label, INSERT_MARKDOWN_EVENT, &payload)
+        .map_err(|e| e.to_string())?;
+
+    if let Some(win) = app.get_webview_window(&target.window_label) {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+
+    if let Some(state) = app.try_state::<LastFocusedNoteState>() {
+        state.set_focused(target.window_label.clone());
+    }
+
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_focused_note_state_tracks_and_clears_matching_label() {
+        let state = LastFocusedNoteState::new();
+        assert_eq!(state.get(), None);
+
+        state.set_focused("note-abc".to_string());
+        assert_eq!(state.get().as_deref(), Some("note-abc"));
+
+        state.clear_if_matching("note-other");
+        assert_eq!(state.get().as_deref(), Some("note-abc"));
+
+        state.clear_if_matching("note-abc");
+        assert_eq!(state.get(), None);
+
+        state.set_focused("note-xyz".to_string());
+        state.clear();
+        assert_eq!(state.get(), None);
+    }
+
+    #[test]
+    fn cheatsheet_payloads_serialize_in_camel_case() {
+        let payload = InsertMarkdownPayload {
+            prefix: "**".to_string(),
+            suffix: Some("**".to_string()),
+            placeholder: Some("加粗".to_string()),
+            block: false,
+        };
+        let value = serde_json::to_value(&payload).expect("serialize insert payload");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "prefix": "**",
+                "suffix": "**",
+                "placeholder": "加粗",
+                "block": false
+            })
+        );
+
+        let target = CheatSheetTarget {
+            window_label: "note-1".to_string(),
+            note_id: "1".to_string(),
+            title: "今日待办".to_string(),
+        };
+        let target_value = serde_json::to_value(&target).expect("serialize target");
+        assert_eq!(
+            target_value,
+            serde_json::json!({
+                "windowLabel": "note-1",
+                "noteId": "1",
+                "title": "今日待办"
+            })
+        );
+    }
+}

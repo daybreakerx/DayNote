@@ -7,6 +7,7 @@ use daynote_core::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::cheatsheet::{self, CheatSheetTarget, InsertMarkdownPayload};
 use crate::dock::{
     compute_new_note_position, dockable_edges_for, logical_rect_from_physical, note_logical_rect,
     read_all_monitor_work_areas, read_window_and_work_area, DockManager, DockStatePayload,
@@ -196,6 +197,7 @@ pub async fn rename_note(
     };
     watcher::mark_internal_write(&app);
     tray::emit_tray_refresh(&app);
+    cheatsheet::notify_target_title_updated(&app, &id);
     Ok(note)
 }
 
@@ -605,6 +607,54 @@ pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
 pub async fn close_settings_window(app: AppHandle) -> Result<(), String> {
     settings::close_settings_window(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_cheatsheet_window(app: AppHandle) -> Result<(), String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        cheatsheet::open_cheatsheet_window_blocking(&app_handle)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn close_cheatsheet_window(app: AppHandle) -> Result<(), String> {
+    cheatsheet::close_cheatsheet_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_cheatsheet_target(app: AppHandle) -> Result<Option<CheatSheetTarget>, String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || cheatsheet::get_cheatsheet_target(&app_handle))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn insert_markdown_into_last_note(
+    app: AppHandle,
+    payload: InsertMarkdownPayload,
+) -> Result<CheatSheetTarget, String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        cheatsheet::insert_markdown_into_last_note_blocking(&app_handle, payload)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn tray_open_cheatsheet(app: AppHandle) -> Result<(), String> {
+    tray::hide_tray_menu(&app);
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        cheatsheet::open_cheatsheet_window_blocking(&app_handle)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

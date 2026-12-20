@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowUpCircle,
+  BookOpen,
   ExternalLink,
   Folder,
   Info,
@@ -13,7 +14,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { noteBridge, settingsBridge, trayBridge } from "../lib/bridge";
+import {
+  cheatsheetBridge,
+  noteBridge,
+  settingsBridge,
+  trayBridge,
+} from "../lib/bridge";
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
 import { NOTE_COLORS, NOTE_THEMES, type NoteColor } from "../types/note";
 import {
@@ -95,33 +101,11 @@ const SHORTCUT_ROWS: ShortcutRowConfig[] = [
   { action: "newNote", label: "新建便签", statusKey: "newNoteConflict" },
   { action: "showAll", label: "显示全部便签", statusKey: "showAllConflict" },
   { action: "hideAll", label: "隐藏全部便签", statusKey: "hideAllConflict" },
-];
-
-const IN_NOTE_SHORTCUT_HINTS: Array<{ label: string; keys: string }> = [
-  { label: "重命名当前便签", keys: "F2 / 双击标题" },
   {
-    label: "加粗 / 斜体 / 删除线",
-    keys: [
-      formatShortcutLabel("CmdOrCtrl+B") || "Ctrl+B",
-      formatShortcutLabel("CmdOrCtrl+I") || "Ctrl+I",
-      formatShortcutLabel("CmdOrCtrl+Shift+X") || "Ctrl+Shift+X",
-    ].join(" / "),
+    action: "cheatSheet",
+    label: "语法与快捷键速查",
+    statusKey: "cheatSheetConflict",
   },
-  {
-    label: "高亮 / 行内代码 / 链接",
-    keys: [
-      formatShortcutLabel("CmdOrCtrl+Shift+H") || "Ctrl+Shift+H",
-      formatShortcutLabel("CmdOrCtrl+E") || "Ctrl+E",
-      formatShortcutLabel("CmdOrCtrl+K") || "Ctrl+K",
-    ].join(" / "),
-  },
-  {
-    label: "添加或切换待办（支持多行）",
-    keys: formatShortcutLabel("CmdOrCtrl+L") || "Ctrl+L",
-  },
-  { label: "行首快速创建待办", keys: "[] 空格 / 【】 空格" },
-  { label: "待办自动续行（空行再按退出）", keys: "Enter" },
-  { label: "折叠或展开便签", keys: "双击标题栏空白处" },
 ];
 
 const DOCK_PREVIEW_HEIGHT = 148;
@@ -1640,32 +1624,34 @@ export function SettingsWindow() {
                     })}
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>便签内快捷操作</div>
+                  <div className={GROUP_TITLE_CLASS}>便签内</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
                   >
-                    {IN_NOTE_SHORTCUT_HINTS.map(({ label, keys }, index) => (
-                      <div
-                        key={label}
-                        className={`flex items-center justify-between gap-3 px-3.5 py-2 text-[12px] ${
-                          index > 0 ? "border-t" : ""
-                        }`}
-                        style={{ borderColor: THEME.border }}
-                      >
-                        <span style={{ color: THEME.muted }}>{label}</span>
-                        <kbd
-                          className="shrink-0 rounded border border-b-2 px-1.5 py-0.5 font-mono text-[10px] font-medium"
-                          style={{
-                            backgroundColor: "#FFFDF0",
-                            borderColor: THEME.borderStrong,
-                            color: "#4B4535",
-                          }}
+                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          编辑与窗口快捷键
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
                         >
-                          {keys}
-                        </kbd>
+                          加粗、待办、双链、折叠等全部语法与快捷键，统一在速查浮窗中查看
+                        </p>
                       </div>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          fireAndForget(cheatsheetBridge.openWindow())
+                        }
+                        className={`${PRIMARY_BUTTON_CLASS} shrink-0`}
+                      >
+                        <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                        <span>打开速查</span>
+                      </button>
+                    </div>
                   </section>
                 </div>
               )}

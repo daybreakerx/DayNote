@@ -1,15 +1,17 @@
-export type ShortcutAction = "newNote" | "showAll" | "hideAll";
+export type ShortcutAction = "newNote" | "showAll" | "hideAll" | "cheatSheet";
 
 export interface ShortcutConfig {
   newNote: string | null;
   showAll: string | null;
   hideAll: string | null;
+  cheatSheet: string | null;
 }
 
 export interface ShortcutRegistrationStatus {
   newNoteConflict: string | null;
   showAllConflict: string | null;
   hideAllConflict: string | null;
+  cheatSheetConflict: string | null;
 }
 
 export type AutostartMode = "registry" | "msix" | "unsupported";
@@ -72,6 +74,7 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
   newNote: "CommandOrControl+Alt+N",
   showAll: "CommandOrControl+Alt+S",
   hideAll: null,
+  cheatSheet: "CommandOrControl+Alt+Slash",
 };
 
 export const DEFAULT_DOCK_PEEK_WIDTH = 4;

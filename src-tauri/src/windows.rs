@@ -208,12 +208,18 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
     }
 
     let note_id = note.meta.id.clone();
+    let event_app = app.clone();
+    let event_label = label.clone();
     window.on_window_event(move |event| match event {
+        WindowEvent::Focused(true) => {
+            crate::cheatsheet::on_note_window_focused(&event_app, &event_label, &note_id);
+        }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             dock_manager.on_window_moved_or_resized(&note_id);
         }
         WindowEvent::Destroyed => {
             dock_manager.unregister_window(&note_id);
+            crate::cheatsheet::on_note_window_destroyed(&event_app, &event_label);
         }
         _ => {}
     });
@@ -265,4 +271,5 @@ pub fn close_all_note_windows(app: &AppHandle) {
     if let Some(dock) = app.try_state::<DockManager>() {
         dock.clear_all();
     }
+    crate::cheatsheet::on_all_note_windows_closed(app);
 }

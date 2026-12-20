@@ -56,12 +56,30 @@ const BOOTSTRAP_CONSUMED_KEY = "daynote.bootstrap.consumed";
 const imageDataUrlCache = new Map<string, string>();
 const mockImageStore = new Map<string, string>();
 
+export interface InsertMarkdownPayload {
+  prefix: string;
+  suffix?: string | null;
+  placeholder?: string | null;
+  block: boolean;
+}
+
+export interface CheatSheetTarget {
+  windowLabel: string;
+  noteId: string;
+  title: string;
+}
+
 export const DOCK_STATE_EVENT = "daynote://dock-state";
 export const UPDATER_STATE_EVENT = "daynote://updater-state";
 export const SETTINGS_CHANGED_EVENT = "daynote://settings-changed";
 export const NOTE_UPDATED_EVENT = "daynote://note-updated";
 export const TRAY_REFRESH_EVENT = "daynote://tray-refresh";
 export const TRAY_PREVIEW_EVENT = "daynote://tray-preview";
+export const INSERT_MARKDOWN_EVENT = "daynote://insert-markdown";
+export const CHEATSHEET_TARGET_CHANGED_EVENT = "daynote://cheatsheet-target-changed";
+
+const mockInsertListeners = new Set<(payload: InsertMarkdownPayload) => void>();
+const mockTargetListeners = new Set<(target: CheatSheetTarget | null) => void>();
 
 // Module-scoped cache so React 19 <StrictMode> double-invocations of useState initializers
 // within the same document lifecycle receive the exact same consumed payload, while a true
@@ -177,9 +195,22 @@ function loadMockSettings(): MockSettingsState {
       notesDir: parsed.notesDir || DEFAULT_MOCK_DIR,
       autostartEnabled: Boolean(parsed.autostartEnabled),
       shortcuts: {
-        newNote: parsed.shortcuts?.newNote ?? DEFAULT_SHORTCUTS.newNote,
-        showAll: parsed.shortcuts?.showAll ?? DEFAULT_SHORTCUTS.showAll,
-        hideAll: parsed.shortcuts?.hideAll ?? DEFAULT_SHORTCUTS.hideAll,
+        newNote:
+          parsed.shortcuts?.newNote !== undefined
+            ? parsed.shortcuts.newNote
+            : DEFAULT_SHORTCUTS.newNote,
+        showAll:
+          parsed.shortcuts?.showAll !== undefined
+            ? parsed.shortcuts.showAll
+            : DEFAULT_SHORTCUTS.showAll,
+        hideAll:
+          parsed.shortcuts?.hideAll !== undefined
+            ? parsed.shortcuts.hideAll
+            : DEFAULT_SHORTCUTS.hideAll,
+        cheatSheet:
+          parsed.shortcuts?.cheatSheet !== undefined
+            ? parsed.shortcuts.cheatSheet
+            : DEFAULT_SHORTCUTS.cheatSheet,
       },
       dockPeekWidth: Math.min(
         MAX_DOCK_PEEK_WIDTH,
@@ -221,6 +252,7 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
       newNoteConflict: null,
       showAllConflict: null,
       hideAllConflict: null,
+      cheatSheetConflict: null,
     },
     dockPeekWidth: state.dockPeekWidth,
     dockHandleLength: state.dockHandleLength,
@@ -715,6 +747,7 @@ export const settingsBridge = {
       ["newNote", current.newNote],
       ["showAll", current.showAll],
       ["hideAll", current.hideAll],
+      ["cheatSheet", current.cheatSheet],
     ];
     for (const [key, val] of entries) {
       if (key !== action && val && val.trim().toLowerCase() === normalized) {
@@ -935,6 +968,12 @@ export const trayBridge = {
     }
   },
 
+  async openCheatSheet(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_open_cheatsheet");
+    }
+  },
+
   async checkUpdates(): Promise<void> {
     if (isTauriRuntime()) {
       await invoke<void>("tray_check_updates");
@@ -1021,5 +1060,91 @@ export const updaterBridge = {
       "_blank",
       "noopener,noreferrer"
     );
+  },
+};
+
+function resolveMockCheatSheetTarget(): CheatSheetTarget | null {
+  const notes = loadMockNotes();
+  const visible = notes.find((n) => n.meta.visible) ?? null;
+  if (!visible) return null;
+  return {
+    windowLabel: `note-${visible.meta.id}`,
+    noteId: visible.meta.id,
+    title: visible.meta.title,
+  };
+}
+
+export const cheatsheetBridge = {
+  async openWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("open_cheatsheet_window");
+    }
+  },
+
+  async closeWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("close_cheatsheet_window");
+    }
+  },
+
+  async setAlwaysOnTop(pinned: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      await getCurrentWindow().setAlwaysOnTop(pinned);
+    }
+  },
+
+  async getTarget(): Promise<CheatSheetTarget | null> {
+    if (isTauriRuntime()) {
+      return invoke<CheatSheetTarget | null>("get_cheatsheet_target");
+    }
+    return resolveMockCheatSheetTarget();
+  },
+
+  async subscribeTargetChanged(
+    cb: (target: CheatSheetTarget | null) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<CheatSheetTarget | null>(
+        CHEATSHEET_TARGET_CHANGED_EVENT,
+        (event) => cb(event.payload ?? null)
+      );
+    }
+    mockTargetListeners.add(cb);
+    return () => {
+      mockTargetListeners.delete(cb);
+    };
+  },
+
+  async insertMarkdown(payload: InsertMarkdownPayload): Promise<CheatSheetTarget> {
+    if (isTauriRuntime()) {
+      return invoke<CheatSheetTarget>("insert_markdown_into_last_note", {
+        payload,
+      });
+    }
+    const target = resolveMockCheatSheetTarget();
+    if (!target) {
+      throw new Error("请先打开一张便签");
+    }
+    for (const listener of mockInsertListeners) {
+      listener(payload);
+    }
+    for (const listener of mockTargetListeners) {
+      listener(target);
+    }
+    return target;
+  },
+
+  async subscribeInsertMarkdown(
+    cb: (payload: InsertMarkdownPayload) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<InsertMarkdownPayload>(INSERT_MARKDOWN_EVENT, (event) =>
+        cb(event.payload)
+      );
+    }
+    mockInsertListeners.add(cb);
+    return () => {
+      mockInsertListeners.delete(cb);
+    };
   },
 };

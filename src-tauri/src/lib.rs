@@ -1,3 +1,4 @@
+mod cheatsheet;
 mod commands;
 mod dock;
 mod platform;
@@ -31,6 +32,7 @@ fn handle_shortcut_action(app: &AppHandle, action: ShortcutAction) {
         ShortcutAction::NewNote => spawn_new_note(app),
         ShortcutAction::ShowAll => tray::show_all_notes(app),
         ShortcutAction::HideAll => tray::hide_all_notes(app),
+        ShortcutAction::CheatSheet => cheatsheet::open_cheatsheet_window_async(app),
     }
 }
 
@@ -78,6 +80,7 @@ pub fn run() {
             app.manage(dock_manager.clone());
             app.manage(updater::UpdaterManager::new(&handle));
             app.manage(tray::TrayMenuState::new());
+            app.manage(cheatsheet::LastFocusedNoteState::new());
 
             let watcher_dir = {
                 let state = app.state::<AppState>();
@@ -147,6 +150,11 @@ pub fn run() {
             commands::update_new_note_mode,
             commands::open_settings_window,
             commands::close_settings_window,
+            commands::open_cheatsheet_window,
+            commands::close_cheatsheet_window,
+            commands::get_cheatsheet_target,
+            commands::insert_markdown_into_last_note,
+            commands::tray_open_cheatsheet,
             commands::get_tray_snapshot,
             commands::tray_create_note,
             commands::tray_show_all_notes,
