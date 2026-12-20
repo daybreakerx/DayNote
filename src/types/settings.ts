@@ -14,6 +14,8 @@ export interface ShortcutRegistrationStatus {
 
 export type AutostartMode = "registry" | "msix" | "unsupported";
 
+export type NewNoteMode = "window" | "tab";
+
 export interface SettingsSnapshot {
   notesDir: string;
   defaultNotesDir: string;
@@ -26,6 +28,9 @@ export interface SettingsSnapshot {
   shortcuts: ShortcutConfig;
   shortcutStatus: ShortcutRegistrationStatus;
   dockPeekWidth: number;
+  dockHandleLength: number;
+  defaultNoteColor: import("./note").NoteColor;
+  newNoteMode: NewNoteMode;
 }
 
 export type DirectorySwitchMode = "migrate" | "switchOnly";
@@ -33,6 +38,17 @@ export type DirectorySwitchMode = "migrate" | "switchOnly";
 export interface ShortcutCheckResult {
   available: boolean;
   conflictReason: string | null;
+}
+
+export type TrayNoteStatus = "desktop" | "docked" | "hidden";
+
+export interface TrayNoteSummary {
+  id: string;
+  title: string;
+  color: import("./note").NoteColor;
+  status: TrayNoteStatus;
+  preview: string;
+  updatedAt: string;
 }
 
 export interface HiddenNoteSummary {
@@ -46,6 +62,9 @@ export interface HiddenNoteSummary {
 export interface TraySnapshot {
   shortcuts: ShortcutConfig;
   visibleCount: number;
+  hiddenCount: number;
+  hasUpdate: boolean;
+  notes: TrayNoteSummary[];
   hiddenNotes: HiddenNoteSummary[];
 }
 
@@ -55,9 +74,27 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
   hideAll: null,
 };
 
-export const DEFAULT_DOCK_PEEK_WIDTH = 10;
-export const MIN_DOCK_PEEK_WIDTH = 4;
-export const MAX_DOCK_PEEK_WIDTH = 20;
+export const DEFAULT_DOCK_PEEK_WIDTH = 4;
+export const MIN_DOCK_PEEK_WIDTH = 2;
+export const MAX_DOCK_PEEK_WIDTH = 14;
+
+export const DEFAULT_DOCK_HANDLE_LENGTH = 52;
+export const MIN_DOCK_HANDLE_LENGTH = 24;
+export const MAX_DOCK_HANDLE_LENGTH = 160;
+
+const PUNCTUATION_SHORTCUT_LABELS: Record<string, string> = {
+  Slash: "/",
+  Backslash: "\\",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Minus: "-",
+  Equal: "=",
+  Comma: ",",
+  Period: ".",
+  Semicolon: ";",
+  Quote: "'",
+  Backquote: "`",
+};
 
 /**
  * Formats a Tauri accelerator string (e.g. `CommandOrControl+Alt+N`) into a concise
@@ -81,8 +118,12 @@ export function formatShortcutLabel(shortcut: string | null | undefined): string
           return isMac ? "Cmd" : "Win";
         case "Space":
           return "Space";
-        default:
+        default: {
+          if (normalized in PUNCTUATION_SHORTCUT_LABELS) {
+            return PUNCTUATION_SHORTCUT_LABELS[normalized];
+          }
           return normalized.replace(/^Key([A-Z])$/, "$1").replace(/^Digit(\d)$/, "$1");
+        }
       }
     })
     .join("+");

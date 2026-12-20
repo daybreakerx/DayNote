@@ -7,12 +7,14 @@ use tauri::WebviewWindow;
 
 const VK_LBUTTON: i32 = 0x01;
 const SW_SHOWNORMAL: i32 = 1;
+const SW_SHOWNOACTIVATE: i32 = 4;
 const ERROR_SUCCESS: i32 = 0;
 const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 
 #[link(name = "user32")]
 extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
+    fn ShowWindow(hwnd: *mut core::ffi::c_void, n_cmd_show: i32) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -45,6 +47,18 @@ fn path_to_wide_null(path: &Path) -> Vec<u16> {
 
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     // Keep sticky notes unobtrusive on the Windows taskbar; managed via system tray.
+    let _ = window.set_skip_taskbar(true);
+}
+
+pub fn show_window_no_activate(window: &WebviewWindow) {
+    let _ = window.set_skip_taskbar(true);
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+        }
+    } else {
+        let _ = window.show();
+    }
     let _ = window.set_skip_taskbar(true);
 }
 

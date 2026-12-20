@@ -1,29 +1,76 @@
 import {
   ArrowUpCircle,
+  ChevronLeft,
   Eye,
   EyeOff,
   Plus,
   Power,
+  Search,
   Settings,
-  type LucideIcon,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { trayBridge } from "../lib/bridge";
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { isTauriRuntime, trayBridge } from "../lib/bridge";
 import { NOTE_THEMES } from "../types/note";
 import {
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
+  type TrayNoteStatus,
   type TraySnapshot,
 } from "../types/settings";
+import { Tooltip } from "./Tooltip";
+import {
+  formatTrayNoteTime,
+  TRAY_PREVIEW_CHANNEL,
+  type TrayPreviewChannelMessage,
+} from "./TrayPreviewWindow";
 
 const THEME = {
   background: "#FCF6CE",
   header: "#F5EDC0",
   border: "#E7DDB0",
+  borderStrong: "#DCCF9C",
   text: "#23201A",
   muted: "#7A725A",
+  faint: "#A79E80",
   accent: "#E8844E",
+  accentBorder: "#D9733D",
+  hover: "#F1E7B2",
 } as const;
+
+type TrayFilter = "all" | TrayNoteStatus;
+
+const FILTER_CHIPS: Array<{ key: TrayFilter; label: string }> = [
+  { key: "all", label: "全部" },
+  { key: "desktop", label: "桌面" },
+  { key: "docked", label: "贴边" },
+  { key: "hidden", label: "已隐藏" },
+];
+
+const STATUS_META: Record<
+  TrayNoteStatus,
+  { label: string; className: string }
+> = {
+  desktop: {
+    label: "桌面",
+    className: "bg-[#503E14]/[0.06] text-[#7A725A]",
+  },
+  docked: {
+    label: "贴边",
+    className: "bg-[#E8844E]/[0.13] text-[#B9602F]",
+  },
+  hidden: {
+    label: "已隐藏",
+    className: "border border-dashed border-[#DCCF9C] bg-transparent text-[#7A725A]",
+  },
+};
 
 const SCROLLABLE_CLASS =
   "overflow-y-auto [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#D8CBA0] [&::-webkit-scrollbar-track]:bg-transparent";
@@ -32,60 +79,89 @@ function fireAndForget(result: Promise<unknown> | void): void {
   void Promise.resolve(result).catch(() => {});
 }
 
-interface MenuRowProps {
-  icon: LucideIcon;
-  label: string;
-  shortcutLabel?: string;
-  onClick: () => void;
-  danger?: boolean;
-}
-
-function MenuRow({
-  icon: Icon,
-  label,
-  shortcutLabel,
-  onClick,
-  danger = false,
-}: MenuRowProps) {
+function DayNoteMiniIcon() {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex w-full shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors ${
-        danger
-          ? "hover:bg-red-500/10 hover:text-red-600"
-          : "hover:bg-[#F1E7B2]"
-      }`}
+    <span
+      className="relative grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[8px]"
+      style={{
+        background: "linear-gradient(150deg, #FDF0B8, #F2D46B)",
+        boxShadow:
+          "inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(80, 62, 20, 0.25)",
+      }}
+      aria-hidden="true"
     >
-      <Icon
-        className={
-          danger ? "h-4 w-4 shrink-0" : "h-4 w-4 shrink-0 text-[#7A725A]"
-        }
+      <span
+        className="-mt-1 h-[2px] w-3 rounded-[2px]"
+        style={{
+          backgroundColor: "rgba(35, 32, 26, 0.55)",
+          boxShadow: "0 4px 0 rgba(35, 32, 26, 0.35)",
+        }}
       />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {shortcutLabel && (
-        <kbd
-          className="shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
-          style={{
-            backgroundColor: THEME.header,
-            borderColor: THEME.border,
-            color: THEME.muted,
-          }}
-        >
-          {shortcutLabel}
-        </kbd>
-      )}
-    </button>
+      <span
+        className="pointer-events-none absolute right-0 bottom-0 h-[9px] w-[9px]"
+        style={{
+          background: "linear-gradient(135deg, transparent 50%, #E8844E 50%)",
+        }}
+      />
+    </span>
   );
-}
-
-function MenuDivider() {
-  return <div className="my-1 h-px shrink-0 bg-[#E7DDB0]" />;
 }
 
 export function TrayMenuWindow() {
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
-  const [hoveredHiddenId, setHoveredHiddenId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<TrayFilter>("all");
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const closePreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewHoveredRef = useRef(false);
+  const previewOpenRef = useRef(false);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+
+  const clearClosePreviewTimer = useCallback(() => {
+    if (closePreviewTimerRef.current) {
+      clearTimeout(closePreviewTimerRef.current);
+      closePreviewTimerRef.current = null;
+    }
+  }, []);
+
+  const closePreviewNow = useCallback(() => {
+    clearClosePreviewTimer();
+    previewHoveredRef.current = false;
+    setHoveredId(null);
+    if (previewOpenRef.current) {
+      previewOpenRef.current = false;
+      fireAndForget(trayBridge.hidePreview());
+    }
+  }, [clearClosePreviewTimer]);
+
+  const scheduleClosePreview = useCallback(
+    (delayMs: number) => {
+      clearClosePreviewTimer();
+      closePreviewTimerRef.current = setTimeout(() => {
+        closePreviewTimerRef.current = null;
+        if (previewHoveredRef.current) return;
+        setHoveredId(null);
+        if (previewOpenRef.current) {
+          previewOpenRef.current = false;
+          fireAndForget(trayBridge.hidePreview());
+        }
+      }, delayMs);
+    },
+    [clearClosePreviewTimer]
+  );
+
+  const refreshMockSnapshot = useCallback(() => {
+    if (isTauriRuntime()) return;
+    fireAndForget(
+      Promise.resolve(trayBridge.getSnapshot()).then((next) => {
+        if (next) setSnapshot(next);
+      })
+    );
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -122,160 +198,428 @@ export function TrayMenuWindow() {
   }, []);
 
   useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(TRAY_PREVIEW_CHANNEL);
+    channelRef.current = channel;
+    channel.onmessage = (event: MessageEvent<TrayPreviewChannelMessage>) => {
+      const msg = event.data;
+      if (!msg) return;
+      if (msg.type === "preview-enter") {
+        previewHoveredRef.current = true;
+        previewOpenRef.current = true;
+        clearClosePreviewTimer();
+      } else if (msg.type === "preview-leave") {
+        previewHoveredRef.current = false;
+      } else if (msg.type === "preview-closed") {
+        previewHoveredRef.current = false;
+        previewOpenRef.current = false;
+        clearClosePreviewTimer();
+        setHoveredId(null);
+      } else if (msg.type === "mock-refresh") {
+        refreshMockSnapshot();
+      }
+    };
+    return () => {
+      clearClosePreviewTimer();
+      channel.close();
+      channelRef.current = null;
+    };
+  }, [clearClosePreviewTimer, refreshMockSnapshot]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      fireAndForget(trayBridge.hideTrayMenu());
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (queryRef.current.length > 0) {
+          setQuery("");
+          return;
+        }
+        closePreviewNow();
+        fireAndForget(trayBridge.hideTrayMenu());
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [closePreviewNow]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        closePreviewNow();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [closePreviewNow]);
 
   const shortcuts = snapshot?.shortcuts ?? DEFAULT_SHORTCUTS;
-  const hiddenNotes = useMemo(
-    () => snapshot?.hiddenNotes ?? [],
-    [snapshot?.hiddenNotes]
-  );
-  const hoveredHidden = useMemo(
-    () =>
-      hoveredHiddenId
-        ? hiddenNotes.find((item) => item.id === hoveredHiddenId) ?? null
-        : null,
-    [hiddenNotes, hoveredHiddenId]
-  );
+  const notes = useMemo(() => snapshot?.notes ?? [], [snapshot?.notes]);
+
+  const counts = useMemo(() => {
+    let desktop = 0;
+    let docked = 0;
+    let hidden = 0;
+    for (const item of notes) {
+      if (item.status === "desktop") desktop += 1;
+      else if (item.status === "docked") docked += 1;
+      else if (item.status === "hidden") hidden += 1;
+    }
+    return {
+      all: notes.length,
+      desktop,
+      docked,
+      hidden,
+    };
+  }, [notes]);
+
+  const filteredNotes = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    return notes.filter((item) => {
+      if (filter !== "all" && item.status !== filter) return false;
+      if (!normalizedQuery) return true;
+      return (
+        item.title.toLowerCase().includes(normalizedQuery) ||
+        item.preview.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [filter, notes, query]);
+
+  useEffect(() => {
+    if (hoveredId && !filteredNotes.some((item) => item.id === hoveredId)) {
+      closePreviewNow();
+    }
+  }, [closePreviewNow, filteredNotes, hoveredId]);
+
+  const visibleCount = snapshot?.visibleCount ?? counts.desktop + counts.docked;
+  const hiddenCount = snapshot?.hiddenCount ?? counts.hidden;
+
+  const handleRowMouseEnter = (
+    itemId: string,
+    event: MouseEvent<HTMLButtonElement>
+  ) => {
+    clearClosePreviewTimer();
+    const rowTop = event.currentTarget.getBoundingClientRect().top;
+    setHoveredId(itemId);
+    previewOpenRef.current = true;
+    channelRef.current?.postMessage({ type: "menu-row-enter", noteId: itemId });
+    fireAndForget(trayBridge.showPreview(itemId, rowTop));
+  };
+
+  const handleListMouseLeave = (event: MouseEvent<HTMLDivElement>) => {
+    const movingLeftTowardPreview = event.clientX <= 12;
+    scheduleClosePreview(movingLeftTowardPreview ? 260 : 160);
+  };
+
+  const handleRowClick = (itemId: string) => {
+    closePreviewNow();
+    fireAndForget(trayBridge.focusNote(itemId));
+    refreshMockSnapshot();
+  };
+
+  const handleCreateNew = () => {
+    closePreviewNow();
+    fireAndForget(trayBridge.createNewNote());
+    refreshMockSnapshot();
+  };
+
+  const handleShowAll = () => {
+    closePreviewNow();
+    fireAndForget(trayBridge.showAllNotes());
+    refreshMockSnapshot();
+  };
+
+  const handleHideAll = () => {
+    closePreviewNow();
+    fireAndForget(trayBridge.hideAllNotes());
+    refreshMockSnapshot();
+  };
+
+  const handleOpenSettings = () => {
+    closePreviewNow();
+    fireAndForget(trayBridge.openSettings());
+  };
+
+  const handleCheckUpdates = () => {
+    closePreviewNow();
+    fireAndForget(trayBridge.checkUpdates());
+  };
+
+  const handleQuit = () => {
+    closePreviewNow();
+    fireAndForget(trayBridge.quitApp());
+  };
+
+  const newNoteShortcut = formatShortcutLabel(shortcuts.newNote) || "未设置";
+  const showAllShortcut = formatShortcutLabel(shortcuts.showAll) || "未设置";
+  const hideAllShortcut = formatShortcutLabel(shortcuts.hideAll) || "未设置";
 
   return (
     <div
-      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-xl border p-1.5 select-none"
+      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-[14px] border p-2 select-none"
       style={{
         backgroundColor: THEME.background,
         color: THEME.text,
         borderColor: THEME.border,
       }}
     >
-      <div className="flex min-h-0 flex-1 flex-col">
-        <MenuRow
-          icon={Plus}
-          label="新建便签"
-          shortcutLabel={formatShortcutLabel(shortcuts.newNote)}
-          onClick={() => void trayBridge.createNewNote()}
-        />
-        <MenuRow
-          icon={Eye}
-          label="显示全部便签"
-          shortcutLabel={formatShortcutLabel(shortcuts.showAll)}
-          onClick={() => void trayBridge.showAllNotes()}
-        />
-        <MenuRow
-          icon={EyeOff}
-          label="隐藏全部便签"
-          shortcutLabel={formatShortcutLabel(shortcuts.hideAll)}
-          onClick={() => void trayBridge.hideAllNotes()}
-        />
+      {/* Header */}
+      <header
+        onMouseEnter={closePreviewNow}
+        className="flex shrink-0 items-center gap-2.5 px-1 pt-1 pb-2.5"
+      >
+        <DayNoteMiniIcon />
+        <div className="min-w-0 flex-1">
+          <div className="text-[13.5px] font-semibold leading-tight">
+            DayNote
+          </div>
+          <div
+            className="mt-0.5 truncate text-[11px] leading-tight"
+            style={{ color: THEME.muted }}
+          >
+            {visibleCount} 个显示中 · {hiddenCount} 个已隐藏
+          </div>
+        </div>
+        <Tooltip content="设置" align="end">
+          <button
+            type="button"
+            onClick={handleOpenSettings}
+            aria-label="设置"
+            className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] text-[#7A725A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </Tooltip>
+      </header>
 
-        {hiddenNotes.length > 0 && (
-          <>
-            <MenuDivider />
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div
-                className="shrink-0 px-2.5 py-1 text-[11px] font-medium"
-                style={{ color: THEME.muted }}
-              >
-                已隐藏便签 ({hiddenNotes.length})
-              </div>
-              <div
-                onMouseLeave={() => setHoveredHiddenId(null)}
-                className={`min-h-0 max-h-[168px] flex-1 ${SCROLLABLE_CLASS}`}
-              >
-                {hiddenNotes.map((item) => {
-                  const isHovered = hoveredHiddenId === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setHoveredHiddenId(null);
-                        void trayBridge.restoreNote(item.id);
-                      }}
-                      onMouseEnter={() => setHoveredHiddenId(item.id)}
-                      className={`group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                        isHovered ? "bg-[#F1E7B2]" : "hover:bg-[#F1E7B2]"
-                      }`}
-                    >
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/10"
-                        style={{
-                          backgroundColor:
-                            NOTE_THEMES[item.color]?.swatch ??
-                            NOTE_THEMES.yellow.swatch,
-                        }}
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        {item.title}
-                      </span>
-                      <span
-                        className={`shrink-0 text-[10px] font-medium transition-opacity ${
-                          isHovered
-                            ? "opacity-100"
-                            : "opacity-0 group-hover:opacity-100"
-                        }`}
-                        style={{ color: THEME.accent }}
-                      >
-                        恢复
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div
-                className="pointer-events-none mt-1.5 flex h-[62px] shrink-0 items-center overflow-hidden rounded-lg border px-2.5 py-1.5"
-                style={{
-                  backgroundColor: hoveredHidden
-                    ? "rgba(245, 237, 192, 0.9)"
-                    : "rgba(245, 237, 192, 0.45)",
-                  borderColor: THEME.border,
-                }}
-              >
-                {hoveredHidden ? (
-                  <p
-                    className="line-clamp-3 w-full text-[11px] leading-[1.45] whitespace-pre-wrap break-words"
-                    style={{ color: "#4B4637" }}
-                  >
-                    {hoveredHidden.preview || "（空白便签）"}
-                  </p>
-                ) : (
-                  <p
-                    className="w-full text-center text-[11px]"
-                    style={{ color: THEME.muted }}
-                  >
-                    悬停便签预览内容，点击恢复到桌面
-                  </p>
-                )}
-              </div>
-            </div>
-          </>
-        )}
+      {/* 3 Big Action Tiles */}
+      <div
+        onMouseEnter={closePreviewNow}
+        className="grid shrink-0 grid-cols-3 gap-1.5"
+      >
+        <button
+          type="button"
+          onClick={handleCreateNew}
+          className="flex h-[60px] flex-col items-center justify-center gap-1 rounded-[11px] border text-xs font-medium text-white transition active:scale-[0.98] hover:brightness-95"
+          style={{
+            background: "linear-gradient(180deg, #EE9260, #E57E46)",
+            borderColor: THEME.accentBorder,
+            boxShadow:
+              "inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 2px 6px -2px rgba(200, 90, 30, 0.5)",
+          }}
+        >
+          <Plus className="h-[18px] w-[18px] stroke-[2]" />
+          <span className="leading-none">新建便签</span>
+          <span className="font-mono text-[9.5px] font-medium leading-none text-white/80">
+            {newNoteShortcut}
+          </span>
+        </button>
 
-        <MenuDivider />
-        <MenuRow
-          icon={Settings}
-          label="设置"
-          onClick={() => void trayBridge.openSettings()}
-        />
-        <MenuRow
-          icon={ArrowUpCircle}
-          label="检查更新"
-          onClick={() => void trayBridge.checkUpdates()}
-        />
+        <button
+          type="button"
+          onClick={handleShowAll}
+          className="flex h-[60px] flex-col items-center justify-center gap-1 rounded-[11px] border bg-white/45 text-xs font-medium transition hover:bg-white/75 active:scale-[0.98]"
+          style={{
+            borderColor: THEME.border,
+            boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.6)",
+          }}
+        >
+          <Eye className="h-[18px] w-[18px] stroke-[1.8]" />
+          <span className="leading-none">显示全部</span>
+          <span
+            className="font-mono text-[9.5px] font-medium leading-none"
+            style={{ color: THEME.muted }}
+          >
+            {showAllShortcut}
+          </span>
+        </button>
 
-        <MenuDivider />
-        <MenuRow
-          icon={Power}
-          label="退出 DayNote"
-          onClick={() => void trayBridge.quitApp()}
-          danger
-        />
+        <button
+          type="button"
+          onClick={handleHideAll}
+          className="flex h-[60px] flex-col items-center justify-center gap-1 rounded-[11px] border bg-white/45 text-xs font-medium transition hover:bg-white/75 active:scale-[0.98]"
+          style={{
+            borderColor: THEME.border,
+            boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.6)",
+          }}
+        >
+          <EyeOff className="h-[18px] w-[18px] stroke-[1.8]" />
+          <span className="leading-none">隐藏全部</span>
+          <span
+            className="font-mono text-[9.5px] font-medium leading-none"
+            style={{ color: THEME.muted }}
+          >
+            {hideAllShortcut}
+          </span>
+        </button>
       </div>
+
+      {/* Search input */}
+      <label
+        onMouseEnter={closePreviewNow}
+        className="mt-2.5 mb-[7px] flex h-[31px] shrink-0 items-center gap-[7px] rounded-[9px] border border-[#E7DDB0] bg-white/60 px-2.5 text-[#7A725A] transition focus-within:border-[#E8844E] focus-within:bg-white focus-within:shadow-[0_0_0_3px_rgba(232,132,78,0.15)]"
+      >
+        <Search className="h-3.5 w-3.5 shrink-0" />
+        <input
+          ref={searchInputRef}
+          type="text"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="搜索便签标题或内容"
+          className="min-w-0 flex-1 border-0 bg-transparent text-xs text-[#23201A] outline-none placeholder:text-[#A79E80]"
+        />
+        {query.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => {
+              setQuery("");
+              searchInputRef.current?.focus();
+            }}
+            aria-label="清空搜索"
+            className="grid h-4 w-4 shrink-0 place-items-center rounded text-[#7A725A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        ) : (
+          <kbd
+            className="inline-flex h-[18px] shrink-0 items-center rounded border border-b-2 px-[5px] font-mono text-[10px] font-medium leading-none"
+            style={{
+              backgroundColor: "#FFFDF0",
+              borderColor: THEME.borderStrong,
+              color: "#4B4535",
+            }}
+          >
+            Ctrl+F
+          </kbd>
+        )}
+      </label>
+
+      {/* Filter chips */}
+      <div
+        onMouseEnter={closePreviewNow}
+        className="mb-[5px] flex shrink-0 items-center gap-[3px] px-px"
+      >
+        {FILTER_CHIPS.map((chip) => {
+          const isActive = filter === chip.key;
+          return (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={() => setFilter(chip.key)}
+              className={`flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11px] transition-colors ${
+                isActive
+                  ? "border-[#DCCF9C] bg-[#FFFBEA] font-semibold text-[#23201A]"
+                  : "border-transparent text-[#7A725A] hover:text-[#23201A]"
+              }`}
+            >
+              <span>{chip.label}</span>
+              <em className="font-mono text-[10px] not-italic opacity-60">
+                {counts[chip.key]}
+              </em>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Flat note list */}
+      <div
+        onMouseLeave={handleListMouseLeave}
+        className={`min-h-0 flex-1 -mx-0.5 px-0.5 ${SCROLLABLE_CLASS}`}
+      >
+        {filteredNotes.length === 0 ? (
+          <div
+            className="py-[22px] text-center text-[11.5px]"
+            style={{ color: THEME.faint }}
+          >
+            {notes.length === 0 ? "暂无便签" : "没有匹配的便签"}
+          </div>
+        ) : (
+          filteredNotes.map((item) => {
+            const isHovered = hoveredId === item.id;
+            const statusMeta = STATUS_META[item.status] ?? STATUS_META.desktop;
+            const timeLabel = formatTrayNoteTime(item.updatedAt);
+            const swatch =
+              NOTE_THEMES[item.color]?.swatch ?? NOTE_THEMES.yellow.swatch;
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onMouseEnter={(event) => handleRowMouseEnter(item.id, event)}
+                onClick={() => handleRowClick(item.id)}
+                className={`group flex h-[34px] w-full shrink-0 cursor-default items-center gap-[9px] rounded-lg px-2 text-left transition-colors ${
+                  isHovered ? "bg-[#F1E7B2]" : "hover:bg-[#F1E7B2]"
+                }`}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,0.1)]"
+                  style={{ backgroundColor: swatch }}
+                />
+                <span className="min-w-0 flex-1 truncate text-[12.5px]">
+                  {item.title || "无标题"}
+                </span>
+                <span
+                  className="flex shrink-0 items-center gap-1.5 text-[10.5px]"
+                  style={{ color: THEME.faint }}
+                >
+                  <span
+                    className={`inline-flex items-center rounded-full px-1.5 py-[1px] text-[10px] leading-tight ${statusMeta.className}`}
+                  >
+                    {statusMeta.label}
+                  </span>
+                  {timeLabel && <span className="tabular-nums">{timeLabel}</span>}
+                  <ChevronLeft
+                    className={`h-3 w-3 shrink-0 stroke-[2.2] text-[#7A725A] transition-opacity ${
+                      isHovered
+                        ? "opacity-70"
+                        : "opacity-0 group-hover:opacity-70"
+                    }`}
+                  />
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {/* Footer bar */}
+      <footer
+        onMouseEnter={closePreviewNow}
+        className="mt-1.5 flex shrink-0 items-center gap-0.5 border-t pt-1.5"
+        style={{ borderColor: THEME.border }}
+      >
+        <button
+          type="button"
+          onClick={handleCheckUpdates}
+          className="relative flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[11.5px] text-[#5F584A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
+        >
+          <span className="relative inline-flex items-center">
+            <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+            {snapshot?.hasUpdate && (
+              <span
+                className="absolute -top-0.5 -right-1 h-1.5 w-1.5 rounded-full ring-2 ring-[#FCF6CE]"
+                style={{ backgroundColor: THEME.accent }}
+              />
+            )}
+          </span>
+          <span>检查更新</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleQuit}
+          className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[11.5px] text-[#5F584A] transition-colors hover:bg-red-500/10 hover:text-red-600"
+        >
+          <Power className="h-3.5 w-3.5 shrink-0" />
+          <span>退出</span>
+        </button>
+      </footer>
     </div>
   );
 }

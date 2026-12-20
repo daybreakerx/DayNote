@@ -87,14 +87,20 @@ impl UpdaterManager {
     }
 
     fn set_and_emit(&self, app: &AppHandle, next: UpdateStatusPayload) {
-        {
+        let availability_changed = {
             let mut status = self
                 .status
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let was_available = matches!(*status, UpdateStatusPayload::Available { .. });
+            let is_available = matches!(next, UpdateStatusPayload::Available { .. });
             *status = next.clone();
-        }
+            was_available != is_available
+        };
         let _ = app.emit(UPDATER_STATE_EVENT, &next);
+        if availability_changed {
+            crate::tray::emit_tray_refresh(app);
+        }
     }
 
     pub fn get_status(&self) -> UpdateStatusPayload {
@@ -102,6 +108,10 @@ impl UpdaterManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    pub fn has_available_update(&self) -> bool {
+        matches!(self.get_status(), UpdateStatusPayload::Available { .. })
     }
 }
 

@@ -1,19 +1,32 @@
 import {
   AlertTriangle,
+  ArrowUpCircle,
+  ExternalLink,
+  Folder,
+  Info,
+  Keyboard,
+  PanelRightClose,
   RotateCcw,
   Settings as SettingsIcon,
+  StickyNote,
   X,
+  type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { settingsBridge } from "../lib/bridge";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { noteBridge, settingsBridge, trayBridge } from "../lib/bridge";
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
+import { NOTE_COLORS, NOTE_THEMES, type NoteColor } from "../types/note";
 import {
+  DEFAULT_DOCK_HANDLE_LENGTH,
   DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
+  MAX_DOCK_HANDLE_LENGTH,
   MAX_DOCK_PEEK_WIDTH,
+  MIN_DOCK_HANDLE_LENGTH,
   MIN_DOCK_PEEK_WIDTH,
   type DirectorySwitchMode,
+  type NewNoteMode,
   type SettingsSnapshot,
   type ShortcutAction,
   type ShortcutRegistrationStatus,
@@ -22,27 +35,55 @@ import { Tooltip } from "./Tooltip";
 
 const THEME = {
   background: "#FCF6CE",
-  header: "#F5EDC0",
+  sidebar: "#F5EDC0",
   border: "#E7DDB0",
+  borderStrong: "#DCCF9C",
   text: "#23201A",
   muted: "#7A725A",
+  faint: "#A79E80",
   accent: "#E8844E",
 } as const;
+
+type SettingsSectionId = "general" | "note" | "dock" | "keys" | "about";
+
+interface SidebarNavItem {
+  id: SettingsSectionId;
+  label: string;
+  icon: LucideIcon;
+}
+
+const SIDEBAR_ITEMS: SidebarNavItem[] = [
+  { id: "general", label: "常规", icon: SettingsIcon },
+  { id: "note", label: "便签与标签页", icon: StickyNote },
+  { id: "dock", label: "贴边", icon: PanelRightClose },
+  { id: "keys", label: "快捷键", icon: Keyboard },
+  { id: "about", label: "关于", icon: Info },
+];
 
 const SCROLLABLE_CLASS =
   "overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#D8CBA0] [&::-webkit-scrollbar-track]:bg-transparent";
 
 const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-8 w-full items-center justify-center rounded-lg bg-[#E8844E] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60";
+  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60";
 
 const SECONDARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center rounded-lg border border-[#E7DDB0] bg-[#F5EDC0] px-2.5 text-[11px] font-medium text-[#23201A] transition hover:bg-[#EFE5B5] active:bg-[#E8DDA9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-60";
+  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[#DCCF9C] bg-[#FFFBEA] px-2.5 text-xs font-medium text-[#23201A] shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_1px_2px_rgba(80,62,20,0.06)] transition hover:bg-[#FFF6D6] active:bg-[#F3E8BC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-50";
 
-const CARD_CLASS = "rounded-xl border p-3";
-const CARD_STYLE = {
-  backgroundColor: "rgba(255, 255, 255, 0.34)",
+const GHOST_BUTTON_CLASS =
+  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-45";
+
+const GROUP_TITLE_CLASS =
+  "mb-1.5 mt-4 px-0.5 text-[11px] font-semibold tracking-[0.05em] text-[#A79E80] first:mt-0.5";
+
+const SECTION_CARD_CLASS = "overflow-hidden rounded-xl border";
+const SECTION_CARD_STYLE = {
+  backgroundColor: "rgba(255, 255, 255, 0.44)",
   borderColor: THEME.border,
 } as const;
+
+const GITHUB_URL = "https://github.com/daybreakerx/DayNote";
+const STORE_URL = "https://apps.microsoft.com/detail/9P3XSNWM5Q2J";
+const PACKAGE_ID = "Daybreaker.DayNote";
 
 interface ShortcutRowConfig {
   action: ShortcutAction;
@@ -83,6 +124,25 @@ const IN_NOTE_SHORTCUT_HINTS: Array<{ label: string; keys: string }> = [
   { label: "折叠或展开便签", keys: "双击标题栏空白处" },
 ];
 
+const DOCK_PREVIEW_HEIGHT = 148;
+const DOCK_PREVIEW_GAP = 6;
+const DOCK_PREVIEW_HANDLES: Array<{
+  id: string;
+  fy: number;
+  fh: number;
+  background: string;
+}> = [
+  { id: "m1", fy: 0.08, fh: 0.42, background: "#E8BC52" },
+  { id: "m2", fy: 0.24, fh: 0.42, background: "#54A7EC" },
+  {
+    id: "m3",
+    fy: 0.54,
+    fh: 0.42,
+    background:
+      "linear-gradient(180deg, #4BBF8B 0% 33.33%, #EC7FA8 33.33% 66.66%, #9B76EA 66.66% 100%)",
+  },
+];
+
 interface PendingDirectoryChange {
   kind: "change" | "reset";
   targetDir: string;
@@ -101,7 +161,127 @@ function fireAndForget(result: Promise<unknown> | void): void {
   void Promise.resolve(result).catch(() => {});
 }
 
+function BrandLogo({ size = "sm" }: { size?: "sm" | "lg" }) {
+  const isLarge = size === "lg";
+  return (
+    <span
+      className={`relative grid shrink-0 place-items-center overflow-hidden ${
+        isLarge ? "h-[52px] w-[52px] rounded-[14px]" : "h-6 w-6 rounded-[7px]"
+      }`}
+      style={{
+        background: "linear-gradient(150deg, #FDF0B8, #F2D46B)",
+        boxShadow:
+          "inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(80, 62, 20, 0.25)",
+      }}
+      aria-hidden="true"
+    >
+      <span
+        className={`flex flex-col ${
+          isLarge ? "-mt-1.5 gap-[4px]" : "-mt-0.5 gap-[2px]"
+        }`}
+      >
+        <span
+          className={
+            isLarge
+              ? "h-[3px] w-5 rounded-full bg-[#23201A]/55"
+              : "h-[2px] w-2.5 rounded-full bg-[#23201A]/55"
+          }
+        />
+        <span
+          className={
+            isLarge
+              ? "h-[3px] w-5 rounded-full bg-[#23201A]/35"
+              : "h-[2px] w-2.5 rounded-full bg-[#23201A]/35"
+          }
+        />
+      </span>
+      <span
+        className={`pointer-events-none absolute bottom-0 right-0 ${
+          isLarge ? "h-4 w-4 rounded-br-[14px]" : "h-2 w-2 rounded-br-[7px]"
+        }`}
+        style={{
+          background: "linear-gradient(135deg, transparent 50%, #E8844E 50%)",
+        }}
+      />
+    </span>
+  );
+}
+
+function KeycapSequence({
+  label,
+  compact = false,
+}: {
+  label: string;
+  compact?: boolean;
+}) {
+  const parts = label
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+
+  return (
+    <span className="inline-flex flex-wrap items-center gap-0.5">
+      {parts.map((part, index) => (
+        <span key={`${part}-${index}`} className="inline-flex items-center gap-0.5">
+          {index > 0 && (
+            <span className="text-[9.5px]" style={{ color: THEME.faint }}>
+              +
+            </span>
+          )}
+          <kbd
+            className={`inline-flex items-center rounded border border-b-2 font-mono font-medium leading-none whitespace-nowrap ${
+              compact ? "h-[18px] px-1.5 text-[10px]" : "h-[18px] px-1.5 text-[10px]"
+            }`}
+            style={{
+              backgroundColor: "#FFFDF0",
+              borderColor: THEME.borderStrong,
+              color: "#4B4535",
+            }}
+          >
+            {part}
+          </kbd>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function computePreviewHandles(handleLength: number) {
+  const handles = DOCK_PREVIEW_HANDLES.map((item) => {
+    const y = item.fy * DOCK_PREVIEW_HEIGHT;
+    const h = item.fh * DOCK_PREVIEW_HEIGHT;
+    const start = y + h / 2 - handleLength / 2;
+    return {
+      ...item,
+      start,
+      len: handleLength,
+    };
+  });
+
+  let prevEnd = -Infinity;
+  for (const h of handles) {
+    if (h.start < prevEnd + DOCK_PREVIEW_GAP) {
+      h.start = prevEnd + DOCK_PREVIEW_GAP;
+    }
+    prevEnd = h.start + h.len;
+  }
+
+  const overflow = prevEnd - (DOCK_PREVIEW_HEIGHT - 8);
+  if (overflow > 0) {
+    const maxShift = Math.max(0, handles[0].start - 6);
+    const shift = Math.min(overflow, maxShift);
+    for (const h of handles) {
+      h.start -= shift;
+    }
+  }
+
+  return handles;
+}
+
 export function SettingsWindow() {
+  const [activeSection, setActiveSection] =
+    useState<SettingsSectionId>("general");
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -114,10 +294,21 @@ export function SettingsWindow() {
 
   const [autostartBusy, setAutostartBusy] = useState(false);
   const [autostartError, setAutostartError] = useState<string | null>(null);
+
+  const [notePrefsBusy, setNotePrefsBusy] = useState(false);
+  const [notePrefsError, setNotePrefsError] = useState<string | null>(null);
+
   const [dockPeekDraft, setDockPeekDraft] = useState<number>(
     DEFAULT_DOCK_PEEK_WIDTH
   );
   const [dockPeekError, setDockPeekError] = useState<string | null>(null);
+
+  const [dockHandleLengthDraft, setDockHandleLengthDraft] = useState<number>(
+    DEFAULT_DOCK_HANDLE_LENGTH
+  );
+  const [dockHandleLengthError, setDockHandleLengthError] = useState<
+    string | null
+  >(null);
 
   const [recordingAction, setRecordingAction] =
     useState<ShortcutAction | null>(null);
@@ -129,6 +320,9 @@ export function SettingsWindow() {
     null
   );
 
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [aboutError, setAboutError] = useState<string | null>(null);
+
   const mountedRef = useRef(true);
   const settingsRef = useRef<SettingsSnapshot | null>(null);
   const recordingActionRef = useRef<ShortcutAction | null>(null);
@@ -136,6 +330,10 @@ export function SettingsWindow() {
   const appliedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockPeekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockPeekSeqRef = useRef(0);
+  const dockHandleLengthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const dockHandleLengthSeqRef = useRef(0);
 
   const updateSettings = useCallback((next: SettingsSnapshot) => {
     settingsRef.current = next;
@@ -145,6 +343,12 @@ export function SettingsWindow() {
       dockPeekTimerRef.current === null
     ) {
       setDockPeekDraft(next.dockPeekWidth);
+    }
+    if (
+      typeof next.dockHandleLength === "number" &&
+      dockHandleLengthTimerRef.current === null
+    ) {
+      setDockHandleLengthDraft(next.dockHandleLength);
     }
   }, []);
 
@@ -176,6 +380,10 @@ export function SettingsWindow() {
       if (dockPeekTimerRef.current) {
         clearTimeout(dockPeekTimerRef.current);
         dockPeekTimerRef.current = null;
+      }
+      if (dockHandleLengthTimerRef.current) {
+        clearTimeout(dockHandleLengthTimerRef.current);
+        dockHandleLengthTimerRef.current = null;
       }
     };
   }, []);
@@ -314,6 +522,16 @@ export function SettingsWindow() {
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [recordingAction, showAppliedBadge, updateSettings]);
+
+  const handleSelectSection = (nextSection: SettingsSectionId) => {
+    if (recordingActionRef.current !== null) {
+      requestTokenRef.current += 1;
+      recordingActionRef.current = null;
+      setRecordingAction(null);
+      setShortcutError(null);
+    }
+    setActiveSection(nextSection);
+  };
 
   const handleStartRecording = (action: ShortcutAction) => {
     requestTokenRef.current += 1;
@@ -464,6 +682,40 @@ export function SettingsWindow() {
     }
   };
 
+  const handleSelectDefaultColor = async (color: NoteColor) => {
+    const current = settingsRef.current;
+    if (!current || notePrefsBusy || current.defaultNoteColor === color) return;
+    setNotePrefsBusy(true);
+    setNotePrefsError(null);
+    try {
+      const updated = await settingsBridge.updateDefaultNoteColor(color);
+      if (!mountedRef.current) return;
+      updateSettings(updated);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setNotePrefsError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setNotePrefsBusy(false);
+    }
+  };
+
+  const handleSelectNewNoteMode = async (mode: NewNoteMode) => {
+    const current = settingsRef.current;
+    if (!current || notePrefsBusy || current.newNoteMode === mode) return;
+    setNotePrefsBusy(true);
+    setNotePrefsError(null);
+    try {
+      const updated = await settingsBridge.updateNewNoteMode(mode);
+      if (!mountedRef.current) return;
+      updateSettings(updated);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setNotePrefsError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setNotePrefsBusy(false);
+    }
+  };
+
   const commitDockPeekWidth = useCallback(
     async (width: number) => {
       const seq = ++dockPeekSeqRef.current;
@@ -491,518 +743,1029 @@ export function SettingsWindow() {
     }, 80);
   };
 
+  const commitDockHandleLength = useCallback(
+    async (length: number) => {
+      const seq = ++dockHandleLengthSeqRef.current;
+      try {
+        setDockHandleLengthError(null);
+        const updated = await settingsBridge.updateDockHandleLength(length);
+        if (!mountedRef.current || seq !== dockHandleLengthSeqRef.current) {
+          return;
+        }
+        updateSettings(updated);
+      } catch (error) {
+        if (!mountedRef.current || seq !== dockHandleLengthSeqRef.current) {
+          return;
+        }
+        setDockHandleLengthError(getErrorMessage(error));
+      }
+    },
+    [updateSettings]
+  );
+
+  const handleDockHandleLengthInput = (nextLength: number) => {
+    setDockHandleLengthDraft(nextLength);
+    if (dockHandleLengthTimerRef.current) {
+      clearTimeout(dockHandleLengthTimerRef.current);
+    }
+    dockHandleLengthTimerRef.current = setTimeout(() => {
+      dockHandleLengthTimerRef.current = null;
+      void commitDockHandleLength(nextLength);
+    }, 80);
+  };
+
+  const handleCheckUpdates = async () => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    setAboutError(null);
+    try {
+      await trayBridge.checkUpdates();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setAboutError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setCheckingUpdates(false);
+    }
+  };
+
+  const handleOpenExternal = (url: string) => {
+    fireAndForget(noteBridge.openExternalUrl(url));
+  };
+
+  const activeNav =
+    SIDEBAR_ITEMS.find((item) => item.id === activeSection) ?? SIDEBAR_ITEMS[0];
+
+  const previewHandles = useMemo(
+    () => computePreviewHandles(dockHandleLengthDraft),
+    [dockHandleLengthDraft]
+  );
+  const previewCornerRadius = Math.min(6, Math.max(2, dockPeekDraft));
+
   return (
     <div
-      className="flex h-full w-full flex-col overflow-hidden border select-none"
+      className="flex h-full w-full overflow-hidden border select-none"
       style={{
         backgroundColor: THEME.background,
         color: THEME.text,
         borderColor: THEME.border,
       }}
     >
-      <header
-        data-tauri-drag-region
-        className="flex h-10 shrink-0 items-center justify-between border-b px-3"
+      {/* Left Sidebar */}
+      <aside
+        className="flex w-[180px] shrink-0 flex-col border-r px-2.5 pb-3 pt-3.5"
         style={{
-          backgroundColor: THEME.header,
+          backgroundColor: THEME.sidebar,
           borderColor: THEME.border,
         }}
       >
         <div
           data-tauri-drag-region
-          className="flex min-w-0 items-center gap-2"
+          className="flex items-center gap-2.5 px-1.5 pb-4 pt-0.5"
         >
-          <span
-            data-tauri-drag-region
-            className="flex h-5 w-5 shrink-0 items-center justify-center"
-          >
-            <SettingsIcon
-              className="h-4 w-4"
-              style={{ color: THEME.accent }}
-            />
+          <span data-tauri-drag-region className="inline-flex">
+            <BrandLogo size="sm" />
           </span>
           <span
             data-tauri-drag-region
-            className="truncate text-[13px] font-semibold tracking-tight"
+            className="text-[13.5px] font-semibold tracking-tight"
           >
-            DayNote 设置
+            设置
           </span>
         </div>
-        <Tooltip content="关闭" align="end">
-          <button
-            type="button"
-            aria-label="关闭"
-            onClick={closeWindow}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/10"
-            style={{ color: THEME.muted }}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </Tooltip>
-      </header>
 
-      <main
-        className={`flex min-h-0 flex-1 flex-col gap-3 p-3.5 ${SCROLLABLE_CLASS}`}
-      >
-        {!settings ? (
-          <div
-            className="flex min-h-0 flex-1 items-center justify-center text-xs"
-            style={{ color: THEME.muted }}
-          >
-            {loadError ? `加载设置失败：${loadError}` : "正在加载设置…"}
-          </div>
-        ) : (
-          <>
-            {/* Data storage directory */}
-            <section className={CARD_CLASS} style={CARD_STYLE}>
-              <div className="text-[13px] font-semibold">数据存储目录</div>
-              <p
-                className="mt-0.5 text-[11px] leading-relaxed"
-                style={{ color: THEME.muted }}
-              >
-                {"本地纯 Markdown 文件目录，可直接指向 Obsidian 仓库或云同步文件夹"}
-              </p>
-
-              {settings.envOverrideDir && (
-                <div
-                  className="mt-2 rounded-md border px-2.5 py-1.5 text-[11px] leading-relaxed"
-                  style={{
-                    backgroundColor: "rgba(232, 132, 78, 0.10)",
-                    borderColor: "rgba(232, 132, 78, 0.30)",
-                    color: "#8A4A24",
-                  }}
-                >
-                  当前受环境变量 DAYNOTE_DIR 覆盖，界面修改将在取消环境变量后生效
-                </div>
-              )}
-
-              <div
-                className="mt-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] break-all select-text"
-                style={{
-                  backgroundColor: "rgba(255, 255, 255, 0.50)",
-                  borderColor: THEME.border,
-                }}
-              >
-                {settings.notesDir}
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  className={SECONDARY_BUTTON_CLASS}
-                  disabled={dirBusy}
-                  onClick={() => void handlePickDirectory()}
-                >
-                  更改目录
-                </button>
-                <button
-                  type="button"
-                  className={SECONDARY_BUTTON_CLASS}
-                  disabled={dirBusy}
-                  onClick={() => void handleOpenNotesDirectory()}
-                >
-                  打开文件夹
-                </button>
-                <button
-                  type="button"
-                  className={SECONDARY_BUTTON_CLASS}
-                  disabled={dirBusy || !settings.isCustomNotesDir}
-                  onClick={handleRequestResetDirectory}
-                >
-                  恢复默认
-                </button>
-              </div>
-
-              {pendingDirChange && (
-                <div
-                  className="mt-2.5 rounded-lg border p-2.5"
-                  style={{
-                    backgroundColor: "rgba(232, 132, 78, 0.07)",
-                    borderColor: THEME.border,
-                  }}
-                >
-                  <div className="text-[11px] font-semibold">
-                    选择目录切换方式
-                  </div>
-                  <div
-                    className="mt-1 font-mono text-[11px] break-all"
-                    style={{ color: THEME.muted }}
-                  >
-                    {pendingDirChange.targetDir}
-                  </div>
-                  <div className="mt-2 flex flex-col gap-1.5">
-                    <button
-                      type="button"
-                      className={PRIMARY_BUTTON_CLASS}
-                      disabled={dirBusy}
-                      onClick={() =>
-                        void handleConfirmDirectoryChange("migrate")
+        <nav aria-label="设置分类" className="flex flex-col gap-0.5">
+          {SIDEBAR_ITEMS.map(({ id, label, icon: Icon }) => {
+            const isActive = activeSection === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-current={isActive ? "page" : undefined}
+                onClick={() => handleSelectSection(id)}
+                className={`flex h-[33px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[12.5px] transition ${
+                  isActive
+                    ? "font-semibold text-[#23201A]"
+                    : "text-[#6E6754] hover:bg-white/40 hover:text-[#23201A]"
+                }`}
+                style={
+                  isActive
+                    ? {
+                        backgroundColor: "rgba(255, 253, 244, 0.85)",
+                        boxShadow: `0 1px 2px rgba(80, 62, 20, 0.10), 0 0 0 1px ${THEME.border}`,
                       }
-                    >
-                      迁移现有便签到新目录
-                    </button>
-                    <div>
-                      <button
-                        type="button"
-                        className={`${SECONDARY_BUTTON_CLASS} w-full`}
-                        disabled={dirBusy}
-                        onClick={() =>
-                          void handleConfirmDirectoryChange("switchOnly")
-                        }
-                      >
-                        仅切换目录
-                      </button>
-                      <p
-                        className="mt-1 text-center text-[10px] leading-snug"
-                        style={{ color: THEME.muted }}
-                      >
-                        保留旧目录文件，直接读取新目录
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="inline-flex h-7 w-full items-center justify-center rounded-lg px-3 text-[11px] font-medium transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-50"
-                      style={{ color: THEME.muted }}
-                      disabled={dirBusy}
-                      onClick={() => setPendingDirChange(null)}
-                    >
-                      取消
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {dirFeedback && (
-                <div
-                  className="mt-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium"
-                  style={
-                    dirFeedback.type === "success"
-                      ? {
-                          backgroundColor: "rgba(5, 150, 105, 0.10)",
-                          borderColor: "rgba(5, 150, 105, 0.28)",
-                          color: "#047857",
-                        }
-                      : {
-                          backgroundColor: "rgba(220, 38, 38, 0.08)",
-                          borderColor: "rgba(220, 38, 38, 0.25)",
-                          color: "#B91C1C",
-                        }
-                  }
-                >
-                  {dirFeedback.message}
-                </div>
-              )}
-            </section>
-
-            {/* Startup settings */}
-            <section className={CARD_CLASS} style={CARD_STYLE}>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[13px] font-semibold">开机自启动</div>
-                  <p
-                    className="mt-0.5 text-[11px] leading-relaxed"
-                    style={{ color: THEME.muted }}
-                  >
-                    登录系统后自动在后台托盘运行 DayNote
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.autostartEnabled}
-                  aria-label="开机自启动"
-                  disabled={autostartBusy || !settings.autostartSupported}
-                  onClick={() => void handleToggleAutostart()}
-                  className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-50"
-                  style={{
-                    backgroundColor: settings.autostartEnabled
-                      ? THEME.accent
-                      : "rgba(0, 0, 0, 0.08)",
-                    borderColor: settings.autostartEnabled
-                      ? THEME.accent
-                      : THEME.border,
-                  }}
-                >
-                  <span
-                    className="absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full bg-white shadow-sm transition-all"
-                    style={{
-                      left: settings.autostartEnabled
-                        ? "calc(100% - 1rem)"
-                        : "2px",
-                    }}
-                  />
-                </button>
-              </div>
-
-              {settings.autostartNote && (
-                <div
-                  className="mt-2 rounded-lg border px-2.5 py-2"
-                  style={{
-                    backgroundColor: "rgba(255, 255, 255, 0.45)",
-                    borderColor: THEME.border,
-                  }}
-                >
-                  <p
-                    className="text-[11px] leading-relaxed"
-                    style={{ color: THEME.muted }}
-                  >
-                    {settings.autostartNote}
-                  </p>
-                  {settings.autostartMode === "msix" && (
-                    <button
-                      type="button"
-                      className={`${SECONDARY_BUTTON_CLASS} mt-1.5`}
-                      onClick={() => void handleOpenSystemStartupSettings()}
-                    >
-                      打开系统启动项设置
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {autostartError && (
-                <div
-                  className="mt-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium"
-                  style={{
-                    backgroundColor: "rgba(220, 38, 38, 0.08)",
-                    borderColor: "rgba(220, 38, 38, 0.25)",
-                    color: "#B91C1C",
-                  }}
-                >
-                  {autostartError}
-                </div>
-              )}
-            </section>
-
-            {/* Dock peek thickness */}
-            <section className={CARD_CLASS} style={CARD_STYLE}>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[13px] font-semibold">贴边隐藏粗细</div>
-                  <p
-                    className="mt-0.5 text-[11px] leading-relaxed"
-                    style={{ color: THEME.muted }}
-                  >
-                    调节便签贴边隐藏后留在屏幕边缘的触发条粗细，拖动后实时生效
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span
-                    className="inline-flex h-6 min-w-[44px] items-center justify-center rounded-md border px-2 font-mono text-[11px] font-medium"
-                    style={{
-                      backgroundColor: "rgba(255, 255, 255, 0.55)",
-                      borderColor: THEME.border,
-                      color: THEME.text,
-                    }}
-                  >
-                    {dockPeekDraft}px
-                  </span>
-                  {dockPeekDraft !== DEFAULT_DOCK_PEEK_WIDTH && (
-                    <Tooltip content="恢复默认">
-                      <button
-                        type="button"
-                        aria-label="恢复默认贴边粗细"
-                        onClick={() => {
-                          if (dockPeekTimerRef.current) {
-                            clearTimeout(dockPeekTimerRef.current);
-                            dockPeekTimerRef.current = null;
-                          }
-                          setDockPeekDraft(DEFAULT_DOCK_PEEK_WIDTH);
-                          void commitDockPeekWidth(DEFAULT_DOCK_PEEK_WIDTH);
-                        }}
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition hover:bg-black/10"
-                        style={{ color: THEME.muted }}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-2.5 flex items-center gap-2.5">
-                <span className="text-[10px]" style={{ color: THEME.muted }}>
-                  较细 ({MIN_DOCK_PEEK_WIDTH}px)
-                </span>
-                <input
-                  type="range"
-                  aria-label="贴边隐藏粗细"
-                  min={MIN_DOCK_PEEK_WIDTH}
-                  max={MAX_DOCK_PEEK_WIDTH}
-                  step={1}
-                  value={dockPeekDraft}
-                  onChange={(e) => handleDockPeekInput(Number(e.target.value))}
-                  className="h-1.5 flex-1 cursor-pointer accent-[#E8844E]"
-                />
-                <span className="text-[10px]" style={{ color: THEME.muted }}>
-                  较粗 ({MAX_DOCK_PEEK_WIDTH}px)
-                </span>
-              </div>
-
-              {dockPeekError && (
-                <div
-                  className="mt-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium"
-                  style={{
-                    backgroundColor: "rgba(220, 38, 38, 0.08)",
-                    borderColor: "rgba(220, 38, 38, 0.25)",
-                    color: "#B91C1C",
-                  }}
-                >
-                  {dockPeekError}
-                </div>
-              )}
-            </section>
-
-            {/* Global shortcuts */}
-            <section className={CARD_CLASS} style={CARD_STYLE}>
-              <div className="text-[13px] font-semibold">全局快捷键</div>
-              <p
-                className="mt-0.5 text-[11px] leading-relaxed"
-                style={{ color: THEME.muted }}
+                    : undefined
+                }
               >
-                点击输入框后按下组合键即可录制，自动检测应用内与系统快捷键冲突
-              </p>
+                <Icon
+                  className="h-[15px] w-[15px] shrink-0"
+                  style={{ color: isActive ? THEME.accent : "currentColor" }}
+                />
+                <span className="min-w-0 truncate">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
 
-              <div className="mt-2.5 flex flex-col gap-2">
-                {SHORTCUT_ROWS.map(({ action, label, statusKey }) => {
-                  const value = settings.shortcuts[action];
-                  const isRecording = recordingAction === action;
-                  const rowError =
-                    shortcutError?.action === action
-                      ? shortcutError.message
-                      : null;
-                  const statusConflict =
-                    settings.shortcutStatus?.[statusKey] ?? null;
-                  const hasValue = Boolean(value);
-                  const isDefault = value === DEFAULT_SHORTCUTS[action];
+        <div
+          className="mt-auto px-2.5 text-[10.5px]"
+          style={{ color: THEME.faint }}
+        >
+          DayNote
+        </div>
+      </aside>
 
-                  return (
-                    <div
-                      key={action}
-                      className="rounded-lg border px-2.5 py-2"
-                      style={{
-                        backgroundColor: "rgba(255, 255, 255, 0.40)",
-                        borderColor: isRecording
-                          ? THEME.accent
-                          : THEME.border,
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="shrink-0 text-xs font-medium">
-                          {label}
+      {/* Right Main Panel */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header
+          data-tauri-drag-region
+          className="flex h-[52px] shrink-0 items-center justify-between pl-6 pr-3.5"
+        >
+          <h2
+            data-tauri-drag-region
+            className="truncate text-[16px] font-semibold tracking-tight"
+          >
+            {activeNav.label}
+          </h2>
+          <Tooltip content="关闭" shortcut="Esc" align="end">
+            <button
+              type="button"
+              aria-label="关闭"
+              onClick={closeWindow}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-black/8"
+              style={{ color: THEME.muted }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </Tooltip>
+        </header>
+
+        <main className={`min-h-0 flex-1 px-6 pb-6 ${SCROLLABLE_CLASS}`}>
+          {!settings ? (
+            <div
+              className="flex h-full items-center justify-center text-xs"
+              style={{ color: THEME.muted }}
+            >
+              {loadError ? `加载设置失败：${loadError}` : "正在加载设置…"}
+            </div>
+          ) : (
+            <>
+              {activeSection === "general" && (
+                <div>
+                  <div className={GROUP_TITLE_CLASS}>存储</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="flex flex-col gap-2.5 p-3.5">
+                      <div>
+                        <div className="text-[13px] font-semibold">
+                          数据存储目录
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          本地纯 Markdown 文件目录，可直接指向 Obsidian 仓库或云同步文件夹
+                        </p>
+                      </div>
+
+                      {settings.envOverrideDir && (
+                        <div
+                          className="rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed"
+                          style={{
+                            backgroundColor: "rgba(232, 132, 78, 0.10)",
+                            borderColor: "rgba(232, 132, 78, 0.30)",
+                            color: "#8A4A24",
+                          }}
+                        >
+                          当前受环境变量 DAYNOTE_DIR 覆盖，界面修改将在取消环境变量后生效
+                        </div>
+                      )}
+
+                      <div
+                        className="flex items-start gap-2 rounded-lg border px-2.5 py-2 font-mono text-[11.5px] break-all select-text"
+                        style={{
+                          backgroundColor: "rgba(255, 255, 255, 0.60)",
+                          borderColor: THEME.border,
+                          color: "#4B4535",
+                        }}
+                      >
+                        <Folder
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                          style={{ color: THEME.muted }}
+                        />
+                        <span className="min-w-0 flex-1">
+                          {settings.notesDir}
                         </span>
-                        <div className="flex min-w-0 items-center justify-end gap-1">
-                          {appliedAction === action && (
-                            <span className="shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                              已生效
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleStartRecording(action)}
-                            className={`inline-flex h-7 min-w-[150px] shrink items-center justify-center rounded-md border px-2.5 text-[11px] whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 ${
-                              isRecording
-                                ? "font-sans font-medium"
-                                : "font-mono"
-                            }`}
-                            style={{
-                              backgroundColor: isRecording
-                                ? "rgba(232, 132, 78, 0.12)"
-                                : "rgba(255, 255, 255, 0.55)",
-                              borderColor: isRecording
-                                ? THEME.accent
-                                : THEME.border,
-                              color: isRecording ? THEME.accent : THEME.text,
-                            }}
-                          >
-                            {isRecording
-                              ? "请按下组合键…（Esc 取消）"
-                              : formatShortcutLabel(value) || "未设置"}
-                          </button>
+                      </div>
 
-                          {hasValue && (
-                            <Tooltip content="清除快捷键">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          className={SECONDARY_BUTTON_CLASS}
+                          disabled={dirBusy}
+                          onClick={() => void handlePickDirectory()}
+                        >
+                          更改目录…
+                        </button>
+                        <button
+                          type="button"
+                          className={SECONDARY_BUTTON_CLASS}
+                          disabled={dirBusy}
+                          onClick={() => void handleOpenNotesDirectory()}
+                        >
+                          打开文件夹
+                        </button>
+                        <button
+                          type="button"
+                          className={GHOST_BUTTON_CLASS}
+                          disabled={dirBusy || !settings.isCustomNotesDir}
+                          onClick={handleRequestResetDirectory}
+                        >
+                          恢复默认
+                        </button>
+                      </div>
+
+                      {pendingDirChange && (
+                        <div
+                          className="rounded-lg border p-2.5"
+                          style={{
+                            backgroundColor: "rgba(232, 132, 78, 0.07)",
+                            borderColor: THEME.border,
+                          }}
+                        >
+                          <div className="text-[11.5px] font-semibold">
+                            选择目录切换方式
+                          </div>
+                          <div
+                            className="mt-1 font-mono text-[11px] break-all"
+                            style={{ color: THEME.muted }}
+                          >
+                            {pendingDirChange.targetDir}
+                          </div>
+                          <div className="mt-2.5 flex flex-col gap-1.5">
+                            <button
+                              type="button"
+                              className={`${PRIMARY_BUTTON_CLASS} h-8 w-full`}
+                              disabled={dirBusy}
+                              onClick={() =>
+                                void handleConfirmDirectoryChange("migrate")
+                              }
+                            >
+                              迁移现有便签到新目录
+                            </button>
+                            <div>
                               <button
                                 type="button"
-                                aria-label="清除快捷键"
-                                onClick={() => handleClearShortcut(action)}
-                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/10"
+                                className={`${SECONDARY_BUTTON_CLASS} h-8 w-full`}
+                                disabled={dirBusy}
+                                onClick={() =>
+                                  void handleConfirmDirectoryChange(
+                                    "switchOnly"
+                                  )
+                                }
+                              >
+                                仅切换目录
+                              </button>
+                              <p
+                                className="mt-1 text-center text-[10px] leading-snug"
                                 style={{ color: THEME.muted }}
                               >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </Tooltip>
-                          )}
+                                保留旧目录文件，直接读取新目录
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={`${GHOST_BUTTON_CLASS} w-full`}
+                              disabled={dirBusy}
+                              onClick={() => setPendingDirChange(null)}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
-                          {!isDefault && (
+                      {dirFeedback && (
+                        <div
+                          className="rounded-md border px-2.5 py-1.5 text-[11px] font-medium"
+                          style={
+                            dirFeedback.type === "success"
+                              ? {
+                                  backgroundColor: "rgba(5, 150, 105, 0.10)",
+                                  borderColor: "rgba(5, 150, 105, 0.28)",
+                                  color: "#047857",
+                                }
+                              : {
+                                  backgroundColor: "rgba(220, 38, 38, 0.08)",
+                                  borderColor: "rgba(220, 38, 38, 0.25)",
+                                  color: "#B91C1C",
+                                }
+                          }
+                        >
+                          {dirFeedback.message}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>启动</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="p-3.5">
+                      <div className="flex items-center justify-between gap-3.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-semibold">
+                            开机自启动
+                          </div>
+                          <p
+                            className="mt-0.5 text-[11.5px] leading-relaxed"
+                            style={{ color: THEME.muted }}
+                          >
+                            登录系统后自动在后台托盘运行 DayNote
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={settings.autostartEnabled}
+                          aria-label="开机自启动"
+                          disabled={
+                            autostartBusy || !settings.autostartSupported
+                          }
+                          onClick={() => void handleToggleAutostart()}
+                          className="relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+                          style={{
+                            backgroundColor: settings.autostartEnabled
+                              ? THEME.accent
+                              : "rgba(80, 62, 20, 0.16)",
+                          }}
+                        >
+                          <span
+                            className="h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
+                            style={{
+                              transform: settings.autostartEnabled
+                                ? "translateX(16px)"
+                                : "translateX(2px)",
+                            }}
+                          />
+                        </button>
+                      </div>
+
+                      {settings.autostartNote && (
+                        <div
+                          className="mt-2.5 rounded-lg border px-2.5 py-2"
+                          style={{
+                            backgroundColor: "rgba(255, 255, 255, 0.45)",
+                            borderColor: THEME.border,
+                          }}
+                        >
+                          <p
+                            className="text-[11px] leading-relaxed"
+                            style={{ color: THEME.muted }}
+                          >
+                            {settings.autostartNote}
+                          </p>
+                          {settings.autostartMode === "msix" && (
+                            <button
+                              type="button"
+                              className={`${SECONDARY_BUTTON_CLASS} mt-1.5`}
+                              onClick={() =>
+                                void handleOpenSystemStartupSettings()
+                              }
+                            >
+                              打开系统启动项设置
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {autostartError && (
+                        <div
+                          className="mt-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(220, 38, 38, 0.08)",
+                            borderColor: "rgba(220, 38, 38, 0.25)",
+                            color: "#B91C1C",
+                          }}
+                        >
+                          {autostartError}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {activeSection === "note" && (
+                <div>
+                  <div className={GROUP_TITLE_CLASS}>新建便签</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    {/* Default note color */}
+                    <div className="flex items-center justify-between gap-3.5 px-3.5 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          默认颜色
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          新建便签时使用的主题色
+                        </p>
+                      </div>
+                      <div
+                        className="flex shrink-0 items-center gap-2"
+                        role="radiogroup"
+                        aria-label="默认便签颜色"
+                      >
+                        {NOTE_COLORS.map((color) => {
+                          const theme = NOTE_THEMES[color];
+                          const isSelected =
+                            settings.defaultNoteColor === color;
+                          return (
+                            <Tooltip key={color} content={theme.label}>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={isSelected}
+                                aria-label={`默认颜色：${theme.label}`}
+                                disabled={notePrefsBusy}
+                                onClick={() =>
+                                  void handleSelectDefaultColor(color)
+                                }
+                                className="h-[22px] w-[22px] rounded-full transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60"
+                                style={{
+                                  backgroundColor: theme.swatch,
+                                  boxShadow: isSelected
+                                    ? `inset 0 0 0 1px rgba(0, 0, 0, 0.10), 0 0 0 2px ${THEME.background}, 0 0 0 3.5px ${THEME.text}`
+                                    : "inset 0 0 0 1px rgba(0, 0, 0, 0.12)",
+                                }}
+                              />
+                            </Tooltip>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* New note mode */}
+                    <div
+                      className="flex items-center justify-between gap-3.5 border-t px-3.5 py-3"
+                      style={{ borderColor: THEME.border }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          「+」按钮打开方式
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          选择点击标题栏新建按钮时的窗口行为
+                        </p>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="「+」按钮打开方式"
+                        className="inline-flex shrink-0 gap-0.5 rounded-[9px] border p-0.5"
+                        style={{
+                          backgroundColor: "rgba(80, 62, 20, 0.06)",
+                          borderColor: "rgba(80, 62, 20, 0.08)",
+                        }}
+                      >
+                        {(
+                          [
+                            { value: "window", label: "独立窗口" },
+                            { value: "tab", label: "当前窗口新标签" },
+                          ] as const
+                        ).map(({ value, label }) => {
+                          const isSelected = settings.newNoteMode === value;
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              disabled={notePrefsBusy}
+                              onClick={() =>
+                                void handleSelectNewNoteMode(value)
+                              }
+                              className={`h-6 rounded-[7px] px-2.5 text-[11.5px] whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                isSelected
+                                  ? "bg-[#FFFDF4] font-semibold text-[#23201A] shadow-[0_1px_2px_rgba(80,62,20,0.16),0_0_0_1px_rgba(80,62,20,0.05)]"
+                                  : "text-[#7A725A] hover:text-[#23201A]"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {notePrefsError && (
+                      <div
+                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                        style={{
+                          borderColor: THEME.border,
+                          backgroundColor: "rgba(220, 38, 38, 0.06)",
+                        }}
+                      >
+                        {notePrefsError}
+                      </div>
+                    )}
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>多标签页</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="px-3.5 py-3">
+                      <div className="text-[13px] font-semibold">
+                        顶栏标签与下拉切换
+                      </div>
+                      <p
+                        className="mt-0.5 text-[11.5px] leading-relaxed"
+                        style={{ color: THEME.muted }}
+                      >
+                        每个窗口顶部最多显示 2 个标签页，其余便签自动收进标题栏溢出下拉菜单；拖入标题栏合并，拖出窗口拆分
+                      </p>
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {activeSection === "dock" && (
+                <div>
+                  <div className={GROUP_TITLE_CLASS}>标签式把手预览</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="px-3.5 pb-3.5 pt-3">
+                      <div
+                        className="mb-2 flex items-center justify-between gap-2 text-[11px]"
+                        style={{ color: THEME.muted }}
+                      >
+                        <span>
+                          右侧边缘实时效果（同边自动错开 · 悬停直接展开）
+                        </span>
+                        <span className="shrink-0">多标签显示为多色条</span>
+                      </div>
+
+                      <div
+                        className="relative h-[148px] w-full overflow-hidden rounded-lg"
+                        style={{
+                          background:
+                            "linear-gradient(135deg, #D7DEE6, #E9E1D3)",
+                          boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.07)",
+                        }}
+                        aria-label="贴边把手实时预览"
+                      >
+                        {previewHandles.map((handle) => (
+                          <div
+                            key={handle.id}
+                            className="absolute right-0 transition-[top,height] duration-150"
+                            style={{
+                              top: `${handle.start}px`,
+                              width: `${dockPeekDraft}px`,
+                              height: `${handle.len}px`,
+                              background: handle.background,
+                              borderRadius: `${previewCornerRadius}px 0 0 ${previewCornerRadius}px`,
+                              boxShadow:
+                                "0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 2px 7px -1px rgba(60, 45, 10, 0.26)",
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>把手尺寸</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    {/* Peek thickness */}
+                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          把手粗细
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          留在屏幕边缘的精确宽度（{MIN_DOCK_PEEK_WIDTH}–
+                          {MAX_DOCK_PEEK_WIDTH}px），拖动后实时生效
+                        </p>
+                      </div>
+                      <div className="flex w-[224px] shrink-0 items-center gap-2">
+                        <input
+                          type="range"
+                          aria-label="把手粗细"
+                          min={MIN_DOCK_PEEK_WIDTH}
+                          max={MAX_DOCK_PEEK_WIDTH}
+                          step={1}
+                          value={dockPeekDraft}
+                          onChange={(e) =>
+                            handleDockPeekInput(Number(e.target.value))
+                          }
+                          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
+                        />
+                        <span
+                          className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(255, 255, 255, 0.60)",
+                            borderColor: THEME.border,
+                            color: THEME.text,
+                          }}
+                        >
+                          {dockPeekDraft}px
+                        </span>
+                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
+                          {dockPeekDraft !== DEFAULT_DOCK_PEEK_WIDTH && (
                             <Tooltip content="恢复默认">
                               <button
                                 type="button"
-                                aria-label="恢复默认"
-                                onClick={() =>
-                                  handleRestoreDefaultShortcut(action)
-                                }
-                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/10"
+                                aria-label="恢复默认把手粗细"
+                                onClick={() => {
+                                  if (dockPeekTimerRef.current) {
+                                    clearTimeout(dockPeekTimerRef.current);
+                                    dockPeekTimerRef.current = null;
+                                  }
+                                  setDockPeekDraft(DEFAULT_DOCK_PEEK_WIDTH);
+                                  void commitDockPeekWidth(
+                                    DEFAULT_DOCK_PEEK_WIDTH
+                                  );
+                                }}
+                                className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
                                 style={{ color: THEME.muted }}
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
                               </button>
                             </Tooltip>
                           )}
-                        </div>
+                        </span>
                       </div>
-
-                      {rowError && (
-                        <div
-                          role="alert"
-                          className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-red-600"
-                        >
-                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                          <span className="break-all">{rowError}</span>
-                        </div>
-                      )}
-
-                      {statusConflict && (
-                        <div className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-amber-600">
-                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                          <span className="break-all">{statusConflict}</span>
-                        </div>
-                      )}
                     </div>
-                  );
-                })}
-              </div>
 
-              <div
-                className="mt-3 border-t pt-2.5"
-                style={{ borderColor: THEME.border }}
-              >
-                <div className="text-xs font-semibold">便签内快捷操作</div>
-                <div className="mt-1.5 flex flex-col gap-1.5">
-                  {IN_NOTE_SHORTCUT_HINTS.map(({ label, keys }) => (
-                    <div
-                      key={label}
-                      className="flex items-center justify-between gap-2 text-[11px]"
-                    >
-                      <span style={{ color: THEME.muted }}>{label}</span>
-                      <kbd
-                        className="shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
+                    {dockPeekError && (
+                      <div
+                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
                         style={{
-                          backgroundColor: "rgba(255, 255, 255, 0.55)",
                           borderColor: THEME.border,
-                          color: THEME.text,
+                          backgroundColor: "rgba(220, 38, 38, 0.06)",
                         }}
                       >
-                        {keys}
-                      </kbd>
+                        {dockPeekError}
+                      </div>
+                    )}
+
+                    {/* Handle length */}
+                    <div
+                      className="flex items-center justify-between gap-4 border-t px-3.5 py-3"
+                      style={{ borderColor: THEME.border }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          把手长度
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          每个贴边标签占据的边缘长度（{MIN_DOCK_HANDLE_LENGTH}–
+                          {MAX_DOCK_HANDLE_LENGTH}px）
+                        </p>
+                      </div>
+                      <div className="flex w-[224px] shrink-0 items-center gap-2">
+                        <input
+                          type="range"
+                          aria-label="把手长度"
+                          min={MIN_DOCK_HANDLE_LENGTH}
+                          max={MAX_DOCK_HANDLE_LENGTH}
+                          step={1}
+                          value={dockHandleLengthDraft}
+                          onChange={(e) =>
+                            handleDockHandleLengthInput(Number(e.target.value))
+                          }
+                          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
+                        />
+                        <span
+                          className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(255, 255, 255, 0.60)",
+                            borderColor: THEME.border,
+                            color: THEME.text,
+                          }}
+                        >
+                          {dockHandleLengthDraft}px
+                        </span>
+                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
+                          {dockHandleLengthDraft !==
+                            DEFAULT_DOCK_HANDLE_LENGTH && (
+                            <Tooltip content="恢复默认">
+                              <button
+                                type="button"
+                                aria-label="恢复默认把手长度"
+                                onClick={() => {
+                                  if (dockHandleLengthTimerRef.current) {
+                                    clearTimeout(
+                                      dockHandleLengthTimerRef.current
+                                    );
+                                    dockHandleLengthTimerRef.current = null;
+                                  }
+                                  setDockHandleLengthDraft(
+                                    DEFAULT_DOCK_HANDLE_LENGTH
+                                  );
+                                  void commitDockHandleLength(
+                                    DEFAULT_DOCK_HANDLE_LENGTH
+                                  );
+                                }}
+                                className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
+                                style={{ color: THEME.muted }}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              </button>
+                            </Tooltip>
+                          )}
+                        </span>
+                      </div>
                     </div>
-                  ))}
+
+                    {dockHandleLengthError && (
+                      <div
+                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                        style={{
+                          borderColor: THEME.border,
+                          backgroundColor: "rgba(220, 38, 38, 0.06)",
+                        }}
+                      >
+                        {dockHandleLengthError}
+                      </div>
+                    )}
+                  </section>
                 </div>
-              </div>
-            </section>
-          </>
-        )}
-      </main>
+              )}
+
+              {activeSection === "keys" && (
+                <div>
+                  <div className={GROUP_TITLE_CLASS}>全局快捷键</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    {SHORTCUT_ROWS.map(({ action, label, statusKey }, index) => {
+                      const value = settings.shortcuts[action];
+                      const formatted = formatShortcutLabel(value);
+                      const isRecording = recordingAction === action;
+                      const rowError =
+                        shortcutError?.action === action
+                          ? shortcutError.message
+                          : null;
+                      const statusConflict =
+                        settings.shortcutStatus?.[statusKey] ?? null;
+                      const hasValue = Boolean(value);
+                      const isDefault = value === DEFAULT_SHORTCUTS[action];
+
+                      return (
+                        <div
+                          key={action}
+                          className={index > 0 ? "border-t px-3.5 py-2.5" : "px-3.5 py-2.5"}
+                          style={{ borderColor: THEME.border }}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="shrink-0 text-[13px] font-semibold">
+                              {label}
+                            </span>
+
+                            <div className="flex min-w-0 items-center justify-end gap-1.5">
+                              {appliedAction === action && (
+                                <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                  已生效
+                                </span>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleStartRecording(action)}
+                                className={`inline-flex h-7 min-w-[152px] shrink items-center justify-center rounded-lg border px-2.5 text-[11.5px] whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 ${
+                                  isRecording ? "font-medium" : ""
+                                }`}
+                                style={{
+                                  backgroundColor: isRecording
+                                    ? "rgba(232, 132, 78, 0.10)"
+                                    : "#FFFBEA",
+                                  borderColor: isRecording
+                                    ? THEME.accent
+                                    : THEME.borderStrong,
+                                  color: isRecording
+                                    ? THEME.accent
+                                    : THEME.text,
+                                  boxShadow: isRecording
+                                    ? "0 0 0 3px rgba(232, 132, 78, 0.15)"
+                                    : undefined,
+                                }}
+                              >
+                                {isRecording ? (
+                                  "请按下组合键…（Esc 取消）"
+                                ) : formatted ? (
+                                  <KeycapSequence label={formatted} />
+                                ) : (
+                                  <span style={{ color: THEME.faint }}>
+                                    未设置
+                                  </span>
+                                )}
+                              </button>
+
+                              {hasValue && (
+                                <Tooltip content="清除快捷键">
+                                  <button
+                                    type="button"
+                                    aria-label="清除快捷键"
+                                    onClick={() => handleClearShortcut(action)}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
+                                    style={{ color: THEME.muted }}
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </Tooltip>
+                              )}
+
+                              {!isDefault && (
+                                <Tooltip content="恢复默认">
+                                  <button
+                                    type="button"
+                                    aria-label="恢复默认"
+                                    onClick={() =>
+                                      handleRestoreDefaultShortcut(action)
+                                    }
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
+                                    style={{ color: THEME.muted }}
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  </button>
+                                </Tooltip>
+                              )}
+                            </div>
+                          </div>
+
+                          {rowError && (
+                            <div
+                              role="alert"
+                              className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-red-600"
+                            >
+                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                              <span className="break-all">{rowError}</span>
+                            </div>
+                          )}
+
+                          {statusConflict && (
+                            <div className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-amber-600">
+                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                              <span className="break-all">
+                                {statusConflict}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>便签内快捷操作</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    {IN_NOTE_SHORTCUT_HINTS.map(({ label, keys }, index) => (
+                      <div
+                        key={label}
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2 text-[12px] ${
+                          index > 0 ? "border-t" : ""
+                        }`}
+                        style={{ borderColor: THEME.border }}
+                      >
+                        <span style={{ color: THEME.muted }}>{label}</span>
+                        <kbd
+                          className="shrink-0 rounded border border-b-2 px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                          style={{
+                            backgroundColor: "#FFFDF0",
+                            borderColor: THEME.borderStrong,
+                            color: "#4B4535",
+                          }}
+                        >
+                          {keys}
+                        </kbd>
+                      </div>
+                    ))}
+                  </section>
+                </div>
+              )}
+
+              {activeSection === "about" && (
+                <div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="flex items-center gap-3.5 p-4">
+                      <BrandLogo size="lg" />
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-[16px] font-semibold leading-tight">
+                          DayNote
+                        </h3>
+                        <p
+                          className="mt-1 text-[12px]"
+                          style={{ color: THEME.muted }}
+                        >
+                          本地纯 Markdown 桌面便签
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={checkingUpdates}
+                        onClick={() => void handleCheckUpdates()}
+                        className={PRIMARY_BUTTON_CLASS}
+                      >
+                        <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{checkingUpdates ? "检查中…" : "检查更新"}</span>
+                      </button>
+                    </div>
+
+                    {aboutError && (
+                      <div
+                        className="border-t px-4 py-2 text-[11px] font-medium text-[#B91C1C]"
+                        style={{
+                          borderColor: THEME.border,
+                          backgroundColor: "rgba(220, 38, 38, 0.06)",
+                        }}
+                      >
+                        {aboutError}
+                      </div>
+                    )}
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>获取与反馈</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
+                      <span className="font-medium">GitHub</span>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenExternal(GITHUB_URL)}
+                        className="inline-flex items-center gap-1 text-[12px] font-medium transition hover:underline"
+                        style={{ color: THEME.accent }}
+                      >
+                        <span>daybreakerx/DayNote</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </button>
+                    </div>
+
+                    <div
+                      className="flex items-center justify-between gap-3 border-t px-3.5 py-2.5 text-[12.5px]"
+                      style={{ borderColor: THEME.border }}
+                    >
+                      <span className="font-medium">Microsoft Store</span>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenExternal(STORE_URL)}
+                        className="inline-flex items-center gap-1 text-[12px] font-medium transition hover:underline"
+                        style={{ color: THEME.accent }}
+                      >
+                        <span>9P3XSNWM5Q2J</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </button>
+                    </div>
+
+                    <div
+                      className="flex items-center justify-between gap-3 border-t px-3.5 py-2.5 text-[12.5px]"
+                      style={{ borderColor: THEME.border }}
+                    >
+                      <span className="font-medium">Scoop / WinGet</span>
+                      <span
+                        className="font-mono text-[11.5px] font-medium select-text"
+                        style={{ color: THEME.muted }}
+                      >
+                        {PACKAGE_ID}
+                      </span>
+                    </div>
+                  </section>
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

@@ -9,13 +9,16 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
 use crate::commands::AppState;
 use crate::platform;
+use crate::settings::{DEFAULT_DOCK_PEEK_WIDTH, MAX_DOCK_PEEK_WIDTH, MIN_DOCK_PEEK_WIDTH};
 use crate::windows::window_label_for_note;
 
 pub const DOCK_STATE_EVENT: &str = "daynote://dock-state";
 
 const SNAP_THRESHOLD_LOGICAL: f64 = 16.0;
 const DETACH_THRESHOLD_LOGICAL: f64 = 36.0;
-const PEEK_STRIP_LOGICAL: f64 = 10.0;
+const PEEK_STRIP_LOGICAL: f64 = DEFAULT_DOCK_PEEK_WIDTH as f64;
+const MIN_PEEK_STRIP_LOGICAL: f64 = MIN_DOCK_PEEK_WIDTH as f64;
+const MAX_PEEK_STRIP_LOGICAL: f64 = MAX_DOCK_PEEK_WIDTH as f64;
 const HOVER_TRIGGER_PAD_LOGICAL: f64 = 8.0;
 const HOVER_LEAVE_MARGIN_LOGICAL: f64 = 16.0;
 const UNDOCK_NUDGE_LOGICAL: f64 = 18.0;
@@ -443,8 +446,8 @@ pub fn compute_hidden_position_with_peek(
     scale: f64,
     peek_strip_logical: f64,
 ) -> (i32, i32) {
-    let clamped_peek = peek_strip_logical.clamp(4.0, 20.0);
-    let peek = (clamped_peek * scale).round().max(4.0) as i32;
+    let clamped_peek = peek_strip_logical.clamp(MIN_PEEK_STRIP_LOGICAL, MAX_PEEK_STRIP_LOGICAL);
+    let peek = (clamped_peek * scale).round().max(MIN_PEEK_STRIP_LOGICAL) as i32;
     let (exp_x, exp_y) = compute_expanded_position(win, work, edge);
     match edge {
         DockEdge::Left => (work.x - win.width + peek, exp_y),
@@ -512,7 +515,9 @@ pub fn is_cursor_in_trigger_zone_with_peek(
     scale: f64,
     peek_strip_logical: f64,
 ) -> bool {
-    let strip = (peek_strip_logical.clamp(4.0, 20.0) + HOVER_TRIGGER_PAD_LOGICAL) * scale;
+    let strip = (peek_strip_logical.clamp(MIN_PEEK_STRIP_LOGICAL, MAX_PEEK_STRIP_LOGICAL)
+        + HOVER_TRIGGER_PAD_LOGICAL)
+        * scale;
     let min_span = MIN_TRIGGER_SPAN_LOGICAL * scale;
     match edge {
         DockEdge::Left => {
@@ -641,7 +646,8 @@ impl DockManager {
         Self {
             inner: Arc::new(Mutex::new(DockInner {
                 windows: HashMap::new(),
-                peek_strip_logical: peek_strip_logical.clamp(4.0, 20.0),
+                peek_strip_logical: peek_strip_logical
+                    .clamp(MIN_PEEK_STRIP_LOGICAL, MAX_PEEK_STRIP_LOGICAL),
             })),
         }
     }
@@ -656,7 +662,7 @@ impl DockManager {
     /// Updates the logical exposed strip thickness for docked-hidden windows and immediately
     /// repositions any currently hidden windows so the change takes effect live.
     pub fn set_peek_strip_logical(&self, app: &AppHandle, peek_strip_logical: f64) {
-        let clamped = peek_strip_logical.clamp(4.0, 20.0);
+        let clamped = peek_strip_logical.clamp(MIN_PEEK_STRIP_LOGICAL, MAX_PEEK_STRIP_LOGICAL);
         let hidden_targets: Vec<(String, DockEdge)> = match self.inner.lock() {
             Ok(mut guard) => {
                 guard.peek_strip_logical = clamped;
@@ -1846,11 +1852,11 @@ mod tests {
             height: 540,
         };
         let (hx, hy) = compute_hidden_position(win, work, DockEdge::Left, 1.5);
-        assert_eq!(hx, -465);
+        assert_eq!(hx, -474);
         assert_eq!(hy, 200);
 
         let (rx, ry) = compute_hidden_position(win, work, DockEdge::Right, 1.5);
-        assert_eq!(rx, 1920 - 15);
+        assert_eq!(rx, 1920 - 6);
         assert_eq!(ry, 200);
     }
 
@@ -2104,38 +2110,38 @@ mod tests {
             width: 320,
             height: 360,
         };
-        let (hx_thin, _) = compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 4.0);
-        assert_eq!(hx_thin, 1920 - 4);
+        let (hx_thin, _) = compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 2.0);
+        assert_eq!(hx_thin, 1920 - 2);
 
-        let (hx_wide, _) = compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 18.0);
-        assert_eq!(hx_wide, 1920 - 18);
+        let (hx_wide, _) = compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 12.0);
+        assert_eq!(hx_wide, 1920 - 12);
 
-        // Out-of-range values are clamped to [4, 20].
+        // Out-of-range values are clamped to [2, 14].
         let (hx_clamped_low, _) =
             compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 1.0);
-        assert_eq!(hx_clamped_low, 1920 - 4);
+        assert_eq!(hx_clamped_low, 1920 - 2);
         let (hx_clamped_high, _) =
             compute_hidden_position_with_peek(win, work, DockEdge::Right, 1.0, 40.0);
-        assert_eq!(hx_clamped_high, 1920 - 20);
+        assert_eq!(hx_clamped_high, 1920 - 14);
 
         // Wider peek strip expands the hover trigger zone accordingly.
         assert!(!is_cursor_in_trigger_zone_with_peek(
-            1896.0,
+            1902.0,
             300.0,
             win,
             work,
             DockEdge::Right,
             1.0,
-            4.0
+            2.0
         ));
         assert!(is_cursor_in_trigger_zone_with_peek(
-            1896.0,
+            1902.0,
             300.0,
             win,
             work,
             DockEdge::Right,
             1.0,
-            18.0
+            12.0
         ));
     }
 

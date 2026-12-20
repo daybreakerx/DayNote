@@ -6,6 +6,11 @@ pub fn apply_sticky_window_style(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);
 }
 
+pub fn show_window_no_activate(window: &WebviewWindow) {
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.show();
+}
+
 pub fn is_primary_mouse_down() -> bool {
     false
 }

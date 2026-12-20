@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "tray",
-  "description": "Capability for DayNote custom tray popup menu window",
-  "windows": ["tray-menu"],
+  "description": "Capability for DayNote custom tray popup menu and preview windows",
+  "windows": ["tray-menu", "tray-preview"],
   "permissions": [
     "core:default",
     "core:event:default",

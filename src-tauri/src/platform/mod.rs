@@ -24,6 +24,18 @@ pub fn apply_sticky_window_style(window: &WebviewWindow) {
     linux::apply_sticky_window_style(window);
 }
 
+/// Shows a window without activating or stealing keyboard focus where supported.
+pub fn show_window_no_activate(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    windows::show_window_no_activate(window);
+
+    #[cfg(target_os = "macos")]
+    macos::show_window_no_activate(window);
+
+    #[cfg(target_os = "linux")]
+    linux::show_window_no_activate(window);
+}
+
 /// Returns true if the primary mouse button is currently held down (used to avoid
 /// triggering edge auto-dock or auto-hide mid-drag during OS modal move/resize loops).
 pub fn is_primary_mouse_down() -> bool {

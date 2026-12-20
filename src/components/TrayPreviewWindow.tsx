@@ -1,0 +1,268 @@
+import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { isTauriRuntime, trayBridge } from "../lib/bridge";
+import { NOTE_THEMES } from "../types/note";
+import type { TrayNoteSummary } from "../types/settings";
+
+export const TRAY_PREVIEW_CHANNEL = "daynote.tray.preview";
+
+export type TrayPreviewChannelMessage =
+  | { type: "preview-enter" }
+  | { type: "preview-leave" }
+  | { type: "preview-closed" }
+  | { type: "menu-row-enter"; noteId: string }
+  | { type: "mock-refresh" };
+
+export function formatTrayNoteTime(iso: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) {
+    const hours = String(date.getHours()).padStart(2, "0");
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    return `${hours}:${minutes}`;
+  }
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${month}/${day}`;
+}
+
+function fireAndForget(result: Promise<unknown> | void): void {
+  void Promise.resolve(result).catch(() => {});
+}
+
+export function TrayPreviewWindow() {
+  const [note, setNote] = useState<TrayNoteSummary | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    fireAndForget(
+      Promise.resolve(
+        trayBridge.subscribePreview((next) => {
+          if (!active) return;
+          setNote(next);
+        })
+      ).then((off) => {
+        if (typeof off !== "function") return;
+        if (active) {
+          unlisten = off;
+        } else {
+          off();
+        }
+      })
+    );
+
+    if (!isTauriRuntime()) {
+      fireAndForget(
+        Promise.resolve(trayBridge.getSnapshot()).then((snapshot) => {
+          if (active && snapshot?.notes?.length) {
+            setNote((prev) => prev ?? snapshot.notes[0]);
+          }
+        })
+      );
+    }
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(TRAY_PREVIEW_CHANNEL);
+    channelRef.current = channel;
+    channel.onmessage = (event: MessageEvent<TrayPreviewChannelMessage>) => {
+      if (event.data?.type === "menu-row-enter") {
+        clearCloseTimer();
+      }
+    };
+    return () => {
+      clearCloseTimer();
+      channel.close();
+      channelRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      clearCloseTimer();
+      fireAndForget(trayBridge.hideTrayMenu());
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  if (!note) {
+    return (
+      <div
+        className="h-screen max-h-full w-screen max-w-full rounded-xl border select-none"
+        style={{
+          backgroundColor: NOTE_THEMES.yellow.bg,
+          borderColor: NOTE_THEMES.yellow.border,
+        }}
+      />
+    );
+  }
+
+  const theme = NOTE_THEMES[note.color] ?? NOTE_THEMES.yellow;
+  const isHidden = note.status === "hidden";
+  const timeLabel = formatTrayNoteTime(note.updatedAt);
+  const previewText = note.preview.trim();
+
+  const handleMouseEnter = () => {
+    clearCloseTimer();
+    channelRef.current?.postMessage({ type: "preview-enter" });
+  };
+
+  const handleMouseLeave = () => {
+    channelRef.current?.postMessage({ type: "preview-leave" });
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      fireAndForget(trayBridge.hidePreview());
+      channelRef.current?.postMessage({ type: "preview-closed" });
+    }, 150);
+  };
+
+  const handleFocusNote = () => {
+    clearCloseTimer();
+    fireAndForget(trayBridge.focusNote(note.id));
+    if (!isTauriRuntime()) {
+      setNote((prev) => (prev ? { ...prev, status: "desktop" } : null));
+      channelRef.current?.postMessage({ type: "mock-refresh" });
+    }
+  };
+
+  const handleHideNote = () => {
+    clearCloseTimer();
+    fireAndForget(trayBridge.hideNote(note.id));
+    fireAndForget(trayBridge.hidePreview());
+    channelRef.current?.postMessage({ type: "preview-closed" });
+    if (!isTauriRuntime()) {
+      setNote((prev) => (prev ? { ...prev, status: "hidden" } : null));
+      channelRef.current?.postMessage({ type: "mock-refresh" });
+    }
+  };
+
+  return (
+    <div
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-xl border select-none"
+      style={{
+        backgroundColor: theme.bg,
+        color: theme.text,
+        borderColor: theme.border,
+      }}
+    >
+      <header
+        className="flex shrink-0 items-center gap-[7px] border-b px-[11px] py-[9px]"
+        style={{
+          backgroundColor: theme.headerBg,
+          borderColor: theme.border,
+        }}
+      >
+        <span
+          className="h-2 w-2 shrink-0 rounded-full"
+          style={{
+            backgroundColor: theme.swatch,
+            boxShadow: theme.isDark
+              ? "inset 0 0 0 1px rgba(255, 255, 255, 0.16)"
+              : "inset 0 0 0 1px rgba(0, 0, 0, 0.1)",
+          }}
+        />
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold leading-tight">
+          {note.title || "无标题"}
+        </span>
+        {timeLabel && (
+          <span
+            className="shrink-0 text-[10.5px] tabular-nums"
+            style={{ color: theme.muted }}
+          >
+            {timeLabel}
+          </span>
+        )}
+      </header>
+
+      <div className="relative min-h-0 flex-1 overflow-hidden px-3 pt-[9px] pb-3">
+        {previewText ? (
+          <p className="line-clamp-6 whitespace-pre-wrap break-words text-[12.5px] leading-[1.6]">
+            {previewText}
+          </p>
+        ) : (
+          <p
+            className="text-[12px] italic leading-[1.6]"
+            style={{ color: theme.muted }}
+          >
+            （空白便签）
+          </p>
+        )}
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[26px]"
+          style={{
+            background: `linear-gradient(transparent, ${theme.bg})`,
+          }}
+        />
+      </div>
+
+      <footer
+        className="flex shrink-0 items-center gap-1.5 border-t px-[9px] py-[7px]"
+        style={{
+          borderColor: theme.border,
+          backgroundColor: `color-mix(in srgb, ${theme.headerBg} 65%, ${theme.bg})`,
+        }}
+      >
+        <button
+          type="button"
+          onClick={handleFocusNote}
+          className="inline-flex h-[26px] flex-1 items-center justify-center gap-[5px] rounded-[7px] px-2 text-[11.5px] font-medium text-white transition hover:brightness-95 active:scale-[0.98]"
+          style={{ backgroundColor: theme.accent }}
+        >
+          {isHidden ? (
+            <Eye className="h-[13px] w-[13px] shrink-0" />
+          ) : (
+            <ArrowUpRight className="h-[13px] w-[13px] shrink-0" />
+          )}
+          <span>{isHidden ? "恢复到桌面" : "置前查看"}</span>
+        </button>
+
+        {!isHidden && (
+          <button
+            type="button"
+            onClick={handleHideNote}
+            className="inline-flex h-[26px] flex-1 items-center justify-center gap-[5px] rounded-[7px] border px-2 text-[11.5px] font-medium transition hover:brightness-95 active:scale-[0.98]"
+            style={{
+              borderColor: theme.border,
+              color: theme.text,
+              backgroundColor: theme.isDark
+                ? "rgba(255, 255, 255, 0.06)"
+                : `color-mix(in srgb, ${theme.bg} 75%, #ffffff)`,
+            }}
+          >
+            <EyeOff className="h-[13px] w-[13px] shrink-0" />
+            <span>隐藏</span>
+          </button>
+        )}
+      </footer>
+    </div>
+  );
+}

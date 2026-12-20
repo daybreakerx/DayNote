@@ -1,24 +1,32 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import type {
-  CreateNoteInput,
-  DockEdge,
-  DockStatePayload,
-  Note,
-  NotePatch,
-  NoteUpdatedPayload,
+import {
+  NOTE_COLORS,
+  type CreateNoteInput,
+  type DockEdge,
+  type DockStatePayload,
+  type Note,
+  type NoteColor,
+  type NotePatch,
+  type NoteUpdatedPayload,
 } from "../../types/note";
 import {
+  DEFAULT_DOCK_HANDLE_LENGTH,
   DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_SHORTCUTS,
+  MAX_DOCK_HANDLE_LENGTH,
   MAX_DOCK_PEEK_WIDTH,
+  MIN_DOCK_HANDLE_LENGTH,
   MIN_DOCK_PEEK_WIDTH,
   type DirectorySwitchMode,
+  type NewNoteMode,
   type SettingsSnapshot,
   type ShortcutAction,
   type ShortcutCheckResult,
   type ShortcutConfig,
+  type TrayNoteStatus,
+  type TrayNoteSummary,
   type TraySnapshot,
 } from "../../types/settings";
 import type { UpdateStatusPayload } from "../../types/updater";
@@ -29,6 +37,7 @@ export interface WindowBootstrapPayload {
   autoFocusTitle?: boolean;
   shortcuts?: ShortcutConfig;
   dockPeekWidth?: number;
+  dockHandleLength?: number;
 }
 
 declare global {
@@ -52,6 +61,7 @@ export const UPDATER_STATE_EVENT = "daynote://updater-state";
 export const SETTINGS_CHANGED_EVENT = "daynote://settings-changed";
 export const NOTE_UPDATED_EVENT = "daynote://note-updated";
 export const TRAY_REFRESH_EVENT = "daynote://tray-refresh";
+export const TRAY_PREVIEW_EVENT = "daynote://tray-preview";
 
 // Module-scoped cache so React 19 <StrictMode> double-invocations of useState initializers
 // within the same document lifecycle receive the exact same consumed payload, while a true
@@ -119,34 +129,50 @@ interface MockSettingsState {
   autostartEnabled: boolean;
   shortcuts: ShortcutConfig;
   dockPeekWidth: number;
+  dockHandleLength: number;
+  defaultNoteColor: NoteColor;
+  newNoteMode: NewNoteMode;
 }
 
 const DEFAULT_MOCK_DIR = "C:\\Users\\Preview\\AppData\\Roaming\\com.daybreaker.daynote\\notes";
 
+function defaultMockSettings(): MockSettingsState {
+  return {
+    notesDir: DEFAULT_MOCK_DIR,
+    autostartEnabled: false,
+    shortcuts: { ...DEFAULT_SHORTCUTS },
+    dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
+    dockHandleLength: DEFAULT_DOCK_HANDLE_LENGTH,
+    defaultNoteColor: "yellow",
+    newNoteMode: "window",
+  };
+}
+
 function loadMockSettings(): MockSettingsState {
   if (typeof window === "undefined") {
-    return {
-      notesDir: DEFAULT_MOCK_DIR,
-      autostartEnabled: false,
-      shortcuts: { ...DEFAULT_SHORTCUTS },
-      dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
-    };
+    return defaultMockSettings();
   }
   try {
     const raw = window.localStorage.getItem(MOCK_SETTINGS_KEY);
     if (!raw) {
-      return {
-        notesDir: DEFAULT_MOCK_DIR,
-        autostartEnabled: false,
-        shortcuts: { ...DEFAULT_SHORTCUTS },
-        dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
-      };
+      return defaultMockSettings();
     }
     const parsed = JSON.parse(raw) as Partial<MockSettingsState>;
     const rawPeek =
       typeof parsed.dockPeekWidth === "number" && Number.isFinite(parsed.dockPeekWidth)
         ? Math.round(parsed.dockPeekWidth)
         : DEFAULT_DOCK_PEEK_WIDTH;
+    const rawHandleLength =
+      typeof parsed.dockHandleLength === "number" &&
+      Number.isFinite(parsed.dockHandleLength)
+        ? Math.round(parsed.dockHandleLength)
+        : DEFAULT_DOCK_HANDLE_LENGTH;
+    const defaultNoteColor: NoteColor =
+      parsed.defaultNoteColor && NOTE_COLORS.includes(parsed.defaultNoteColor)
+        ? parsed.defaultNoteColor
+        : "yellow";
+    const newNoteMode: NewNoteMode =
+      parsed.newNoteMode === "tab" ? "tab" : "window";
     return {
       notesDir: parsed.notesDir || DEFAULT_MOCK_DIR,
       autostartEnabled: Boolean(parsed.autostartEnabled),
@@ -159,14 +185,15 @@ function loadMockSettings(): MockSettingsState {
         MAX_DOCK_PEEK_WIDTH,
         Math.max(MIN_DOCK_PEEK_WIDTH, rawPeek)
       ),
+      dockHandleLength: Math.min(
+        MAX_DOCK_HANDLE_LENGTH,
+        Math.max(MIN_DOCK_HANDLE_LENGTH, rawHandleLength)
+      ),
+      defaultNoteColor,
+      newNoteMode,
     };
   } catch {
-    return {
-      notesDir: DEFAULT_MOCK_DIR,
-      autostartEnabled: false,
-      shortcuts: { ...DEFAULT_SHORTCUTS },
-      dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
-    };
+    return defaultMockSettings();
   }
 }
 
@@ -196,6 +223,9 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
       hideAllConflict: null,
     },
     dockPeekWidth: state.dockPeekWidth,
+    dockHandleLength: state.dockHandleLength,
+    defaultNoteColor: state.defaultNoteColor,
+    newNoteMode: state.newNoteMode,
   };
 }
 
@@ -292,7 +322,7 @@ export const noteBridge = {
         y: input?.y ?? 140,
         width: input?.width ?? 320,
         height: input?.height ?? 360,
-        color: input?.color ?? "yellow",
+        color: input?.color ?? loadMockSettings().defaultNoteColor,
         pinned: input?.pinned ?? false,
         collapsed: false,
         visible: true,
@@ -719,6 +749,37 @@ export const settingsBridge = {
     return toSettingsSnapshot(next);
   },
 
+  async updateDockHandleLength(length: number): Promise<SettingsSnapshot> {
+    const clamped = Math.min(
+      MAX_DOCK_HANDLE_LENGTH,
+      Math.max(MIN_DOCK_HANDLE_LENGTH, Math.round(length))
+    );
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_dock_handle_length", { length: clamped });
+    }
+    const next = { ...loadMockSettings(), dockHandleLength: clamped };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateDefaultNoteColor(color: NoteColor): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_default_note_color", { color });
+    }
+    const next = { ...loadMockSettings(), defaultNoteColor: color };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateNewNoteMode(mode: NewNoteMode): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_new_note_mode", { mode });
+    }
+    const next = { ...loadMockSettings(), newNoteMode: mode };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
   async subscribeSettingsChanged(
     onChanged: (snapshot: SettingsSnapshot) => void
   ): Promise<() => void> {
@@ -735,29 +796,51 @@ export const settingsBridge = {
   },
 };
 
+function buildMockPreview(content: string): string {
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 6)
+    .join("\n");
+}
+
+function resolveMockTrayStatus(note: Note): TrayNoteStatus {
+  if (!note.meta.visible) return "hidden";
+  if (note.meta.dockEdge) return "docked";
+  return "desktop";
+}
+
 export const trayBridge = {
   async getSnapshot(): Promise<TraySnapshot> {
     if (isTauriRuntime()) {
       return invoke<TraySnapshot>("get_tray_snapshot");
     }
     const notes = loadMockNotes();
+    const summaries: TrayNoteSummary[] = notes.map((n) => ({
+      id: n.meta.id,
+      title: n.meta.title,
+      color: n.meta.color,
+      status: resolveMockTrayStatus(n),
+      preview: buildMockPreview(n.content),
+      updatedAt: n.meta.updatedAt,
+    }));
     const hiddenNotes = notes
       .filter((n) => !n.meta.visible)
       .map((n) => ({
         id: n.meta.id,
         title: n.meta.title,
         color: n.meta.color,
-        preview: n.content
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .slice(0, 3)
-          .join("\n"),
+        preview: buildMockPreview(n.content),
         updatedAt: n.meta.updatedAt,
       }));
+    const visibleCount = notes.filter((n) => n.meta.visible).length;
     return {
       shortcuts: loadMockSettings().shortcuts,
-      visibleCount: notes.filter((n) => n.meta.visible).length,
+      visibleCount,
+      hiddenCount: notes.length - visibleCount,
+      hasUpdate: false,
+      notes: summaries,
       hiddenNotes,
     };
   },
@@ -767,6 +850,43 @@ export const trayBridge = {
     return listen<TraySnapshot>(TRAY_REFRESH_EVENT, (event) =>
       onRefresh(event.payload)
     );
+  },
+
+  async showPreview(noteId: string, anchorOffsetY: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_show_preview", { noteId, anchorOffsetY });
+    }
+  },
+
+  async hidePreview(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_hide_preview");
+    }
+  },
+
+  async subscribePreview(
+    onPreview: (summary: TrayNoteSummary) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<TrayNoteSummary>(TRAY_PREVIEW_EVENT, (event) =>
+      onPreview(event.payload)
+    );
+  },
+
+  async focusNote(noteId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_focus_note", { noteId });
+      return;
+    }
+    await noteBridge.patchNote(noteId, { visible: true });
+  },
+
+  async hideNote(noteId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("tray_hide_note", { noteId });
+      return;
+    }
+    await noteBridge.patchNote(noteId, { visible: false });
   },
 
   async createNewNote(): Promise<void> {

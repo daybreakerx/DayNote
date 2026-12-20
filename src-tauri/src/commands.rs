@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use daynote_core::{
-    CreateNoteInput, DirectorySwitchMode, DockEdge, Note, NotePatch, NoteStore,
+    CreateNoteInput, DirectorySwitchMode, DockEdge, Note, NoteColor, NotePatch, NoteStore,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -14,8 +14,8 @@ use crate::dock::{
 };
 use crate::platform;
 use crate::settings::{
-    self, SettingsManager, SettingsSnapshot, ShortcutAction, ShortcutCheckResult, ShortcutConfig,
-    SETTINGS_CHANGED_EVENT,
+    self, NewNoteMode, SettingsManager, SettingsSnapshot, ShortcutAction, ShortcutCheckResult,
+    ShortcutConfig, SETTINGS_CHANGED_EVENT,
 };
 use crate::tray;
 use crate::updater::{self, UpdateStatusPayload, UpdaterManager};
@@ -98,6 +98,11 @@ pub fn create_note_and_open_with_options(
 ) -> Result<Note, String> {
     let state = app.state::<AppState>();
     let mut adjusted = input.unwrap_or_default();
+    if adjusted.color.is_none() {
+        if let Some(manager) = app.try_state::<SettingsManager>() {
+            adjusted.color = Some(manager.default_note_color());
+        }
+    }
     let existing_notes = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         store.list_notes().map_err(|e| e.to_string())?
@@ -284,8 +289,12 @@ pub async fn set_note_dock(
     edge: Option<DockEdge>,
 ) -> Result<Note, String> {
     dock.set_dock_edge(&app, &id, edge)?;
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    store.get_note(&id).map_err(|e| e.to_string())
+    let note = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.get_note(&id).map_err(|e| e.to_string())?
+    };
+    tray::emit_tray_refresh(&app);
+    Ok(note)
 }
 
 #[tauri::command]
@@ -296,8 +305,12 @@ pub async fn toggle_note_dock(
     id: String,
 ) -> Result<Note, String> {
     dock.toggle_dock(&app, &id)?;
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    store.get_note(&id).map_err(|e| e.to_string())
+    let note = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.get_note(&id).map_err(|e| e.to_string())?
+    };
+    tray::emit_tray_refresh(&app);
+    Ok(note)
 }
 
 #[tauri::command]
@@ -553,6 +566,33 @@ pub async fn update_dock_peek_width(
 }
 
 #[tauri::command]
+pub async fn update_dock_handle_length(
+    app: AppHandle,
+    manager: State<'_, SettingsManager>,
+    length: u32,
+) -> Result<SettingsSnapshot, String> {
+    manager.update_dock_handle_length(&app, length)
+}
+
+#[tauri::command]
+pub async fn update_default_note_color(
+    app: AppHandle,
+    manager: State<'_, SettingsManager>,
+    color: NoteColor,
+) -> Result<SettingsSnapshot, String> {
+    manager.update_default_note_color(&app, color)
+}
+
+#[tauri::command]
+pub async fn update_new_note_mode(
+    app: AppHandle,
+    manager: State<'_, SettingsManager>,
+    mode: NewNoteMode,
+) -> Result<SettingsSnapshot, String> {
+    manager.update_new_note_mode(&app, mode)
+}
+
+#[tauri::command]
 pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     tray::hide_tray_menu(&app);
     let app_handle = app.clone();
@@ -638,6 +678,45 @@ pub async fn tray_quit_app(app: AppHandle) -> Result<(), String> {
 pub async fn hide_tray_menu(app: AppHandle) -> Result<(), String> {
     tray::hide_tray_menu(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn tray_show_preview(
+    app: AppHandle,
+    note_id: String,
+    anchor_offset_y: f64,
+) -> Result<(), String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tray::show_tray_preview_blocking(&app_handle, &note_id, anchor_offset_y)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn tray_hide_preview(app: AppHandle) -> Result<(), String> {
+    tray::hide_tray_preview(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tray_focus_note(app: AppHandle, note_id: String) -> Result<(), String> {
+    tray::hide_tray_menu(&app);
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || tray::focus_note_blocking(&app_handle, &note_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn tray_hide_note(app: AppHandle, note_id: String) -> Result<(), String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tray::hide_note_from_tray_blocking(&app_handle, &note_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

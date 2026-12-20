@@ -11,7 +11,9 @@ use crate::dock::{
     read_window_and_work_area, read_window_rect, DockManager, DockStatePayload, RectPx,
 };
 use crate::platform;
-use crate::settings::{current_dock_peek_width, current_shortcuts, ShortcutConfig};
+use crate::settings::{
+    current_dock_handle_length, current_dock_peek_width, current_shortcuts, ShortcutConfig,
+};
 
 const REVEAL_FALLBACK_TIMEOUT_MS: u64 = 1500;
 
@@ -23,6 +25,7 @@ struct WindowBootstrapPayload<'a> {
     auto_focus_title: bool,
     shortcuts: ShortcutConfig,
     dock_peek_width: u32,
+    dock_handle_length: u32,
 }
 
 /// Creates a webview window builder with profile WebView data-directory isolation applied.
@@ -66,6 +69,7 @@ fn build_bootstrap_script(
     auto_focus_title: bool,
     shortcuts: ShortcutConfig,
     dock_peek_width: u32,
+    dock_handle_length: u32,
 ) -> String {
     let payload = WindowBootstrapPayload {
         note,
@@ -73,6 +77,7 @@ fn build_bootstrap_script(
         auto_focus_title,
         shortcuts,
         dock_peek_width,
+        dock_handle_length,
     };
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     let safe_json = escape_js_json(&json);
@@ -142,6 +147,7 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
     let dock_state = dock_manager.get_dock_state(&note.meta.id);
     let shortcuts = current_shortcuts(app);
     let dock_peek_width = current_dock_peek_width(app);
+    let dock_handle_length = current_dock_handle_length(app);
     let bootstrap_script = build_bootstrap_script(
         note,
         bg_hex,
@@ -149,6 +155,7 @@ pub fn open_note_window(app: &AppHandle, note: &Note, auto_focus_title: bool) ->
         auto_focus_title,
         shortcuts,
         dock_peek_width,
+        dock_handle_length,
     );
 
     let window = match webview_window_builder(app, &label, url)

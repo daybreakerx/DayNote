@@ -10,26 +10,36 @@ use tauri::{
 };
 
 use crate::commands::AppState;
-use crate::dock::{DockManager, RectPx};
-use crate::settings::{ShortcutConfig, SettingsManager};
+use crate::dock::{read_window_and_work_area, DockManager, RectPx};
+use crate::platform;
+use crate::settings::{SettingsManager, ShortcutConfig};
+use crate::updater::UpdaterManager;
 use crate::windows::{
-    close_all_note_windows, open_note_window, reveal_window_once, webview_window_builder,
+    close_all_note_windows, close_note_window, open_note_window, reveal_window_once,
+    webview_window_builder, window_label_for_note,
 };
 
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
+pub const TRAY_PREVIEW_LABEL: &str = "tray-preview";
 pub const TRAY_REFRESH_EVENT: &str = "daynote://tray-refresh";
+pub const TRAY_PREVIEW_EVENT: &str = "daynote://tray-preview";
 
-pub const TRAY_MENU_WIDTH: f64 = 256.0;
-pub const TRAY_MENU_BASE_HEIGHT: f64 = 236.0;
-pub const TRAY_MENU_MAX_HEIGHT: f64 = 440.0;
+pub const TRAY_MENU_WIDTH: f64 = 308.0;
+pub const TRAY_MENU_BASE_HEIGHT: f64 = 300.0;
+pub const TRAY_MENU_MAX_HEIGHT: f64 = 510.0;
 
-const HIDDEN_SECTION_CHROME_HEIGHT: f64 = 112.0;
-const HIDDEN_ITEM_HEIGHT: f64 = 28.0;
+pub const TRAY_PREVIEW_WIDTH: f64 = 264.0;
+pub const TRAY_PREVIEW_HEIGHT: f64 = 216.0;
+
+const NOTE_ITEM_HEIGHT: f64 = 30.0;
+const TRAY_PREVIEW_GAP_LOGICAL: f64 = 8.0;
 const TRAY_MENU_SHOW_GRACE_MS: u64 = 150;
+const TRAY_BLUR_DEBOUNCE_MS: u64 = 80;
 
 #[derive(Clone, Default)]
 pub struct TrayMenuState {
     last_shown_at: Arc<Mutex<Option<Instant>>>,
+    blur_gen: Arc<Mutex<u64>>,
 }
 
 impl TrayMenuState {
@@ -41,6 +51,25 @@ impl TrayMenuState {
         if let Ok(mut guard) = self.last_shown_at.lock() {
             *guard = Some(Instant::now());
         }
+        if let Ok(mut gen) = self.blur_gen.lock() {
+            *gen = gen.wrapping_add(1);
+        }
+    }
+
+    fn next_blur_gen(&self) -> u64 {
+        if let Ok(mut gen) = self.blur_gen.lock() {
+            *gen = gen.wrapping_add(1);
+            *gen
+        } else {
+            0
+        }
+    }
+
+    fn is_blur_gen_current(&self, expected: u64) -> bool {
+        self.blur_gen
+            .lock()
+            .map(|gen| *gen == expected)
+            .unwrap_or(true)
     }
 
     fn can_hide_on_blur(&self) -> bool {
@@ -51,6 +80,25 @@ impl TrayMenuState {
             .map(|shown_at| shown_at.elapsed() >= Duration::from_millis(TRAY_MENU_SHOW_GRACE_MS))
             .unwrap_or(true)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayNoteStatus {
+    Desktop,
+    Docked,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayNoteSummary {
+    pub id: String,
+    pub title: String,
+    pub color: NoteColor,
+    pub status: TrayNoteStatus,
+    pub preview: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,14 +116,27 @@ pub struct HiddenNoteSummary {
 pub struct TraySnapshot {
     pub shortcuts: ShortcutConfig,
     pub visible_count: usize,
+    pub hidden_count: usize,
+    pub has_update: bool,
+    pub notes: Vec<TrayNoteSummary>,
     pub hidden_notes: Vec<HiddenNoteSummary>,
 }
 
-pub fn compute_tray_menu_height(hidden_count: usize) -> f64 {
-    if hidden_count == 0 {
+pub fn resolve_tray_note_status(visible: bool, has_dock_edge: bool) -> TrayNoteStatus {
+    if !visible {
+        TrayNoteStatus::Hidden
+    } else if has_dock_edge {
+        TrayNoteStatus::Docked
+    } else {
+        TrayNoteStatus::Desktop
+    }
+}
+
+pub fn compute_tray_menu_height(total_notes: usize) -> f64 {
+    if total_notes == 0 {
         return TRAY_MENU_BASE_HEIGHT;
     }
-    let extra = HIDDEN_SECTION_CHROME_HEIGHT + HIDDEN_ITEM_HEIGHT * hidden_count.min(6) as f64;
+    let extra = NOTE_ITEM_HEIGHT * total_notes.min(7) as f64;
     (TRAY_MENU_BASE_HEIGHT + extra).min(TRAY_MENU_MAX_HEIGHT)
 }
 
@@ -84,9 +145,61 @@ pub fn build_preview(content: &str) -> String {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .take(3)
+        .take(6)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Computes the physical top-left position for the side preview window next to `tray-menu`.
+/// Prefers placing the preview 8 logical pixels to the left of `tray-menu`, flipping to the
+/// right side when space on the left is insufficient, while staying clamped within `work_area`.
+pub fn compute_tray_preview_position(
+    tray_rect: RectPx,
+    work_area: RectPx,
+    anchor_offset_y_logical: f64,
+    preview_width_logical: f64,
+    preview_height_logical: f64,
+    scale: f64,
+) -> (i32, i32) {
+    let scale = if scale.is_finite() && scale > 0.1 {
+        scale
+    } else {
+        1.0
+    };
+    let preview_w = preview_width_logical * scale;
+    let preview_h = preview_height_logical * scale;
+    let gap = TRAY_PREVIEW_GAP_LOGICAL * scale;
+    let edge_margin = 4.0 * scale;
+
+    let work_left = work_area.x as f64;
+    let work_top = work_area.y as f64;
+    let work_right = work_area.right() as f64;
+    let work_bottom = work_area.bottom() as f64;
+
+    let min_x = work_left + edge_margin;
+    let max_x = (work_right - preview_w - edge_margin).max(min_x);
+    let left_x = tray_rect.x as f64 - gap - preview_w;
+    let right_x = tray_rect.right() as f64 + gap;
+
+    let x = if left_x >= min_x {
+        left_x
+    } else if right_x + preview_w <= work_right - edge_margin {
+        right_x
+    } else {
+        left_x.clamp(min_x, max_x)
+    };
+
+    let safe_offset = if anchor_offset_y_logical.is_finite() {
+        anchor_offset_y_logical
+    } else {
+        0.0
+    };
+    let raw_y = tray_rect.y as f64 + safe_offset * scale - 16.0 * scale;
+    let min_y = work_top + edge_margin;
+    let max_y = (work_bottom - preview_h - edge_margin).max(min_y);
+    let y = raw_y.clamp(min_y, max_y);
+
+    (x.round() as i32, y.round() as i32)
 }
 
 /// Computes the physical top-left position for the tray popup so it appears next to the tray
@@ -144,7 +257,7 @@ pub fn compute_tray_menu_position(
 }
 
 pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
-    let notes = app
+    let raw_notes = app
         .state::<AppState>()
         .store
         .lock()
@@ -155,8 +268,26 @@ pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
         .try_state::<SettingsManager>()
         .map(|manager| manager.shortcuts())
         .unwrap_or_default();
-    let visible_count = notes.iter().filter(|note| note.meta.visible).count();
-    let hidden_notes = notes
+    let has_update = app
+        .try_state::<UpdaterManager>()
+        .map(|manager| manager.has_available_update())
+        .unwrap_or(false);
+    let visible_count = raw_notes.iter().filter(|note| note.meta.visible).count();
+    let hidden_count = raw_notes.len().saturating_sub(visible_count);
+
+    let notes = raw_notes
+        .iter()
+        .map(|note| TrayNoteSummary {
+            id: note.meta.id.clone(),
+            title: note.meta.title.clone(),
+            color: note.meta.color,
+            status: resolve_tray_note_status(note.meta.visible, note.meta.dock_edge.is_some()),
+            preview: build_preview(&note.content),
+            updated_at: note.meta.updated_at.to_rfc3339(),
+        })
+        .collect();
+
+    let hidden_notes = raw_notes
         .iter()
         .filter(|note| !note.meta.visible)
         .map(|note| HiddenNoteSummary {
@@ -167,36 +298,69 @@ pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
             updated_at: note.meta.updated_at.to_rfc3339(),
         })
         .collect();
+
     TraySnapshot {
         shortcuts,
         visible_count,
+        hidden_count,
+        has_update,
+        notes,
         hidden_notes,
     }
 }
 
 pub fn emit_tray_refresh(app: &AppHandle) {
     let snapshot = build_tray_snapshot(app);
-    let height = compute_tray_menu_height(snapshot.hidden_notes.len());
+    // Avoid resizing while the tray menu is already visible so hovering rows never jitters.
     if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {
-        let _ = window.set_size(LogicalSize::new(TRAY_MENU_WIDTH, height));
+        if !window.is_visible().unwrap_or(false) {
+            let height = compute_tray_menu_height(snapshot.notes.len());
+            let _ = window.set_size(LogicalSize::new(TRAY_MENU_WIDTH, height));
+        }
     }
     let _ = app.emit(TRAY_REFRESH_EVENT, &snapshot);
 }
 
+pub fn hide_tray_preview(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(TRAY_PREVIEW_LABEL) {
+        let _ = window.hide();
+    }
+}
+
 pub fn hide_tray_menu(app: &AppHandle) {
+    hide_tray_preview(app);
     if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {
         let _ = window.hide();
     }
 }
 
 pub fn handle_tray_menu_blur(app: &AppHandle) {
-    let can_hide = app
+    let blur_gen = app
         .try_state::<TrayMenuState>()
-        .map(|state| state.can_hide_on_blur())
-        .unwrap_or(true);
-    if can_hide {
-        hide_tray_menu(app);
-    }
+        .map(|state| state.next_blur_gen())
+        .unwrap_or(0);
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(TRAY_BLUR_DEBOUNCE_MS));
+        let should_check = app_handle
+            .try_state::<TrayMenuState>()
+            .map(|state| state.is_blur_gen_current(blur_gen) && state.can_hide_on_blur())
+            .unwrap_or(true);
+        if !should_check {
+            return;
+        }
+        let menu_focused = app_handle
+            .get_webview_window(TRAY_MENU_LABEL)
+            .and_then(|w| w.is_focused().ok())
+            .unwrap_or(false);
+        let preview_focused = app_handle
+            .get_webview_window(TRAY_PREVIEW_LABEL)
+            .and_then(|w| w.is_focused().ok())
+            .unwrap_or(false);
+        if !menu_focused && !preview_focused {
+            hide_tray_menu(&app_handle);
+        }
+    });
 }
 
 pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
@@ -231,13 +395,104 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Pre-creates the hidden `tray-menu` window off the main thread so right-clicking the tray
-/// icon only has to position, refresh, show and focus it.
+pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(TRAY_PREVIEW_LABEL).is_some() {
+        return Ok(());
+    }
+    let window = webview_window_builder(
+        app,
+        TRAY_PREVIEW_LABEL,
+        WebviewUrl::App("index.html?view=tray-preview".into()),
+    )
+    .title("DayNote Preview")
+    .inner_size(TRAY_PREVIEW_WIDTH, TRAY_PREVIEW_HEIGHT)
+    .decorations(false)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(true)
+    .visible(false)
+    .focused(false)
+    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    .build()
+    .map_err(|error| error.to_string())?;
+
+    let blur_app = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            handle_tray_menu_blur(&blur_app);
+        }
+    });
+    Ok(())
+}
+
+/// Pre-creates the hidden `tray-menu` and `tray-preview` windows off the main thread so
+/// right-clicking the tray icon and hovering rows feel instantaneous.
 pub fn prewarm_tray_menu(app: &AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _ = ensure_tray_menu_window(&app_handle);
+        let _ = ensure_tray_preview_window(&app_handle);
     });
+}
+
+pub fn show_tray_preview_blocking(
+    app: &AppHandle,
+    note_id: &str,
+    anchor_offset_y: f64,
+) -> Result<(), String> {
+    let Some(tray_win) = app.get_webview_window(TRAY_MENU_LABEL) else {
+        return Ok(());
+    };
+    if !tray_win.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    let Some((tray_rect, work_rect, scale)) = read_window_and_work_area(&tray_win) else {
+        return Ok(());
+    };
+
+    let note = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.get_note(note_id).ok()
+    };
+    let Some(note) = note else {
+        hide_tray_preview(app);
+        return Ok(());
+    };
+
+    let summary = TrayNoteSummary {
+        id: note.meta.id.clone(),
+        title: note.meta.title.clone(),
+        color: note.meta.color,
+        status: resolve_tray_note_status(note.meta.visible, note.meta.dock_edge.is_some()),
+        preview: build_preview(&note.content),
+        updated_at: note.meta.updated_at.to_rfc3339(),
+    };
+
+    ensure_tray_preview_window(app)?;
+    let Some(preview_win) = app.get_webview_window(TRAY_PREVIEW_LABEL) else {
+        return Ok(());
+    };
+    if !tray_win.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+
+    let (px, py) = compute_tray_preview_position(
+        tray_rect,
+        work_rect,
+        anchor_offset_y,
+        TRAY_PREVIEW_WIDTH,
+        TRAY_PREVIEW_HEIGHT,
+        scale,
+    );
+    let _ = preview_win.set_size(LogicalSize::new(TRAY_PREVIEW_WIDTH, TRAY_PREVIEW_HEIGHT));
+    let _ = preview_win.set_position(PhysicalPosition::new(px, py));
+    let _ = app.emit_to(TRAY_PREVIEW_LABEL, TRAY_PREVIEW_EVENT, &summary);
+    platform::show_window_no_activate(&preview_win);
+    Ok(())
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -278,7 +533,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn toggle_tray_menu(app: &AppHandle, position: PhysicalPosition<f64>, rect: Rect) {
     if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {
         if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
+            hide_tray_menu(app);
             return;
         }
     }
@@ -289,8 +544,9 @@ pub fn toggle_tray_menu(app: &AppHandle, position: PhysicalPosition<f64>, rect: 
 }
 
 fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rect: Rect) {
+    hide_tray_preview(app);
     let snapshot = build_tray_snapshot(app);
-    let height = compute_tray_menu_height(snapshot.hidden_notes.len());
+    let height = compute_tray_menu_height(snapshot.notes.len());
 
     let monitor = app
         .monitor_from_point(position.x, position.y)
@@ -345,6 +601,8 @@ fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rec
     } else {
         (position.x, position.y, 0.0, 0.0)
     };
+    let max_fit_height = ((work_rect.height as f64 / scale.max(0.5)) - 16.0).max(240.0);
+    let height = height.min(max_fit_height);
     let (px, py) = compute_tray_menu_position(
         tray_x,
         tray_y,
@@ -460,6 +718,52 @@ pub fn restore_note_blocking(app: &AppHandle, id: &str) -> Result<(), String> {
     crate::watcher::mark_internal_write(app);
     open_note_window(app, &note, false)?;
     reveal_window_once(app, id, true);
+    if note.meta.dock_edge.is_some() {
+        app.state::<DockManager>().expand_note_if_hidden(app, id);
+    }
+    emit_tray_refresh(app);
+    Ok(())
+}
+
+pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String> {
+    let note = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.get_note(note_id).map_err(|e| e.to_string())?
+    };
+    if !note.meta.visible {
+        return restore_note_blocking(app, note_id);
+    }
+
+    let label = window_label_for_note(note_id);
+    if app.get_webview_window(&label).is_none() {
+        open_note_window(app, &note, false)?;
+    }
+    if note.meta.dock_edge.is_some() {
+        app.state::<DockManager>().expand_note_if_hidden(app, note_id);
+    }
+    reveal_window_once(app, note_id, true);
+    Ok(())
+}
+
+pub fn hide_note_from_tray_blocking(app: &AppHandle, note_id: &str) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .patch_note(
+                note_id,
+                NotePatch {
+                    visible: Some(false),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    crate::watcher::mark_internal_write(app);
+    app.state::<DockManager>().unregister_window(note_id);
+    close_note_window(app, note_id);
+    hide_tray_preview(app);
     emit_tray_refresh(app);
     Ok(())
 }
@@ -469,21 +773,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_keeps_first_three_non_empty_trimmed_lines() {
-        let content = "\n  # Title  \n\nline two\n line three \nline four";
-        assert_eq!(build_preview(content), "# Title\nline two\nline three");
+    fn preview_keeps_first_six_non_empty_trimmed_lines() {
+        let content = "\n  # Title  \n\nline two\n line three \nline four\nline five\nline six\nline seven";
+        assert_eq!(
+            build_preview(content),
+            "# Title\nline two\nline three\nline four\nline five\nline six"
+        );
         assert_eq!(build_preview("   \n\n"), "");
     }
 
     #[test]
-    fn tray_menu_height_scales_with_hidden_count_and_caps_at_max() {
+    fn status_precedence_prefers_hidden_then_docked_then_desktop() {
+        assert_eq!(resolve_tray_note_status(false, true), TrayNoteStatus::Hidden);
+        assert_eq!(resolve_tray_note_status(false, false), TrayNoteStatus::Hidden);
+        assert_eq!(resolve_tray_note_status(true, true), TrayNoteStatus::Docked);
+        assert_eq!(resolve_tray_note_status(true, false), TrayNoteStatus::Desktop);
+    }
+
+    #[test]
+    fn tray_menu_height_scales_with_total_notes_and_caps_at_max() {
         assert_eq!(compute_tray_menu_height(0), TRAY_MENU_BASE_HEIGHT);
         let one = compute_tray_menu_height(1);
         let three = compute_tray_menu_height(3);
         assert!(one > TRAY_MENU_BASE_HEIGHT);
         assert!(three > one);
+        assert_eq!(compute_tray_menu_height(7), TRAY_MENU_MAX_HEIGHT);
         assert_eq!(compute_tray_menu_height(20), TRAY_MENU_MAX_HEIGHT);
-        assert!(compute_tray_menu_height(20) <= TRAY_MENU_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn tray_preview_prefers_left_side_and_flips_right_when_cramped() {
+        let work = RectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let tray_right = RectPx {
+            x: 1600,
+            y: 520,
+            width: 308,
+            height: 510,
+        };
+        let (lx, ly) = compute_tray_preview_position(
+            tray_right,
+            work,
+            100.0,
+            TRAY_PREVIEW_WIDTH,
+            TRAY_PREVIEW_HEIGHT,
+            1.0,
+        );
+        assert_eq!(lx, 1600 - 8 - TRAY_PREVIEW_WIDTH as i32);
+        assert_eq!(ly, 520 + 100 - 16);
+
+        let tray_left = RectPx {
+            x: 12,
+            y: 520,
+            width: 308,
+            height: 510,
+        };
+        let (rx, ry) = compute_tray_preview_position(
+            tray_left,
+            work,
+            450.0,
+            TRAY_PREVIEW_WIDTH,
+            TRAY_PREVIEW_HEIGHT,
+            1.0,
+        );
+        assert_eq!(rx, 12 + 308 + 8);
+        assert!(ry + TRAY_PREVIEW_HEIGHT as i32 <= work.bottom() - 4);
     }
 
     #[test]
@@ -516,11 +874,11 @@ mod tests {
         let work = RectPx {
             x: 0,
             y: 40,
-            width: 1280,
-            height: 680,
+            width: 1920,
+            height: 1000,
         };
         let (x, y) = compute_tray_menu_position(
-            1200.0,
+            1800.0,
             8.0,
             24.0,
             24.0,
@@ -542,6 +900,26 @@ mod tests {
         let snapshot = TraySnapshot {
             shortcuts: ShortcutConfig::default(),
             visible_count: 2,
+            hidden_count: 1,
+            has_update: true,
+            notes: vec![
+                TrayNoteSummary {
+                    id: "note-2".to_string(),
+                    title: "桌面便签".to_string(),
+                    color: NoteColor::Mint,
+                    status: TrayNoteStatus::Docked,
+                    preview: "docked".to_string(),
+                    updated_at: "2026-01-02T00:00:00+00:00".to_string(),
+                },
+                TrayNoteSummary {
+                    id: "note-1".to_string(),
+                    title: "隐藏便签".to_string(),
+                    color: NoteColor::Yellow,
+                    status: TrayNoteStatus::Hidden,
+                    preview: "hello".to_string(),
+                    updated_at: "2026-01-01T00:00:00+00:00".to_string(),
+                },
+            ],
             hidden_notes: vec![HiddenNoteSummary {
                 id: "note-1".to_string(),
                 title: "隐藏便签".to_string(),
@@ -552,7 +930,11 @@ mod tests {
         };
         let value = serde_json::to_value(&snapshot).expect("serialize tray snapshot");
         assert_eq!(value["visibleCount"], 2);
+        assert_eq!(value["hiddenCount"], 1);
+        assert_eq!(value["hasUpdate"], true);
         assert_eq!(value["shortcuts"]["newNote"], "CommandOrControl+Alt+N");
+        assert_eq!(value["notes"][0]["status"], "docked");
+        assert_eq!(value["notes"][1]["status"], "hidden");
         assert_eq!(value["hiddenNotes"][0]["id"], "note-1");
         assert_eq!(value["hiddenNotes"][0]["color"], "yellow");
         assert_eq!(value["hiddenNotes"][0]["updatedAt"], "2026-01-01T00:00:00+00:00");

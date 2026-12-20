@@ -6,6 +6,10 @@ pub fn apply_sticky_window_style(_window: &WebviewWindow) {
     // Reserved for macOS NSVisualEffect / NSWindowCollectionBehavior tuning during macOS port.
 }
 
+pub fn show_window_no_activate(window: &WebviewWindow) {
+    let _ = window.show();
+}
+
 pub fn is_primary_mouse_down() -> bool {
     false
 }

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use daynote_core::NoteColor;
 use serde::{Deserialize, Serialize};
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl};
@@ -21,12 +22,20 @@ pub const UPDATE_DUPLICATE_ERROR: &str = "快捷键冲突：不同操作不能�
 pub const MSIX_AUTOSTART_NOTE: &str =
     "Microsoft Store 商店版请在 Windows「设置 → 应用 → 启动」中管理开机自启";
 
-pub const DEFAULT_DOCK_PEEK_WIDTH: u32 = 10;
-pub const MIN_DOCK_PEEK_WIDTH: u32 = 4;
-pub const MAX_DOCK_PEEK_WIDTH: u32 = 20;
+pub const DEFAULT_DOCK_PEEK_WIDTH: u32 = 4;
+pub const MIN_DOCK_PEEK_WIDTH: u32 = 2;
+pub const MAX_DOCK_PEEK_WIDTH: u32 = 14;
+
+pub const DEFAULT_DOCK_HANDLE_LENGTH: u32 = 52;
+pub const MIN_DOCK_HANDLE_LENGTH: u32 = 24;
+pub const MAX_DOCK_HANDLE_LENGTH: u32 = 160;
 
 pub fn clamp_dock_peek_width(width: u32) -> u32 {
     width.clamp(MIN_DOCK_PEEK_WIDTH, MAX_DOCK_PEEK_WIDTH)
+}
+
+pub fn clamp_dock_handle_length(length: u32) -> u32 {
+    length.clamp(MIN_DOCK_HANDLE_LENGTH, MAX_DOCK_HANDLE_LENGTH)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -108,6 +117,14 @@ pub enum AutostartMode {
     Unsupported,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NewNoteMode {
+    #[default]
+    Window,
+    Tab,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshot {
@@ -122,6 +139,9 @@ pub struct SettingsSnapshot {
     pub shortcuts: ShortcutConfig,
     pub shortcut_status: ShortcutRegistrationStatus,
     pub dock_peek_width: u32,
+    pub dock_handle_length: u32,
+    pub default_note_color: NoteColor,
+    pub new_note_mode: NewNoteMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +176,12 @@ struct PersistedSettings {
     dev_autostart_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dock_peek_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dock_handle_length: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_note_color: Option<NoteColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_note_mode: Option<NewNoteMode>,
 }
 
 pub fn resolve_notes_dir(
@@ -388,6 +414,32 @@ impl SettingsManager {
             .unwrap_or(DEFAULT_DOCK_PEEK_WIDTH)
     }
 
+    pub fn dock_handle_length(&self) -> u32 {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.dock_handle_length)
+            .map(clamp_dock_handle_length)
+            .unwrap_or(DEFAULT_DOCK_HANDLE_LENGTH)
+    }
+
+    pub fn default_note_color(&self) -> NoteColor {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.default_note_color)
+            .unwrap_or(NoteColor::Yellow)
+    }
+
+    #[allow(dead_code)]
+    pub fn new_note_mode(&self) -> NewNoteMode {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.new_note_mode)
+            .unwrap_or_default()
+    }
+
     pub fn update_dock_peek_width(
         &self,
         app: &AppHandle,
@@ -405,6 +457,61 @@ impl SettingsManager {
         if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
             dock.set_peek_strip_logical(app, clamped as f64);
         }
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn update_dock_handle_length(
+        &self,
+        app: &AppHandle,
+        length: u32,
+    ) -> Result<SettingsSnapshot, String> {
+        let clamped = clamp_dock_handle_length(length);
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.dock_handle_length = Some(clamped);
+        self.save_config(next)?;
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn update_default_note_color(
+        &self,
+        app: &AppHandle,
+        color: NoteColor,
+    ) -> Result<SettingsSnapshot, String> {
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.default_note_color = Some(color);
+        self.save_config(next)?;
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn update_new_note_mode(
+        &self,
+        app: &AppHandle,
+        mode: NewNoteMode,
+    ) -> Result<SettingsSnapshot, String> {
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.new_note_mode = Some(mode);
+        self.save_config(next)?;
 
         let snapshot = self.snapshot(app);
         let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
@@ -532,6 +639,12 @@ impl SettingsManager {
                 .dock_peek_width
                 .map(clamp_dock_peek_width)
                 .unwrap_or(DEFAULT_DOCK_PEEK_WIDTH),
+            dock_handle_length: config
+                .dock_handle_length
+                .map(clamp_dock_handle_length)
+                .unwrap_or(DEFAULT_DOCK_HANDLE_LENGTH),
+            default_note_color: config.default_note_color.unwrap_or(NoteColor::Yellow),
+            new_note_mode: config.new_note_mode.unwrap_or_default(),
         }
     }
 
@@ -824,6 +937,12 @@ pub fn current_dock_peek_width(app: &AppHandle) -> u32 {
         .unwrap_or(DEFAULT_DOCK_PEEK_WIDTH)
 }
 
+pub fn current_dock_handle_length(app: &AppHandle) -> u32 {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.dock_handle_length())
+        .unwrap_or(DEFAULT_DOCK_HANDLE_LENGTH)
+}
+
 pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
         let _ = window.show();
@@ -838,9 +957,10 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         WebviewUrl::App("index.html?view=settings".into()),
     )
     .title("DayNote 设置")
-    .inner_size(520.0, 560.0)
+    .inner_size(720.0, 560.0)
+    .min_inner_size(640.0, 480.0)
     .decorations(false)
-    .resizable(false)
+    .resizable(true)
     .maximizable(false)
     .shadow(true)
     .center()
@@ -899,6 +1019,9 @@ mod tests {
                 hide_all_conflict: None,
             },
             dock_peek_width: DEFAULT_DOCK_PEEK_WIDTH,
+            dock_handle_length: DEFAULT_DOCK_HANDLE_LENGTH,
+            default_note_color: NoteColor::Mint,
+            new_note_mode: NewNoteMode::Tab,
         };
         let value = serde_json::to_value(&snapshot).expect("serialize settings snapshot");
         assert_eq!(value["notesDir"], "C:/notes");
@@ -913,6 +1036,9 @@ mod tests {
         assert!(value["shortcutStatus"].get("showAllConflict").is_some());
         assert!(value["shortcutStatus"].get("hideAllConflict").is_some());
         assert_eq!(value["dockPeekWidth"], DEFAULT_DOCK_PEEK_WIDTH);
+        assert_eq!(value["dockHandleLength"], DEFAULT_DOCK_HANDLE_LENGTH);
+        assert_eq!(value["defaultNoteColor"], "mint");
+        assert_eq!(value["newNoteMode"], "tab");
     }
 
     #[test]
@@ -997,7 +1123,10 @@ mod tests {
                 hide_all: Some("Ctrl+Alt+H".to_string()),
             },
             dev_autostart_enabled: None,
-            dock_peek_width: Some(14),
+            dock_peek_width: Some(12),
+            dock_handle_length: Some(80),
+            default_note_color: Some(NoteColor::Sky),
+            new_note_mode: Some(NewNoteMode::Tab),
         };
         let json = serde_json::to_string_pretty(&persisted).unwrap();
         atomic_write_text(&path, &json).expect("atomic write settings");
@@ -1005,9 +1134,28 @@ mod tests {
         let loaded = load_persisted_settings(&path);
         assert_eq!(loaded.notes_dir.as_deref(), Some("/custom/notes"));
         assert_eq!(loaded.shortcuts, persisted.shortcuts);
-        assert_eq!(loaded.dock_peek_width, Some(14));
+        assert_eq!(loaded.dock_peek_width, Some(12));
+        assert_eq!(loaded.dock_handle_length, Some(80));
+        assert_eq!(loaded.default_note_color, Some(NoteColor::Sky));
+        assert_eq!(loaded.new_note_mode, Some(NewNoteMode::Tab));
         assert_eq!(clamp_dock_peek_width(1), MIN_DOCK_PEEK_WIDTH);
-        assert_eq!(clamp_dock_peek_width(99), MAX_DOCK_PEEK_WIDTH);
+        assert_eq!(clamp_dock_peek_width(20), MAX_DOCK_PEEK_WIDTH);
+        assert_eq!(clamp_dock_handle_length(10), MIN_DOCK_HANDLE_LENGTH);
+        assert_eq!(clamp_dock_handle_length(999), MAX_DOCK_HANDLE_LENGTH);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_settings_json_clamps_old_peek_width_and_defaults_new_fields() {
+        let legacy_json = r#"{"dockPeekWidth": 20}"#;
+        let loaded: PersistedSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(
+            loaded.dock_peek_width.map(clamp_dock_peek_width),
+            Some(MAX_DOCK_PEEK_WIDTH)
+        );
+        assert_eq!(loaded.dock_handle_length, None);
+        assert_eq!(loaded.default_note_color, None);
+        assert_eq!(loaded.new_note_mode, None);
+        assert_eq!(NewNoteMode::default(), NewNoteMode::Window);
     }
 }

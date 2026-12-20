@@ -763,7 +763,7 @@ export function StickyNoteWindow({
 
   return (
     <div
-      className="relative flex h-screen w-screen flex-col overflow-hidden select-none"
+      className="group/win relative flex h-screen w-screen flex-col overflow-hidden select-none"
       style={themeVars}
     >
       <style>{`@keyframes daynote-title-error-in {
@@ -856,19 +856,28 @@ export function StickyNoteWindow({
         </div>
 
         <div className="relative flex shrink-0 items-center gap-0.5">
-          <Tooltip content={dockTooltip}>
-            <button
-              type="button"
-              aria-label={dockTooltip}
-              onClick={() => void handleToggleDock()}
-              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
-              style={{
-                backgroundColor: dockEdge ? activeBtnBg : undefined,
-              }}
-            >
-              <DockIcon className="h-3.5 w-3.5" />
-            </button>
-          </Tooltip>
+          <div
+            className={`flex items-center overflow-hidden transition-all duration-150 ${
+              dockEdge !== null || menuOpen
+                ? "w-7 opacity-100"
+                : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
+            }`}
+          >
+            <Tooltip content={dockTooltip}>
+              <button
+                type="button"
+                aria-label={dockTooltip}
+                onClick={() => void handleToggleDock()}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+                style={{
+                  backgroundColor: dockEdge ? activeBtnBg : undefined,
+                  opacity: dockEdge ? 1 : undefined,
+                }}
+              >
+                <DockIcon className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          </div>
 
           {dockEdge !== null && (
             <Tooltip content={pauseTooltip}>
@@ -876,10 +885,11 @@ export function StickyNoteWindow({
                 type="button"
                 aria-label={pauseTooltip}
                 onClick={() => void handleToggleAutoHidePause()}
-                className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+                className={`flex h-7 w-7 items-center justify-center rounded-md opacity-80 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
                   backgroundColor: autoHidePaused ? activeBtnBg : undefined,
                   color: autoHidePaused ? theme.accent : undefined,
+                  opacity: autoHidePaused ? 1 : undefined,
                 }}
               >
                 {autoHidePaused ? (
@@ -891,39 +901,56 @@ export function StickyNoteWindow({
             </Tooltip>
           )}
 
-          <Tooltip content={note.meta.pinned ? "取消置顶" : "窗口置顶"}>
-            <button
-              type="button"
-              aria-label={note.meta.pinned ? "取消置顶" : "窗口置顶"}
-              onClick={() => void handleTogglePin()}
-              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
-              style={{
-                backgroundColor: note.meta.pinned ? activeBtnBg : undefined,
-              }}
-            >
-              <Pin
-                className="h-3.5 w-3.5"
+          <div
+            className={`flex items-center overflow-hidden transition-all duration-150 ${
+              note.meta.pinned || menuOpen
+                ? "w-7 opacity-100"
+                : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
+            }`}
+          >
+            <Tooltip content={note.meta.pinned ? "取消置顶" : "窗口置顶"}>
+              <button
+                type="button"
+                aria-label={note.meta.pinned ? "取消置顶" : "窗口置顶"}
+                onClick={() => void handleTogglePin()}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
-                  transform: note.meta.pinned ? "rotate(0deg)" : "rotate(45deg)",
+                  backgroundColor: note.meta.pinned ? activeBtnBg : undefined,
+                  opacity: note.meta.pinned ? 1 : undefined,
                 }}
-              />
-            </button>
-          </Tooltip>
+              >
+                <Pin
+                  className="h-3.5 w-3.5"
+                  style={{
+                    transform: note.meta.pinned ? "rotate(0deg)" : "rotate(45deg)",
+                  }}
+                />
+              </button>
+            </Tooltip>
+          </div>
 
-          <Tooltip content={note.meta.collapsed ? "展开便签" : "折叠便签"}>
-            <button
-              type="button"
-              aria-label={note.meta.collapsed ? "展开便签" : "折叠便签"}
-              onClick={() => void handleToggleCollapse()}
-              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
-            >
-              {note.meta.collapsed ? (
-                <ChevronDown className="h-4 w-4" />
-              ) : (
-                <ChevronUp className="h-4 w-4" />
-              )}
-            </button>
-          </Tooltip>
+          <div
+            className={`flex items-center overflow-hidden transition-all duration-150 ${
+              note.meta.collapsed || menuOpen
+                ? "w-7 opacity-100"
+                : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
+            }`}
+          >
+            <Tooltip content={note.meta.collapsed ? "展开便签" : "折叠便签"}>
+              <button
+                type="button"
+                aria-label={note.meta.collapsed ? "展开便签" : "折叠便签"}
+                onClick={() => void handleToggleCollapse()}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+              >
+                {note.meta.collapsed ? (
+                  <ChevronDown className="h-4 w-4" />
+                ) : (
+                  <ChevronUp className="h-4 w-4" />
+                )}
+              </button>
+            </Tooltip>
+          </div>
 
           <Tooltip content="更多选项" disabled={menuOpen}>
             <button
@@ -938,9 +965,10 @@ export function StickyNoteWindow({
                   setMenuOpen(true);
                 }
               }}
-              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+              className={`flex h-7 w-7 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
               style={{
                 backgroundColor: menuOpen ? activeBtnBg : undefined,
+                opacity: menuOpen ? 1 : undefined,
               }}
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
@@ -955,7 +983,7 @@ export function StickyNoteWindow({
                 flushContentSave();
                 fireAndForget(noteBridge.hideNote(note.meta.id));
               }}
-              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${btnHoverClass}`}
+              className={`flex h-7 w-7 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
             >
               <X className="h-4 w-4" />
             </button>
@@ -967,7 +995,7 @@ export function StickyNoteWindow({
                 ref={menuPopoverRef}
                 onDoubleClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
-                className="fixed right-[98px] top-1/2 z-30 flex max-w-[calc(100vw-106px)] -translate-y-1/2 items-center gap-1 rounded-lg px-1.5 py-1 shadow-xl"
+                className="dn-popover-in fixed right-[98px] top-1/2 z-30 flex max-w-[calc(100vw-106px)] -translate-y-1/2 items-center gap-1 rounded-lg px-1.5 py-1 shadow-xl"
                 style={{
                   backgroundColor: theme.bg,
                   border: `1px solid ${theme.border}`,
@@ -1045,7 +1073,7 @@ export function StickyNoteWindow({
               <div
                 ref={menuPopoverRef}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-9 z-30 w-44 rounded-xl p-2 shadow-xl"
+                className="dn-popover-in absolute right-0 top-9 z-30 w-44 rounded-xl p-2 shadow-xl"
                 style={{
                   backgroundColor: theme.bg,
                   border: `1px solid ${theme.border}`,
