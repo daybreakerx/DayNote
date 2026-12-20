@@ -31,6 +31,8 @@ export default defineConfig({
     strictPort: true,
     watch: {
       ignored: [
+        "**/.daynote-dev/**",
+        "**/dist/**",
         "**/target/**",
         "**/src-tauri/**",
         "**/crates/**",

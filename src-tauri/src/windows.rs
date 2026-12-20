@@ -231,20 +231,24 @@ pub fn resolve_window_label(app: &AppHandle, label_or_id: &str) -> Option<String
 }
 
 /// Finds the preferred visible sticky note window label (preferring `LastFocusedNoteState`,
-/// then falling back to any open visible sticky note window).
+/// then falling back to any open visible or docked-hidden sticky note window).
 pub fn find_preferred_visible_window_label(app: &AppHandle) -> Option<String> {
     let registry = app.try_state::<WindowRegistry>()?;
+    let dock = app.try_state::<DockManager>();
+    let is_open_sticky = |label: &str| -> bool {
+        let Some(win) = app.get_webview_window(label) else {
+            return false;
+        };
+        win.is_visible().unwrap_or(false)
+            || dock.as_ref().is_some_and(|d| d.is_docked_hidden(label))
+    };
 
     if let Some(last_label) = app
         .try_state::<crate::cheatsheet::LastFocusedNoteState>()
         .and_then(|state| state.get())
     {
-        if registry.host_for_label(&last_label).is_some() {
-            if let Some(win) = app.get_webview_window(&last_label) {
-                if win.is_visible().unwrap_or(false) {
-                    return Some(last_label);
-                }
-            }
+        if registry.host_for_label(&last_label).is_some() && is_open_sticky(&last_label) {
+            return Some(last_label);
         }
     }
 
@@ -256,10 +260,8 @@ pub fn find_preferred_visible_window_label(app: &AppHandle) -> Option<String> {
     labels.sort();
 
     for label in labels {
-        if let Some(win) = app.get_webview_window(&label) {
-            if win.is_visible().unwrap_or(false) {
-                return Some(label);
-            }
+        if is_open_sticky(&label) {
+            return Some(label);
         }
     }
 
@@ -414,6 +416,7 @@ pub fn emit_window_tabs_changed(
             &payload.active_note.meta.id,
             payload.tabs.len(),
         );
+        dock.refresh_window_handle(app, window_label);
     }
     let _ = app.emit_to(window_label, WINDOW_TABS_CHANGED_EVENT, &payload);
     crate::cheatsheet::notify_window_target_updated(app, window_label);
@@ -430,6 +433,10 @@ pub fn reveal_window_once(app: &AppHandle, label_or_note_id: &str, focus: bool) 
     };
     let dock_manager = app.state::<DockManager>();
     let already_revealed = dock_manager.is_revealed(&label);
+
+    if focus && dock_manager.is_docked_hidden(&label) {
+        dock_manager.expand_window_if_hidden(app, &label);
+    }
 
     if !already_revealed || focus {
         let _ = win.show();
@@ -816,7 +823,6 @@ pub fn merge_windows_into_target(
         dock.update_flags(app, target_label, Some(group.pinned), Some(group.collapsed));
     }
     if let Some(src_win) = app.get_webview_window(source_label) {
-        platform::set_window_clip_rect(&src_win, None);
         let _ = src_win.close();
     }
 
@@ -838,8 +844,8 @@ pub fn close_window_by_label(app: &AppHandle, label: &str) {
     if let Some(dock) = app.try_state::<DockManager>() {
         dock.unregister_window_and_rebalance(app, label);
     }
+    platform::remove_dock_handle(app, label);
     if let Some(window) = app.get_webview_window(label) {
-        platform::set_window_clip_rect(&window, None);
         let _ = window.close();
     }
 }
@@ -861,17 +867,17 @@ pub fn close_all_note_windows(app: &AppHandle) {
     if let Some(registry) = app.try_state::<WindowRegistry>() {
         registry.clear();
     }
+    platform::clear_all_dock_handles(app);
     for label in labels {
         if let Some(dock) = app.try_state::<DockManager>() {
             dock.unregister_window(&label);
         }
         if let Some(window) = app.get_webview_window(&label) {
-            platform::set_window_clip_rect(&window, None);
             let _ = window.close();
         }
     }
     if let Some(dock) = app.try_state::<DockManager>() {
-        dock.clear_all();
+        dock.clear_all(app);
     }
     crate::cheatsheet::on_all_note_windows_closed(app);
 }

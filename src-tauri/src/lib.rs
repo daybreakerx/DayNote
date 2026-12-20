@@ -183,11 +183,15 @@ pub fn run() {
         .expect("error while building DayNote");
 
     // Keep DayNote resident in the system tray when the last sticky note window closes.
-    app.run(|_app_handle, event| {
-        if let RunEvent::ExitRequested { api, code, .. } = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() {
                 api.prevent_exit();
             }
         }
+        RunEvent::Exit => {
+            platform::clear_all_dock_handles(app_handle);
+        }
+        _ => {}
     });
 }

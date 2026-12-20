@@ -1,12 +1,18 @@
 use std::path::Path;
 use std::process::Command;
-use tauri::WebviewWindow;
+use tauri::{AppHandle, WebviewWindow};
+
+use super::DockHandleVisual;
 
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);
 }
 
-pub fn set_window_clip_rect(_window: &WebviewWindow, _rect: Option<(i32, i32, i32, i32, i32)>) {}
+pub fn show_or_update_dock_handle(_app: &AppHandle, _key: &str, _visual: DockHandleVisual) {}
+
+pub fn remove_dock_handle(_app: &AppHandle, _key: &str) {}
+
+pub fn clear_all_dock_handles(_app: &AppHandle) {}
 
 pub fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);

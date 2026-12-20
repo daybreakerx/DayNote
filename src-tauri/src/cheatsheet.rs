@@ -101,7 +101,10 @@ fn resolve_active_note_for_label(app: &AppHandle, label: &str) -> Option<(String
 
 fn build_target_for_label(app: &AppHandle, label: &str) -> Option<CheatSheetTarget> {
     let win = app.get_webview_window(label)?;
-    if !win.is_visible().unwrap_or(false) {
+    let is_docked_hidden = app
+        .try_state::<DockManager>()
+        .is_some_and(|dock| dock.is_docked_hidden(label));
+    if !win.is_visible().unwrap_or(false) && !is_docked_hidden {
         return None;
     }
     let (note_id, title) = resolve_active_note_for_label(app, label)?;

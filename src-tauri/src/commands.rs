@@ -124,6 +124,9 @@ pub fn create_note_and_open_with_options(
                 app.get_webview_window(label)
                     .and_then(|win| win.is_visible().ok())
                     .unwrap_or(false)
+                    || app
+                        .try_state::<DockManager>()
+                        .is_some_and(|dock| dock.is_docked_hidden(label))
             })
             .or_else(|| find_preferred_visible_window_label(app));
 

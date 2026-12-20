@@ -1528,17 +1528,18 @@ export function StickyNoteWindow({
   );
 
   const isDockedHidden = dockVisualState === "hidden" && dockEdge !== null;
-  const isWindowsNativeClip =
+  const isWindowsNativeDockHandle =
     isTauriRuntime() &&
     typeof navigator !== "undefined" &&
     /Win/i.test(navigator.userAgent);
+  const showWebDockHandleOverlay = isDockedHidden && !isWindowsNativeDockHandle;
   const tagThickness = dockHandleMetrics?.thickness ?? dockPeekWidth;
   const tagLength = dockHandleMetrics?.length ?? dockHandleLength;
   const tagOffset = dockHandleMetrics?.offset;
   const tagRadius = Math.min(6, Math.max(2, tagThickness));
 
   const dockHandleGradient = (() => {
-    if (!isDockedHidden || tabs.length < 2) return undefined;
+    if (!showWebDockHandleOverlay || tabs.length < 2) return undefined;
     const angle = dockEdge === "top" ? "90deg" : "180deg";
     const step = 100 / tabs.length;
     const stops = tabs
@@ -1554,10 +1555,9 @@ export function StickyNoteWindow({
   })();
 
   const themeVars = {
-    backgroundColor:
-      isDockedHidden && isWindowsNativeClip ? theme.edgeColor : theme.bg,
+    backgroundColor: theme.bg,
     color: theme.text,
-    border: isDockedHidden ? "none" : `1px solid ${theme.border}`,
+    border: showWebDockHandleOverlay ? "none" : `1px solid ${theme.border}`,
     "--dn-bg": theme.bg,
     "--dn-border": theme.border,
     "--dn-code-bg": theme.isDark
@@ -2494,44 +2494,18 @@ export function StickyNoteWindow({
         />
       </main>
 
-      {/* Solid or multi-color bookmark-tag overlay when docked and hidden (Win32 SetWindowRgn clips to exact tag rect) */}
-      {isDockedHidden && (
+      {/* Bookmark-tag overlay for non-Windows / browser preview when docked and hidden (Windows uses a native layered popup handle) */}
+      {showWebDockHandleOverlay && (
         <div
           aria-hidden="true"
           data-dock-handle="tag"
           onMouseDown={(e) => e.preventDefault()}
           className="pointer-events-auto absolute inset-0 z-40 cursor-pointer"
           style={{
-            backgroundColor: isWindowsNativeClip ? theme.edgeColor : theme.bg,
+            backgroundColor: theme.bg,
           }}
         >
-          {isWindowsNativeClip &&
-            dockHandleGradient &&
-            (dockEdge === "left" || dockEdge === "right") && (
-              <div
-                className="absolute inset-x-0"
-                style={{
-                  top: tagOffset !== undefined ? `${tagOffset}px` : "50%",
-                  transform:
-                    tagOffset !== undefined ? undefined : "translateY(-50%)",
-                  height: `${tagLength}px`,
-                  backgroundImage: dockHandleGradient,
-                }}
-              />
-            )}
-          {isWindowsNativeClip && dockHandleGradient && dockEdge === "top" && (
-            <div
-              className="absolute inset-y-0"
-              style={{
-                left: tagOffset !== undefined ? `${tagOffset}px` : "50%",
-                transform:
-                  tagOffset !== undefined ? undefined : "translateX(-50%)",
-                width: `${tagLength}px`,
-                backgroundImage: dockHandleGradient,
-              }}
-            />
-          )}
-          {!isWindowsNativeClip && dockEdge === "left" && (
+          {dockEdge === "left" && (
             <div
               className="absolute right-0"
               style={{
@@ -2547,7 +2521,7 @@ export function StickyNoteWindow({
               }}
             />
           )}
-          {!isWindowsNativeClip && dockEdge === "right" && (
+          {dockEdge === "right" && (
             <div
               className="absolute left-0"
               style={{
@@ -2563,7 +2537,7 @@ export function StickyNoteWindow({
               }}
             />
           )}
-          {!isWindowsNativeClip && dockEdge === "top" && (
+          {dockEdge === "top" && (
             <div
               className="absolute bottom-0"
               style={{

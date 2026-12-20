@@ -674,10 +674,10 @@ pub fn show_all_notes_blocking(app: &AppHandle) {
     }
     crate::watcher::mark_internal_write(app);
     let _ = restore_visible_windows(app);
+    app.state::<DockManager>().expand_all_docked(app);
     for (label, _) in app.state::<WindowRegistry>().all_entries() {
         reveal_window_once(app, &label, true);
     }
-    app.state::<DockManager>().expand_all_docked(app);
     emit_tray_refresh(app);
 }
 
