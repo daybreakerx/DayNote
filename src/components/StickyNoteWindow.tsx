@@ -1545,7 +1545,7 @@ export function StickyNoteWindow({
     const stops = tabs
       .map((tab, idx) => {
         const edgeColor = (NOTE_THEMES[tab.color] ?? NOTE_THEMES.yellow)
-          .edgeColor;
+          .headerBg;
         const start = +(idx * step).toFixed(2);
         const end = +((idx + 1) * step).toFixed(2);
         return `${edgeColor} ${start}% ${end}%`;
@@ -1608,6 +1608,14 @@ export function StickyNoteWindow({
       : undefined,
   };
 
+  const actionBtnSizeClass = isMultiTab ? "h-6 w-6" : "h-7 w-7";
+  const actionBtnRevealOpenClass = isMultiTab
+    ? "w-6 opacity-100"
+    : "w-7 opacity-100";
+  const actionBtnRevealClosedClass = isMultiTab
+    ? "w-0 opacity-0 group-hover/win:w-6 group-hover/win:opacity-100"
+    : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100";
+
   return (
     <div
       ref={windowRootRef}
@@ -1647,7 +1655,7 @@ export function StickyNoteWindow({
             data-tauri-drag-region
             role="tablist"
             aria-label="便签标签页"
-            className="flex min-w-0 flex-1 items-end gap-1 self-stretch overflow-visible pl-0.5 pt-[7px]"
+            className="flex min-w-0 flex-1 items-end gap-1 self-stretch overflow-x-clip pl-1.5 pr-1 pt-[7px]"
           >
             {topTabs.map((tab) => {
               const isActive = tab.id === note.meta.id;
@@ -1675,8 +1683,8 @@ export function StickyNoteWindow({
                   }}
                   className={`group/tab relative flex h-[33px] cursor-default items-center gap-[5px] pl-[9px] pr-[5px] text-xs transition-colors ${
                     isActive
-                      ? "dn-tab-active min-w-[68px] flex-[0_1_138px] font-semibold"
-                      : `min-w-[48px] flex-[0_1_118px] rounded-t-[7px] font-normal ${
+                      ? "dn-tab-active min-w-[56px] flex-[1.35_1_0px] max-w-[144px] font-semibold"
+                      : `min-w-[36px] flex-[1_1_0px] max-w-[116px] rounded-t-[7px] font-normal ${
                           theme.isDark
                             ? "hover:bg-white/[0.09]"
                             : "hover:bg-black/[0.055]"
@@ -1799,22 +1807,24 @@ export function StickyNoteWindow({
               </Tooltip>
             )}
 
-            <Tooltip content="新建标签页" shortcut={newNoteTabShortcut}>
-              <button
-                type="button"
-                aria-label="新建标签页"
-                onPointerDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={() => void handleCreateTab()}
-                className={`mb-1 flex h-6 w-6 shrink-0 items-center justify-center self-end rounded-[7px] opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
+            {overflowTabs.length === 0 && (
+              <Tooltip content="新建标签页" shortcut={newNoteTabShortcut}>
+                <button
+                  type="button"
+                  aria-label="新建标签页"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={() => void handleCreateTab()}
+                  className={`mb-1 flex h-6 w-6 shrink-0 items-center justify-center self-end rounded-[7px] opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            )}
 
             <div
               data-tauri-drag-region
-              className="min-w-[8px] flex-1 self-stretch"
+              className="min-w-[6px] flex-[0.2_1_6px] self-stretch"
             />
           </div>
         ) : (
@@ -1895,12 +1905,14 @@ export function StickyNoteWindow({
           </div>
         )}
 
-        <div className="relative flex shrink-0 items-center gap-0.5">
+        <div
+          className={`relative flex shrink-0 items-center ${isMultiTab ? "gap-0" : "gap-0.5"}`}
+        >
           <div
             className={`flex items-center overflow-hidden transition-all duration-150 ${
               dockEdge !== null || menuOpen
-                ? "w-7 opacity-100"
-                : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
+                ? actionBtnRevealOpenClass
+                : actionBtnRevealClosedClass
             }`}
           >
             <Tooltip content={dockTooltip}>
@@ -1908,7 +1920,7 @@ export function StickyNoteWindow({
                 type="button"
                 aria-label={dockTooltip}
                 onClick={() => void handleToggleDock()}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+                className={`flex ${actionBtnSizeClass} shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
                   backgroundColor: dockEdge ? activeBtnBg : undefined,
                   opacity: dockEdge ? 1 : undefined,
@@ -1925,7 +1937,7 @@ export function StickyNoteWindow({
                 type="button"
                 aria-label={pauseTooltip}
                 onClick={() => void handleToggleAutoHidePause()}
-                className={`flex h-7 w-7 items-center justify-center rounded-md opacity-80 transition hover:opacity-100 ${btnHoverClass}`}
+                className={`flex ${actionBtnSizeClass} items-center justify-center rounded-md opacity-80 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
                   backgroundColor: autoHidePaused ? activeBtnBg : undefined,
                   color: autoHidePaused ? theme.accent : undefined,
@@ -1944,8 +1956,8 @@ export function StickyNoteWindow({
           <div
             className={`flex items-center overflow-hidden transition-all duration-150 ${
               pinned || menuOpen
-                ? "w-7 opacity-100"
-                : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
+                ? actionBtnRevealOpenClass
+                : actionBtnRevealClosedClass
             }`}
           >
             <Tooltip content={pinned ? "取消置顶" : "窗口置顶"}>
@@ -1953,7 +1965,7 @@ export function StickyNoteWindow({
                 type="button"
                 aria-label={pinned ? "取消置顶" : "窗口置顶"}
                 onClick={() => void handleTogglePin()}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+                className={`flex ${actionBtnSizeClass} shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
                   backgroundColor: pinned ? activeBtnBg : undefined,
                   opacity: pinned ? 1 : undefined,
@@ -1969,28 +1981,30 @@ export function StickyNoteWindow({
             </Tooltip>
           </div>
 
-          <div
-            className={`flex items-center overflow-hidden transition-all duration-150 ${
-              collapsed || menuOpen
-                ? "w-7 opacity-100"
-                : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
-            }`}
-          >
-            <Tooltip content={collapsed ? "展开便签" : "折叠便签"}>
-              <button
-                type="button"
-                aria-label={collapsed ? "展开便签" : "折叠便签"}
-                onClick={() => void handleToggleCollapse()}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
-              >
-                {collapsed ? (
-                  <ChevronDown className="h-4 w-4" />
-                ) : (
-                  <ChevronUp className="h-4 w-4" />
-                )}
-              </button>
-            </Tooltip>
-          </div>
+          {!isMultiTab && (
+            <div
+              className={`flex items-center overflow-hidden transition-all duration-150 ${
+                collapsed || menuOpen
+                  ? "w-7 opacity-100"
+                  : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
+              }`}
+            >
+              <Tooltip content={collapsed ? "展开便签" : "折叠便签"}>
+                <button
+                  type="button"
+                  aria-label={collapsed ? "展开便签" : "折叠便签"}
+                  onClick={() => void handleToggleCollapse()}
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+                >
+                  {collapsed ? (
+                    <ChevronDown className="h-4 w-4" />
+                  ) : (
+                    <ChevronUp className="h-4 w-4" />
+                  )}
+                </button>
+              </Tooltip>
+            </div>
+          )}
 
           <Tooltip content="更多选项" disabled={menuOpen}>
             <button
@@ -2006,7 +2020,7 @@ export function StickyNoteWindow({
                   setMenuOpen(true);
                 }
               }}
-              className={`flex h-7 w-7 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+              className={`flex ${actionBtnSizeClass} items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
               style={{
                 backgroundColor: menuOpen ? activeBtnBg : undefined,
                 opacity: menuOpen ? 1 : undefined,
@@ -2021,7 +2035,7 @@ export function StickyNoteWindow({
               type="button"
               aria-label={hideTooltip}
               onClick={handleHideWindow}
-              className={`flex h-7 w-7 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+              className={`flex ${actionBtnSizeClass} items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
             >
               <X className="h-4 w-4" />
             </button>
@@ -2101,6 +2115,21 @@ export function StickyNoteWindow({
                     <SquarePlus className="h-3.5 w-3.5 shrink-0" />
                   </button>
                 </Tooltip>
+                {isMultiTab && (
+                  <Tooltip content="展开便签" side="left">
+                    <button
+                      type="button"
+                      aria-label="展开便签"
+                      onClick={() => void handleToggleCollapse()}
+                      className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
+                        theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
+                      }`}
+                      style={{ color: theme.text }}
+                    >
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    </button>
+                  </Tooltip>
+                )}
                 <Tooltip
                   content={confirmDelete ? "再次点击确认删除" : "删除便签"}
                   side="left"
@@ -2215,17 +2244,36 @@ export function StickyNoteWindow({
                   </kbd>
                 </button>
                 {isMultiTab && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDetachTab(note.meta.id)}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                      theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                    }`}
-                    style={{ color: theme.text }}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">拆分为独立窗口</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleCollapse()}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                        theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
+                      }`}
+                      style={{ color: theme.text }}
+                    >
+                      {collapsed ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {collapsed ? "展开便签" : "折叠便签"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDetachTab(note.meta.id)}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                        theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
+                      }`}
+                      style={{ color: theme.text }}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">拆分为独立窗口</span>
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -2514,8 +2562,11 @@ export function StickyNoteWindow({
                 top: tagOffset !== undefined ? `${tagOffset}px` : "50%",
                 transform:
                   tagOffset !== undefined ? undefined : "translateY(-50%)",
-                backgroundColor: theme.edgeColor,
+                backgroundColor: theme.headerBg,
                 backgroundImage: dockHandleGradient,
+                borderTop: `1px solid ${theme.border}`,
+                borderRight: `1px solid ${theme.border}`,
+                borderBottom: `1px solid ${theme.border}`,
                 borderTopRightRadius: `${tagRadius}px`,
                 borderBottomRightRadius: `${tagRadius}px`,
               }}
@@ -2530,8 +2581,11 @@ export function StickyNoteWindow({
                 top: tagOffset !== undefined ? `${tagOffset}px` : "50%",
                 transform:
                   tagOffset !== undefined ? undefined : "translateY(-50%)",
-                backgroundColor: theme.edgeColor,
+                backgroundColor: theme.headerBg,
                 backgroundImage: dockHandleGradient,
+                borderTop: `1px solid ${theme.border}`,
+                borderLeft: `1px solid ${theme.border}`,
+                borderBottom: `1px solid ${theme.border}`,
                 borderTopLeftRadius: `${tagRadius}px`,
                 borderBottomLeftRadius: `${tagRadius}px`,
               }}
@@ -2546,8 +2600,11 @@ export function StickyNoteWindow({
                 left: tagOffset !== undefined ? `${tagOffset}px` : "50%",
                 transform:
                   tagOffset !== undefined ? undefined : "translateX(-50%)",
-                backgroundColor: theme.edgeColor,
+                backgroundColor: theme.headerBg,
                 backgroundImage: dockHandleGradient,
+                borderLeft: `1px solid ${theme.border}`,
+                borderBottom: `1px solid ${theme.border}`,
+                borderRight: `1px solid ${theme.border}`,
                 borderBottomLeftRadius: `${tagRadius}px`,
                 borderBottomRightRadius: `${tagRadius}px`,
               }}

@@ -4,6 +4,8 @@ use tauri::{AppHandle, WebviewWindow};
 
 use super::DockHandleVisual;
 
+pub fn apply_rounded_window_corners(_window: &WebviewWindow) {}
+
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);
 }

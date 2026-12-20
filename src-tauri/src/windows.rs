@@ -544,6 +544,8 @@ fn open_host_window(
         }
     };
 
+    platform::apply_rounded_window_corners(&window);
+
     // Ensure restored windows are visible on an active monitor, and align docked notes cleanly.
     if let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&window) {
         if let Some(edge) = dock_edge {

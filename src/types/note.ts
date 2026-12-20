@@ -120,7 +120,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#7A725A",
     swatch: "#F3E6AC",
     accent: "#E8844E",
-    edgeColor: "#E8BC52",
+    edgeColor: "#F5EDC0",
   },
   pink: {
     label: "樱粉",
@@ -132,7 +132,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#825566",
     swatch: "#F2A7C2",
     accent: "#DB2777",
-    edgeColor: "#EC7FA8",
+    edgeColor: "#F8CEDD",
   },
   mint: {
     label: "薄荷",
@@ -144,7 +144,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#4E7863",
     swatch: "#8FD6B2",
     accent: "#059669",
-    edgeColor: "#4BBF8B",
+    edgeColor: "#C9EBD9",
   },
   sky: {
     label: "晴蓝",
@@ -156,7 +156,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#4F6F8C",
     swatch: "#8DC4F4",
     accent: "#0284C7",
-    edgeColor: "#54A7EC",
+    edgeColor: "#CAE5FC",
   },
   lavender: {
     label: "淡紫",
@@ -168,7 +168,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#6B5A8C",
     swatch: "#BBA2F2",
     accent: "#7C3AED",
-    edgeColor: "#9B76EA",
+    edgeColor: "#E1D3FC",
   },
   graphite: {
     label: "深灰",
@@ -180,7 +180,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     muted: "#9AA0AB",
     swatch: "#3E424B",
     accent: "#60A5FA",
-    edgeColor: "#3E424B",
+    edgeColor: "#1F2125",
   },
 };
 

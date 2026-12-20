@@ -115,15 +115,36 @@ const DOCK_PREVIEW_HANDLES: Array<{
   fy: number;
   fh: number;
   background: string;
+  borderTopColor: string;
+  borderLeftColor: string;
+  borderBottomColor: string;
 }> = [
-  { id: "m1", fy: 0.08, fh: 0.42, background: "#E8BC52" },
-  { id: "m2", fy: 0.24, fh: 0.42, background: "#54A7EC" },
+  {
+    id: "m1",
+    fy: 0.08,
+    fh: 0.42,
+    background: NOTE_THEMES.yellow.headerBg,
+    borderTopColor: NOTE_THEMES.yellow.border,
+    borderLeftColor: NOTE_THEMES.yellow.border,
+    borderBottomColor: NOTE_THEMES.yellow.border,
+  },
+  {
+    id: "m2",
+    fy: 0.24,
+    fh: 0.42,
+    background: NOTE_THEMES.sky.headerBg,
+    borderTopColor: NOTE_THEMES.sky.border,
+    borderLeftColor: NOTE_THEMES.sky.border,
+    borderBottomColor: NOTE_THEMES.sky.border,
+  },
   {
     id: "m3",
     fy: 0.54,
     fh: 0.42,
-    background:
-      "linear-gradient(180deg, #4BBF8B 0% 33.33%, #EC7FA8 33.33% 66.66%, #9B76EA 66.66% 100%)",
+    background: `linear-gradient(180deg, ${NOTE_THEMES.mint.headerBg} 0% 33.33%, ${NOTE_THEMES.pink.headerBg} 33.33% 66.66%, ${NOTE_THEMES.lavender.headerBg} 66.66% 100%)`,
+    borderTopColor: NOTE_THEMES.mint.border,
+    borderLeftColor: NOTE_THEMES.pink.border,
+    borderBottomColor: NOTE_THEMES.lavender.border,
   },
 ];
 
@@ -1321,9 +1342,13 @@ export function SettingsWindow() {
                               width: `${dockPeekDraft}px`,
                               height: `${handle.len}px`,
                               background: handle.background,
+                              borderStyle: "solid",
+                              borderWidth: "1px 0 1px 1px",
+                              borderTopColor: handle.borderTopColor,
+                              borderLeftColor: handle.borderLeftColor,
+                              borderBottomColor: handle.borderBottomColor,
                               borderRadius: `${previewCornerRadius}px 0 0 ${previewCornerRadius}px`,
-                              boxShadow:
-                                "0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 2px 7px -1px rgba(60, 45, 10, 0.26)",
+                              boxShadow: "0 2px 7px -1px rgba(60, 45, 10, 0.22)",
                             }}
                           />
                         ))}

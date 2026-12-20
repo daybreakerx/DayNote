@@ -269,6 +269,8 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
     .build()
     .map_err(|error| error.to_string())?;
 
+    crate::platform::apply_rounded_window_corners(&window);
+
     if let Some((work_rect, scale)) = active_work_area {
         let safe_scale = if scale.is_finite() && scale > 0.1 {
             scale

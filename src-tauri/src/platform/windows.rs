@@ -47,6 +47,8 @@ const DIB_RGB_COLORS: u32 = 0;
 const AC_SRC_OVER: u8 = 0x00;
 const AC_SRC_ALPHA: u8 = 0x01;
 const ULW_ALPHA: u32 = 0x0000_0002;
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWCP_ROUND: u32 = 2;
 
 const DOCK_HANDLE_CLASS_NAME: &str = "DayNoteDockHandleWindow";
 
@@ -160,6 +162,16 @@ extern "system" {
         u_flags: u32,
     ) -> i32;
     fn IsWindow(hwnd: Hwnd) -> i32;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: Hwnd,
+        dw_attribute: u32,
+        pv_attribute: *const core::ffi::c_void,
+        cb_attribute: u32,
+    ) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -355,9 +367,24 @@ fn path_to_wide_null(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+pub fn apply_rounded_window_corners(window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        let preference = DWMWCP_ROUND;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &preference as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     // Keep sticky notes unobtrusive on the Windows taskbar; managed via system tray.
     let _ = window.set_skip_taskbar(true);
+    apply_rounded_window_corners(window);
 }
 
 pub fn show_or_update_dock_handle(app: &AppHandle, key: &str, visual: DockHandleVisual) {

@@ -315,7 +315,7 @@ pub fn open_updater_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    crate::windows::webview_window_builder(
+    let window = crate::windows::webview_window_builder(
         app,
         UPDATER_WINDOW_LABEL,
         WebviewUrl::App("index.html?view=updater".into()),
@@ -331,8 +331,10 @@ pub fn open_updater_window(app: &AppHandle) -> Result<(), String> {
     .center()
     .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
     .build()
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+
+    crate::platform::apply_rounded_window_corners(&window);
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

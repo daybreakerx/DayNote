@@ -40,7 +40,7 @@ const ACTIVE_POLL_MS: u64 = 30;
 const IDLE_POLL_MS: u64 = 200;
 const TYPING_GRACE_MS: u64 = 2000;
 const ANIM_STEPS: usize = 12;
-const ANIM_STEP_MS: u64 = 13;
+const ANIM_STEP_MS: u64 = 12;
 const POST_ANIM_IGNORE_MS: u64 = 200;
 const POST_REVEAL_IGNORE_MS: u64 = 500;
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -601,12 +601,23 @@ pub fn compute_minimal_hidden_along_pos(
 
 pub fn note_edge_rgb(color: NoteColor) -> (u8, u8, u8) {
     match color {
-        NoteColor::Yellow => (0xE8, 0xBC, 0x52),
-        NoteColor::Pink => (0xEC, 0x7F, 0xA8),
-        NoteColor::Mint => (0x4B, 0xBF, 0x8B),
-        NoteColor::Sky => (0x54, 0xA7, 0xEC),
-        NoteColor::Lavender => (0x9B, 0x76, 0xEA),
-        NoteColor::Graphite => (0x3E, 0x42, 0x4B),
+        NoteColor::Yellow => (0xF5, 0xED, 0xC0),
+        NoteColor::Pink => (0xF8, 0xCE, 0xDD),
+        NoteColor::Mint => (0xC9, 0xEB, 0xD9),
+        NoteColor::Sky => (0xCA, 0xE5, 0xFC),
+        NoteColor::Lavender => (0xE1, 0xD3, 0xFC),
+        NoteColor::Graphite => (0x1F, 0x21, 0x25),
+    }
+}
+
+pub fn note_border_rgb(color: NoteColor) -> (u8, u8, u8) {
+    match color {
+        NoteColor::Yellow => (0xE7, 0xDD, 0xB0),
+        NoteColor::Pink => (0xEC, 0xB0, 0xC6),
+        NoteColor::Mint => (0xA3, 0xD9, 0xBE),
+        NoteColor::Sky => (0xA2, 0xCF, 0xF7),
+        NoteColor::Lavender => (0xC6, 0xB0, 0xF5),
+        NoteColor::Graphite => (0x3A, 0x3D, 0x44),
     }
 }
 
@@ -641,6 +652,7 @@ pub fn compute_tag_handle_rect(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_dock_handle_visual(
     work: RectPx,
     edge: DockEdge,
@@ -649,6 +661,7 @@ pub fn build_dock_handle_visual(
     scale: f64,
     peek_logical: f64,
     colors_rgb: Vec<(u8, u8, u8)>,
+    border_rgb: (u8, u8, u8),
 ) -> platform::DockHandleVisual {
     let safe_scale = if scale.is_finite() && scale > 0.1 {
         scale
@@ -667,12 +680,19 @@ pub fn build_dock_handle_visual(
         edge,
         corner_radius_px,
         colors_rgb,
+        border_rgb,
     }
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn resolve_window_edge_colors(app: &AppHandle, window_label: &str) -> Vec<(u8, u8, u8)> {
-    let fallback = vec![note_edge_rgb(NoteColor::Yellow)];
+fn resolve_window_edge_colors(
+    app: &AppHandle,
+    window_label: &str,
+) -> (Vec<(u8, u8, u8)>, (u8, u8, u8)) {
+    let fallback = (
+        vec![note_edge_rgb(NoteColor::Yellow)],
+        note_border_rgb(NoteColor::Yellow),
+    );
     let Some(host) = app
         .try_state::<WindowRegistry>()
         .and_then(|reg| reg.host_for_label(window_label))
@@ -689,7 +709,12 @@ fn resolve_window_edge_colors(app: &AppHandle, window_label: &str) -> Vec<(u8, u
     match host {
         WindowHost::Single(note_id) => store
             .get_note(&note_id)
-            .map(|note| vec![note_edge_rgb(note.meta.color)])
+            .map(|note| {
+                (
+                    vec![note_edge_rgb(note.meta.color)],
+                    note_border_rgb(note.meta.color),
+                )
+            })
             .unwrap_or(fallback),
         WindowHost::Group(group_id) => {
             let Ok(group) = store.get_tab_group(&group_id) else {
@@ -707,10 +732,20 @@ fn resolve_window_edge_colors(app: &AppHandle, window_label: &str) -> Vec<(u8, u
                 .iter()
                 .filter_map(|id| color_map.get(id).copied().map(note_edge_rgb))
                 .collect();
+            let primary_color = color_map
+                .get(&group.active_note_id)
+                .copied()
+                .or_else(|| {
+                    group
+                        .note_ids
+                        .first()
+                        .and_then(|id| color_map.get(id).copied())
+                })
+                .unwrap_or(NoteColor::Yellow);
             if colors.is_empty() {
                 fallback
             } else {
-                colors
+                (colors, note_border_rgb(primary_color))
             }
         }
     }
@@ -1226,9 +1261,11 @@ impl DockManager {
                 rt.revealed = true;
                 rt.last_scale_factor = safe_scale;
                 if let Some(r) = rect {
-                    rt.last_known_rect = Some(r);
-                    if rt.dock_edge.is_some() && rt.visual_state != DockVisualState::Hidden {
-                        rt.expanded_rect = Some(r);
+                    if !rt.animating {
+                        rt.last_known_rect = Some(r);
+                        if rt.dock_edge.is_some() && rt.visual_state != DockVisualState::Hidden {
+                            rt.expanded_rect = Some(r);
+                        }
                     }
                 }
                 if first_time {
@@ -1305,10 +1342,7 @@ impl DockManager {
             .ok()
             .and_then(|g| {
                 g.windows.get(window_label).and_then(|rt| {
-                    if rt.revealed
-                        && !rt.animating
-                        && rt.visual_state == DockVisualState::Hidden
-                    {
+                    if rt.revealed && rt.visual_state == DockVisualState::Hidden {
                         rt.dock_edge
                     } else {
                         None
@@ -1793,39 +1827,41 @@ impl DockManager {
 
         #[cfg(target_os = "windows")]
         {
-            let transitioned = if let Ok(mut guard) = self.inner.lock() {
-                if let Some(rt) = guard.windows.get_mut(window_label) {
-                    if rt.dock_edge == Some(edge) {
-                        if rt.visual_state != DockVisualState::Hidden || rt.expanded_rect.is_none()
-                        {
-                            rt.expanded_rect = Some(current_exp);
-                        }
-                        rt.hidden_work_area = Some((work_rect, scale));
-                        rt.anim_gen = rt.anim_gen.wrapping_add(1);
-                        rt.animating = false;
-                        rt.visual_state = DockVisualState::Hidden;
-                        rt.applied_handle_visual = None;
-                        rt.last_user_move_at = None;
-                        rt.latest_moved_pos = None;
-                        rt.mouse_left_at = None;
-                        rt.hover_entered_at = None;
-                        rt.ignore_moved_until =
-                            Some(Instant::now() + Duration::from_millis(POST_ANIM_IGNORE_MS));
-                        true
-                    } else {
-                        false
-                    }
+            let exp_for_slide = if let Ok(mut guard) = self.inner.lock() {
+                let Some(rt) = guard.windows.get_mut(window_label) else {
+                    return;
+                };
+                if rt.dock_edge != Some(edge) {
+                    return;
+                }
+                if rt.visual_state == DockVisualState::Hidden && !rt.animating {
+                    None
                 } else {
-                    false
+                    if rt.visual_state != DockVisualState::Hidden || rt.expanded_rect.is_none() {
+                        rt.expanded_rect = Some(current_exp);
+                    }
+                    rt.hidden_work_area = Some((work_rect, scale));
+                    rt.hover_entered_at = None;
+                    rt.expanded_rect.or(Some(current_exp))
                 }
             } else {
-                false
+                return;
             };
 
-            if transitioned {
-                self.recompute_stagger_slots(app, Some(edge));
-                let _ = win.hide();
-            }
+            let Some(exp_rect) = exp_for_slide else {
+                return;
+            };
+            let peek_strip = self.peek_strip_logical();
+            let (hx, hy) =
+                compute_hidden_position_with_peek(exp_rect, work_rect, edge, scale, peek_strip);
+            self.animate_to(
+                app,
+                window_label,
+                hx,
+                hy,
+                Some(edge),
+                DockVisualState::Hidden,
+            );
         }
 
         #[cfg(not(target_os = "windows"))]
@@ -1904,61 +1940,67 @@ impl DockManager {
 
         #[cfg(target_os = "windows")]
         {
-            let now = Instant::now();
-            let (auto_hide_paused, active_note_id) = if let Ok(mut guard) = self.inner.lock() {
-                let Some(rt) = guard.windows.get_mut(window_label) else {
-                    return;
-                };
-                if rt.dock_edge != Some(edge) {
-                    return;
-                }
-                rt.anim_gen = rt.anim_gen.wrapping_add(1);
-                rt.animating = false;
-                rt.visual_state = DockVisualState::Expanded;
-                rt.expanded_rect = Some(target_exp);
-                rt.hidden_work_area = None;
-                rt.handle_metrics = None;
-                rt.applied_handle_visual = None;
-                rt.last_user_move_at = None;
-                rt.latest_moved_pos = None;
-                rt.mouse_left_at = None;
-                rt.hover_entered_at = None;
-                rt.ignore_moved_until = Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
-                (rt.auto_hide_paused, rt.active_note_id.clone())
-            } else {
-                return;
-            };
+            let (was_animating, prev_state) = self
+                .inner
+                .lock()
+                .ok()
+                .and_then(|g| {
+                    g.windows
+                        .get(window_label)
+                        .map(|rt| (rt.animating, rt.visual_state))
+                })
+                .unwrap_or((false, DockVisualState::Hidden));
 
-            // Remove the native edge handle, restore expanded_rect, show the Tauri window, and notify frontend.
-            platform::remove_dock_handle(app, window_label);
-            if win_rect.x != ex || win_rect.y != ey {
-                let _ = win.set_position(PhysicalPosition::new(ex, ey));
-            }
-            let _ = win.show();
-            platform::apply_sticky_window_style(&win);
-            let _ = app.emit_to(
-                window_label,
-                DOCK_STATE_EVENT,
-                DockStatePayload {
-                    window_label: window_label.to_string(),
-                    note_id: active_note_id,
-                    dock_edge: Some(edge),
-                    visual_state: DockVisualState::Expanded,
-                    auto_hide_paused,
-                    handle_offset: None,
-                    handle_length: None,
-                    handle_thickness: None,
-                },
-            );
-            if let Some(updated_rect) = read_window_rect(&win) {
-                if let Ok(mut guard) = self.inner.lock() {
-                    if let Some(rt) = guard.windows.get_mut(window_label) {
-                        if rt.visual_state == DockVisualState::Expanded {
-                            rt.last_known_rect = Some(updated_rect);
-                        }
+            let valid = if let Ok(mut guard) = self.inner.lock() {
+                if let Some(rt) = guard.windows.get_mut(window_label) {
+                    if rt.dock_edge != Some(edge) {
+                        false
+                    } else {
+                        rt.expanded_rect = Some(target_exp);
+                        rt.hidden_work_area = None;
+                        rt.handle_metrics = None;
+                        rt.applied_handle_visual = None;
+                        rt.hover_entered_at = None;
+                        rt.ignore_moved_until =
+                            Some(Instant::now() + Duration::from_millis(POST_ANIM_IGNORE_MS));
+                        true
                     }
+                } else {
+                    false
                 }
+            } else {
+                false
+            };
+            if !valid {
+                return;
             }
+
+            let is_visible = win.is_visible().unwrap_or(false);
+            let start_override =
+                if !is_visible || (prev_state == DockVisualState::Hidden && !was_animating) {
+                    let peek_strip = self.peek_strip_logical();
+                    let (off_x, off_y) = compute_hidden_position_with_peek(
+                        target_exp, work_rect, edge, scale, peek_strip,
+                    );
+                    let _ = win.set_position(PhysicalPosition::new(off_x, off_y));
+                    platform::remove_dock_handle(app, window_label);
+                    let _ = win.show();
+                    platform::apply_sticky_window_style(&win);
+                    Some((off_x, off_y))
+                } else {
+                    platform::remove_dock_handle(app, window_label);
+                    None
+                };
+
+            self.animate_to_with_start(
+                app,
+                window_label,
+                start_override,
+                ex,
+                ey,
+                Some(edge),
+                DockVisualState::Expanded,
+            );
             self.recompute_stagger_slots(app, Some(edge));
         }
 
@@ -2152,7 +2194,7 @@ impl DockManager {
                 // Resolve colors outside the DockManager mutex to preserve lock order.
                 #[cfg(target_os = "windows")]
                 let candidate_visual = if entry.visual_state == DockVisualState::Hidden {
-                    let colors = resolve_window_edge_colors(app, &entry.window_label);
+                    let (colors, border_rgb) = resolve_window_edge_colors(app, &entry.window_label);
                     Some(build_dock_handle_visual(
                         work_rect,
                         edge,
@@ -2161,6 +2203,7 @@ impl DockManager {
                         entry.scale,
                         peek_logical,
                         colors,
+                        border_rgb,
                     ))
                 } else {
                     None
@@ -2315,14 +2358,40 @@ impl DockManager {
         dock_edge: Option<DockEdge>,
         target_state: DockVisualState,
     ) {
+        self.animate_to_with_start(
+            app,
+            window_label,
+            None,
+            target_x,
+            target_y,
+            dock_edge,
+            target_state,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn animate_to_with_start(
+        &self,
+        app: &AppHandle,
+        window_label: &str,
+        start_pos_override: Option<(i32, i32)>,
+        target_x: i32,
+        target_y: i32,
+        dock_edge: Option<DockEdge>,
+        target_state: DockVisualState,
+    ) {
         let Some(win) = app.get_webview_window(window_label) else {
             return;
         };
         if target_state != DockVisualState::Hidden {
             platform::remove_dock_handle(app, window_label);
         }
-        let Ok(start_pos) = win.outer_position() else {
-            return;
+        let (start_x, start_y) = match start_pos_override {
+            Some(pos) => pos,
+            None => match win.outer_position() {
+                Ok(pos) => (pos.x, pos.y),
+                Err(_) => return,
+            },
         };
 
         let (my_gen, auto_hide_paused, metrics, active_note_id) = {
@@ -2383,10 +2452,11 @@ impl DockManager {
             },
         );
 
-        let inner = Arc::clone(&self.inner);
+        let manager = self.clone();
+        let app_handle = app.clone();
         let label_owned = window_label.to_string();
-        let sx = start_pos.x as f64;
-        let sy = start_pos.y as f64;
+        let sx = start_x as f64;
+        let sy = start_y as f64;
         let dx = target_x as f64 - sx;
         let dy = target_y as f64 - sy;
 
@@ -2395,7 +2465,8 @@ impl DockManager {
                 let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
             } else {
                 for step in 1..=ANIM_STEPS {
-                    let still_current = inner
+                    let still_current = manager
+                        .inner
                         .lock()
                         .ok()
                         .and_then(|g| g.windows.get(&label_owned).map(|rt| rt.anim_gen == my_gen))
@@ -2409,12 +2480,14 @@ impl DockManager {
                     if win.set_position(PhysicalPosition::new(nx, ny)).is_err() {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(ANIM_STEP_MS));
+                    if step < ANIM_STEPS {
+                        thread::sleep(Duration::from_millis(ANIM_STEP_MS));
+                    }
                 }
             }
 
             let final_rect = read_window_rect(&win);
-            if let Ok(mut guard) = inner.lock() {
+            let should_finalize_windows_hide = if let Ok(mut guard) = manager.inner.lock() {
                 if let Some(rt) = guard.windows.get_mut(&label_owned) {
                     if rt.anim_gen == my_gen {
                         rt.animating = false;
@@ -2428,9 +2501,41 @@ impl DockManager {
                         }
                         rt.ignore_moved_until =
                             Some(Instant::now() + Duration::from_millis(POST_ANIM_IGNORE_MS));
+                        if target_state == DockVisualState::Hidden {
+                            rt.applied_handle_visual = None;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
                     }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            #[cfg(target_os = "windows")]
+            if should_finalize_windows_hide {
+                manager.recompute_stagger_slots(&app_handle, dock_edge);
+                let still_hidden = manager
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.windows.get(&label_owned).map(|rt| {
+                            rt.anim_gen == my_gen && rt.visual_state == DockVisualState::Hidden
+                        })
+                    })
+                    .unwrap_or(false);
+                if still_hidden {
+                    let _ = win.hide();
                 }
             }
+            #[cfg(not(target_os = "windows"))]
+            let _ = (should_finalize_windows_hide, &app_handle);
         });
     }
 
@@ -4037,12 +4142,19 @@ mod tests {
             }
         );
 
-        assert_eq!(note_edge_rgb(NoteColor::Yellow), (0xE8, 0xBC, 0x52));
-        assert_eq!(note_edge_rgb(NoteColor::Pink), (0xEC, 0x7F, 0xA8));
-        assert_eq!(note_edge_rgb(NoteColor::Mint), (0x4B, 0xBF, 0x8B));
-        assert_eq!(note_edge_rgb(NoteColor::Sky), (0x54, 0xA7, 0xEC));
-        assert_eq!(note_edge_rgb(NoteColor::Lavender), (0x9B, 0x76, 0xEA));
-        assert_eq!(note_edge_rgb(NoteColor::Graphite), (0x3E, 0x42, 0x4B));
+        assert_eq!(note_edge_rgb(NoteColor::Yellow), (0xF5, 0xED, 0xC0));
+        assert_eq!(note_edge_rgb(NoteColor::Pink), (0xF8, 0xCE, 0xDD));
+        assert_eq!(note_edge_rgb(NoteColor::Mint), (0xC9, 0xEB, 0xD9));
+        assert_eq!(note_edge_rgb(NoteColor::Sky), (0xCA, 0xE5, 0xFC));
+        assert_eq!(note_edge_rgb(NoteColor::Lavender), (0xE1, 0xD3, 0xFC));
+        assert_eq!(note_edge_rgb(NoteColor::Graphite), (0x1F, 0x21, 0x25));
+
+        assert_eq!(note_border_rgb(NoteColor::Yellow), (0xE7, 0xDD, 0xB0));
+        assert_eq!(note_border_rgb(NoteColor::Pink), (0xEC, 0xB0, 0xC6));
+        assert_eq!(note_border_rgb(NoteColor::Mint), (0xA3, 0xD9, 0xBE));
+        assert_eq!(note_border_rgb(NoteColor::Sky), (0xA2, 0xCF, 0xF7));
+        assert_eq!(note_border_rgb(NoteColor::Lavender), (0xC6, 0xB0, 0xF5));
+        assert_eq!(note_border_rgb(NoteColor::Graphite), (0x3A, 0x3D, 0x44));
 
         let visual = build_dock_handle_visual(
             work,
@@ -4052,13 +4164,15 @@ mod tests {
             1.5,
             2.0,
             vec![note_edge_rgb(NoteColor::Mint)],
+            note_border_rgb(NoteColor::Mint),
         );
         assert_eq!(visual.x, 1920 - 3);
         assert_eq!(visual.y, 300);
         assert_eq!(visual.width, 3);
         assert_eq!(visual.height, 52);
         assert_eq!(visual.corner_radius_px, 3);
-        assert_eq!(visual.colors_rgb, vec![(0x4B, 0xBF, 0x8B)]);
+        assert_eq!(visual.colors_rgb, vec![(0xC9, 0xEB, 0xD9)]);
+        assert_eq!(visual.border_rgb, (0xA3, 0xD9, 0xBE));
     }
 
     #[test]

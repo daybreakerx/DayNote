@@ -139,6 +139,14 @@ export function TrayMenuWindow() {
     }
   }, [clearClosePreviewTimer]);
 
+  const forceHidePreview = useCallback(() => {
+    clearClosePreviewTimer();
+    previewHoveredRef.current = false;
+    previewOpenRef.current = false;
+    setHoveredId(null);
+    fireAndForget(trayBridge.hidePreview());
+  }, [clearClosePreviewTimer]);
+
   const scheduleClosePreview = useCallback(
     (delayMs: number) => {
       clearClosePreviewTimer();
@@ -241,24 +249,30 @@ export function TrayMenuWindow() {
           setQuery("");
           return;
         }
-        closePreviewNow();
+        forceHidePreview();
         fireAndForget(trayBridge.hideTrayMenu());
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closePreviewNow]);
+  }, [forceHidePreview]);
 
   useEffect(() => {
+    const onBlur = () => {
+      forceHidePreview();
+    };
     const onVisibilityChange = () => {
       if (document.hidden) {
-        closePreviewNow();
+        forceHidePreview();
       }
     };
+    window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    return () =>
+    return () => {
+      window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, [closePreviewNow]);
+    };
+  }, [forceHidePreview]);
 
   const shortcuts = snapshot?.shortcuts ?? DEFAULT_SHORTCUTS;
   const notes = useMemo(() => snapshot?.notes ?? [], [snapshot?.notes]);
@@ -319,46 +333,46 @@ export function TrayMenuWindow() {
   };
 
   const handleRowClick = (itemId: string) => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.focusNote(itemId));
     refreshMockSnapshot();
   };
 
   const handleCreateNew = () => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.createNewNote());
     refreshMockSnapshot();
   };
 
   const handleShowAll = () => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.showAllNotes());
     refreshMockSnapshot();
   };
 
   const handleHideAll = () => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.hideAllNotes());
     refreshMockSnapshot();
   };
 
   const handleOpenSettings = () => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.openSettings());
   };
 
   const handleOpenCheatSheet = () => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.openCheatSheet());
   };
 
   const handleCheckUpdates = () => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.checkUpdates());
   };
 
   const handleQuit = () => {
-    closePreviewNow();
+    forceHidePreview();
     fireAndForget(trayBridge.quitApp());
   };
 
@@ -368,7 +382,7 @@ export function TrayMenuWindow() {
 
   return (
     <div
-      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-[14px] border p-2 select-none"
+      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-[8px] border p-2 select-none"
       style={{
         backgroundColor: THEME.background,
         color: THEME.text,

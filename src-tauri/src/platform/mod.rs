@@ -22,6 +22,19 @@ pub struct DockHandleVisual {
     pub edge: DockEdge,
     pub corner_radius_px: i32,
     pub colors_rgb: Vec<(u8, u8, u8)>,
+    pub border_rgb: (u8, u8, u8),
+}
+
+/// Applies native rounded window corners on platforms that support it (e.g. Windows 11 DWM).
+pub fn apply_rounded_window_corners(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    windows::apply_rounded_window_corners(window);
+
+    #[cfg(target_os = "macos")]
+    macos::apply_rounded_window_corners(window);
+
+    #[cfg(target_os = "linux")]
+    linux::apply_rounded_window_corners(window);
 }
 
 /// Applies platform-specific window styling/behavior (e.g. Windows taskbar skip / DWM corners,
@@ -77,12 +90,11 @@ pub fn clear_all_dock_handles(app: &AppHandle) {
 ///
 /// Only the two screen-inner corners are anti-aliased and rounded with `corner_radius_px`;
 /// the screen-outer edge stays 100% flush flat. Multi-color tabs render as vertical stripes
-/// on Left/Right edges and horizontal stripes on the Top edge, with a subtle dark 1px hairline
-/// along the screen-inner perimeter so light handles remain crisp against bright backgrounds.
+/// on Left/Right edges and horizontal stripes on the Top edge, with a 1px `border_rgb` outline
+/// along the screen-inner perimeter and caps matching the note's titlebar and border theme.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn render_dock_handle_bgra(visual: &DockHandleVisual) -> Vec<u8> {
-    const FALLBACK_COLOR: (u8, u8, u8) = (0xE8, 0xBC, 0x52);
-    const HAIRLINE_DARKEN: f64 = 0.14;
+    const FALLBACK_COLOR: (u8, u8, u8) = (0xF5, 0xED, 0xC0);
     const SUBSAMPLES: [f64; 4] = [0.125, 0.375, 0.625, 0.875];
 
     let w = visual.width.max(1) as usize;
@@ -225,19 +237,21 @@ pub(crate) fn render_dock_handle_bgra(visual: &DockHandleVisual) -> Vec<u8> {
                 DockEdge::Left | DockEdge::Right => ((y * colors.len()) / h).min(colors.len() - 1),
                 DockEdge::Top => ((x * colors.len()) / w).min(colors.len() - 1),
             };
-            let (mut r, mut g, mut b) = (
-                colors[color_idx].0 as f64,
-                colors[color_idx].1 as f64,
-                colors[color_idx].2 as f64,
-            );
-
-            // Subtle dark 1px hairline along the screen-inner boundary.
-            if inner_edge_distance(cx, cy) < 1.0 {
-                let scale = 1.0 - HAIRLINE_DARKEN;
-                r *= scale;
-                g *= scale;
-                b *= scale;
-            }
+            // Draw the 1px screen-inner edge and caps with `border_rgb`, filling the interior
+            // with each band's note titlebar (`headerBg`) color.
+            let (r, g, b) = if inner_edge_distance(cx, cy) < 1.0 {
+                (
+                    visual.border_rgb.0 as f64,
+                    visual.border_rgb.1 as f64,
+                    visual.border_rgb.2 as f64,
+                )
+            } else {
+                (
+                    colors[color_idx].0 as f64,
+                    colors[color_idx].1 as f64,
+                    colors[color_idx].2 as f64,
+                )
+            };
 
             let alpha_u8 = (coverage * 255.0).round().clamp(0.0, 255.0) as u8;
             let alpha_norm = alpha_u8 as f64 / 255.0;
@@ -401,7 +415,8 @@ mod tests {
             height: 52,
             edge: DockEdge::Right,
             corner_radius_px: 4,
-            colors_rgb: vec![(0xE8, 0xBC, 0x52)],
+            colors_rgb: vec![(0xF5, 0xED, 0xC0)],
+            border_rgb: (0xE7, 0xDD, 0xB0),
         };
         let buf = render_dock_handle_bgra(&visual);
         assert_eq!(buf.len(), 6 * 52 * 4);
@@ -410,18 +425,15 @@ mod tests {
         assert_eq!(pixel_at(&buf, 6, 0, 0)[3], 0);
         assert_eq!(pixel_at(&buf, 6, 0, 51)[3], 0);
 
-        // Screen-outer corners (top-right, bottom-right) stay 100% flush opaque.
-        assert_eq!(pixel_at(&buf, 6, 5, 0)[3], 255);
-        assert_eq!(pixel_at(&buf, 6, 5, 51)[3], 255);
+        // Screen-outer corners (top-right, bottom-right) stay 100% flush opaque with border cap.
+        assert_eq!(pixel_at(&buf, 6, 5, 0), [0xB0, 0xDD, 0xE7, 255]);
+        assert_eq!(pixel_at(&buf, 6, 5, 51), [0xB0, 0xDD, 0xE7, 255]);
 
-        // Middle outer pixel keeps pure RGB (stored as BGRA); inner 1px edge has dark hairline.
+        // Middle outer pixel keeps pure headerBg RGB (stored as BGRA); inner 1px edge uses border_rgb.
         let outer_mid = pixel_at(&buf, 6, 5, 26);
-        assert_eq!(outer_mid, [0x52, 0xBC, 0xE8, 255]);
+        assert_eq!(outer_mid, [0xC0, 0xED, 0xF5, 255]);
         let inner_mid = pixel_at(&buf, 6, 0, 26);
-        assert_eq!(inner_mid[3], 255);
-        assert!(inner_mid[2] < outer_mid[2]);
-        assert!(inner_mid[1] < outer_mid[1]);
-        assert!(inner_mid[0] < outer_mid[0]);
+        assert_eq!(inner_mid, [0xB0, 0xDD, 0xE7, 255]);
 
         // Every pixel obeys premultiplied alpha invariant (B, G, R <= A).
         for px in buf.chunks_exact(4) {
@@ -439,16 +451,19 @@ mod tests {
             height: 40,
             edge: DockEdge::Left,
             corner_radius_px: 4,
-            colors_rgb: vec![(0xE8, 0xBC, 0x52), (0x4B, 0xBF, 0x8B)],
+            colors_rgb: vec![(0xF5, 0xED, 0xC0), (0xC9, 0xEB, 0xD9)],
+            border_rgb: (0xE7, 0xDD, 0xB0),
         };
         let left_buf = render_dock_handle_bgra(&left);
         assert_eq!(pixel_at(&left_buf, 4, 0, 0)[3], 255); // outer top-left flush
         assert_eq!(pixel_at(&left_buf, 4, 0, 39)[3], 255); // outer bottom-left flush
         assert_eq!(pixel_at(&left_buf, 4, 3, 0)[3], 0); // inner top-right rounded
         assert_eq!(pixel_at(&left_buf, 4, 3, 39)[3], 0); // inner bottom-right rounded
-        // Top half yellow, bottom half mint (on outer column x=0 without hairline).
-        assert_eq!(pixel_at(&left_buf, 4, 0, 10), [0x52, 0xBC, 0xE8, 255]);
-        assert_eq!(pixel_at(&left_buf, 4, 0, 30), [0x8B, 0xBF, 0x4B, 255]);
+        // Top half yellow headerBg, bottom half mint headerBg (on outer column x=0 without border).
+        assert_eq!(pixel_at(&left_buf, 4, 0, 10), [0xC0, 0xED, 0xF5, 255]);
+        assert_eq!(pixel_at(&left_buf, 4, 0, 30), [0xD9, 0xEB, 0xC9, 255]);
+        // Inner edge x=3 uses border_rgb.
+        assert_eq!(pixel_at(&left_buf, 4, 3, 20), [0xB0, 0xDD, 0xE7, 255]);
 
         // Top edge: horizontal stripes along width, inner corners are bottom-left & bottom-right.
         let top = DockHandleVisual {
@@ -458,15 +473,18 @@ mod tests {
             height: 4,
             edge: DockEdge::Top,
             corner_radius_px: 4,
-            colors_rgb: vec![(0xEC, 0x7F, 0xA8), (0x54, 0xA7, 0xEC)],
+            colors_rgb: vec![(0xF8, 0xCE, 0xDD), (0xCA, 0xE5, 0xFC)],
+            border_rgb: (0xEC, 0xB0, 0xC6),
         };
         let top_buf = render_dock_handle_bgra(&top);
         assert_eq!(pixel_at(&top_buf, 40, 0, 0)[3], 255); // outer top-left flush
         assert_eq!(pixel_at(&top_buf, 40, 39, 0)[3], 255); // outer top-right flush
         assert_eq!(pixel_at(&top_buf, 40, 0, 3)[3], 0); // inner bottom-left rounded
         assert_eq!(pixel_at(&top_buf, 40, 39, 3)[3], 0); // inner bottom-right rounded
-        // Left half pink, right half sky (on outer row y=0 without hairline).
-        assert_eq!(pixel_at(&top_buf, 40, 10, 0), [0xA8, 0x7F, 0xEC, 255]);
-        assert_eq!(pixel_at(&top_buf, 40, 30, 0), [0xEC, 0xA7, 0x54, 255]);
+        // Left half pink headerBg, right half sky headerBg (on outer row y=0 without border).
+        assert_eq!(pixel_at(&top_buf, 40, 10, 0), [0xDD, 0xCE, 0xF8, 255]);
+        assert_eq!(pixel_at(&top_buf, 40, 30, 0), [0xFC, 0xE5, 0xCA, 255]);
+        // Inner edge y=3 uses border_rgb.
+        assert_eq!(pixel_at(&top_buf, 40, 20, 3), [0xC6, 0xB0, 0xEC, 255]);
     }
 }

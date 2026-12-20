@@ -1,5 +1,5 @@
 import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, trayBridge } from "../lib/bridge";
 import { NOTE_THEMES } from "../types/note";
 import type { TrayNoteSummary } from "../types/settings";
@@ -30,6 +30,56 @@ export function formatTrayNoteTime(iso: string): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${month}/${day}`;
+}
+
+const HEADING_PREFIX_RE = /^#{1,6}\s+/;
+
+interface ParsedPreviewLine {
+  text: string;
+  isHeading: boolean;
+}
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/==(.+?)==/g, "$1")
+    .replace(/\*([^\s*](?:[^*]*?[^\s*])?)\*/g, "$1");
+}
+
+function parsePreviewLines(raw: string): ParsedPreviewLine[] {
+  const trimmed = raw.replace(/\r\n?/g, "\n").trim();
+  if (!trimmed) return [];
+
+  const result: ParsedPreviewLine[] = [];
+  for (const rawLine of trimmed.split("\n")) {
+    let line = rawLine.trim();
+    if (!line) continue;
+
+    const isHeading = HEADING_PREFIX_RE.test(line);
+    if (isHeading) {
+      line = line.replace(HEADING_PREFIX_RE, "");
+    } else if (/^>\s?/.test(line)) {
+      line = line.replace(/^>\s?/, "│ ");
+    } else if (/^[-*]\s+\[\s\]\s+/.test(line)) {
+      line = line.replace(/^[-*]\s+\[\s\]\s+/, "☐ ");
+    } else if (/^[-*]\s+\[[xX]\]\s+/.test(line)) {
+      line = line.replace(/^[-*]\s+\[[xX]\]\s+/, "☑ ");
+    }
+
+    const cleaned = stripInlineMarkdown(line).trim();
+    if (!cleaned) continue;
+    result.push({ text: cleaned, isHeading });
+  }
+  return result;
+}
+
+export function formatPreviewLines(raw: string): string[] {
+  return parsePreviewLines(raw).map((item) => item.text);
 }
 
 function fireAndForget(result: Promise<unknown> | void): void {
@@ -114,7 +164,7 @@ export function TrayPreviewWindow() {
   if (!note) {
     return (
       <div
-        className="h-screen max-h-full w-screen max-w-full rounded-xl border select-none"
+        className="h-screen max-h-full w-screen max-w-full rounded-[8px] border select-none"
         style={{
           backgroundColor: NOTE_THEMES.yellow.bg,
           borderColor: NOTE_THEMES.yellow.border,
@@ -126,7 +176,8 @@ export function TrayPreviewWindow() {
   const theme = NOTE_THEMES[note.color] ?? NOTE_THEMES.yellow;
   const isHidden = note.status === "hidden";
   const timeLabel = formatTrayNoteTime(note.updatedAt);
-  const previewText = note.preview.trim();
+  const previewLines = parsePreviewLines(note.preview);
+  const firstHeadingIndex = previewLines.findIndex((item) => item.isHeading);
 
   const handleMouseEnter = () => {
     clearCloseTimer();
@@ -167,7 +218,7 @@ export function TrayPreviewWindow() {
     <div
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-xl border select-none"
+      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-[8px] border select-none"
       style={{
         backgroundColor: theme.bg,
         color: theme.text,
@@ -204,9 +255,18 @@ export function TrayPreviewWindow() {
       </header>
 
       <div className="relative min-h-0 flex-1 overflow-hidden px-3 pt-[9px] pb-3">
-        {previewText ? (
+        {previewLines.length > 0 ? (
           <p className="line-clamp-6 whitespace-pre-wrap break-words text-[12.5px] leading-[1.6]">
-            {previewText}
+            {previewLines.map((line, index) => (
+              <Fragment key={index}>
+                {index > 0 && "\n"}
+                {index === firstHeadingIndex ? (
+                  <span className="font-semibold">{line.text}</span>
+                ) : (
+                  line.text
+                )}
+              </Fragment>
+            ))}
           </p>
         ) : (
           <p

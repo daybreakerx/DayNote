@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,8 @@ const TRAY_BLUR_DEBOUNCE_MS: u64 = 80;
 pub struct TrayMenuState {
     last_shown_at: Arc<Mutex<Option<Instant>>>,
     blur_gen: Arc<Mutex<u64>>,
+    menu_session_gen: Arc<AtomicU64>,
+    preview_gen: Arc<AtomicU64>,
 }
 
 impl TrayMenuState {
@@ -56,6 +59,32 @@ impl TrayMenuState {
         if let Ok(mut gen) = self.blur_gen.lock() {
             *gen = gen.wrapping_add(1);
         }
+        self.bump_session_gen();
+    }
+
+    fn current_session_gen(&self) -> u64 {
+        self.menu_session_gen.load(Ordering::Acquire)
+    }
+
+    fn bump_session_gen(&self) -> u64 {
+        self.preview_gen.fetch_add(1, Ordering::AcqRel);
+        self.menu_session_gen
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    fn is_session_current(&self, expected: u64) -> bool {
+        self.menu_session_gen.load(Ordering::Acquire) == expected
+    }
+
+    fn next_preview_gen(&self) -> u64 {
+        self.preview_gen
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    fn is_preview_current(&self, expected: u64) -> bool {
+        self.preview_gen.load(Ordering::Acquire) == expected
     }
 
     fn next_blur_gen(&self) -> u64 {
@@ -324,12 +353,18 @@ pub fn emit_tray_refresh(app: &AppHandle) {
 }
 
 pub fn hide_tray_preview(app: &AppHandle) {
+    if let Some(state) = app.try_state::<TrayMenuState>() {
+        state.next_preview_gen();
+    }
     if let Some(window) = app.get_webview_window(TRAY_PREVIEW_LABEL) {
         let _ = window.hide();
     }
 }
 
 pub fn hide_tray_menu(app: &AppHandle) {
+    if let Some(state) = app.try_state::<TrayMenuState>() {
+        state.bump_session_gen();
+    }
     hide_tray_preview(app);
     if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {
         let _ = window.hide();
@@ -343,7 +378,23 @@ pub fn handle_tray_menu_blur(app: &AppHandle) {
         .unwrap_or(0);
     let app_handle = app.clone();
     std::thread::spawn(move || {
+        let menu_visible_now = app_handle
+            .get_webview_window(TRAY_MENU_LABEL)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        if !menu_visible_now {
+            hide_tray_preview(&app_handle);
+            return;
+        }
         std::thread::sleep(Duration::from_millis(TRAY_BLUR_DEBOUNCE_MS));
+        let menu_visible = app_handle
+            .get_webview_window(TRAY_MENU_LABEL)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        if !menu_visible {
+            hide_tray_preview(&app_handle);
+            return;
+        }
         let should_check = app_handle
             .try_state::<TrayMenuState>()
             .map(|state| state.is_blur_gen_current(blur_gen) && state.can_hide_on_blur())
@@ -388,10 +439,20 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
     .build()
     .map_err(|error| error.to_string())?;
 
+    platform::apply_rounded_window_corners(&window);
+
     let blur_app = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Focused(false) = event {
-            handle_tray_menu_blur(&blur_app);
+            let menu_visible = blur_app
+                .get_webview_window(TRAY_MENU_LABEL)
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if !menu_visible {
+                hide_tray_preview(&blur_app);
+            } else {
+                handle_tray_menu_blur(&blur_app);
+            }
         }
     });
     Ok(())
@@ -420,6 +481,8 @@ pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
     .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
     .build()
     .map_err(|error| error.to_string())?;
+
+    platform::apply_rounded_window_corners(&window);
 
     let blur_app = app.clone();
     window.on_window_event(move |event| {
@@ -451,6 +514,11 @@ pub fn show_tray_preview_blocking(
     if !tray_win.is_visible().unwrap_or(false) {
         return Ok(());
     }
+    let (session_gen, preview_gen) = app
+        .try_state::<TrayMenuState>()
+        .map(|state| (state.current_session_gen(), state.next_preview_gen()))
+        .unwrap_or((0, 0));
+
     let Some((tray_rect, work_rect, scale)) = read_window_and_work_area(&tray_win) else {
         return Ok(());
     };
@@ -475,10 +543,23 @@ pub fn show_tray_preview_blocking(
     };
 
     ensure_tray_preview_window(app)?;
-    let Some(preview_win) = app.get_webview_window(TRAY_PREVIEW_LABEL) else {
+    if app.get_webview_window(TRAY_PREVIEW_LABEL).is_none() {
         return Ok(());
+    }
+    let is_still_current = |handle: &AppHandle| -> bool {
+        let tray_visible = handle
+            .get_webview_window(TRAY_MENU_LABEL)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        let gen_current = handle
+            .try_state::<TrayMenuState>()
+            .map(|state| {
+                state.is_session_current(session_gen) && state.is_preview_current(preview_gen)
+            })
+            .unwrap_or(true);
+        tray_visible && gen_current
     };
-    if !tray_win.is_visible().unwrap_or(false) {
+    if !is_still_current(app) {
         return Ok(());
     }
 
@@ -490,10 +571,33 @@ pub fn show_tray_preview_blocking(
         TRAY_PREVIEW_HEIGHT,
         scale,
     );
-    let _ = preview_win.set_size(LogicalSize::new(TRAY_PREVIEW_WIDTH, TRAY_PREVIEW_HEIGHT));
-    let _ = preview_win.set_position(PhysicalPosition::new(px, py));
-    let _ = app.emit_to(TRAY_PREVIEW_LABEL, TRAY_PREVIEW_EVENT, &summary);
-    platform::show_window_no_activate(&preview_win);
+
+    // Final visibility & session-generation check + show run on the UI main thread so an
+    // in-flight worker preview call can never reveal `tray-preview` after `hide_tray_menu`.
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(preview_win) = app_handle.get_webview_window(TRAY_PREVIEW_LABEL) else {
+            return;
+        };
+        let tray_visible = app_handle
+            .get_webview_window(TRAY_MENU_LABEL)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        let gen_current = app_handle
+            .try_state::<TrayMenuState>()
+            .map(|state| {
+                state.is_session_current(session_gen) && state.is_preview_current(preview_gen)
+            })
+            .unwrap_or(true);
+        if !tray_visible || !gen_current {
+            let _ = preview_win.hide();
+            return;
+        }
+        let _ = preview_win.set_size(LogicalSize::new(TRAY_PREVIEW_WIDTH, TRAY_PREVIEW_HEIGHT));
+        let _ = preview_win.set_position(PhysicalPosition::new(px, py));
+        let _ = app_handle.emit_to(TRAY_PREVIEW_LABEL, TRAY_PREVIEW_EVENT, &summary);
+        platform::show_window_no_activate(&preview_win);
+    });
     Ok(())
 }
 
@@ -546,6 +650,9 @@ pub fn toggle_tray_menu(app: &AppHandle, position: PhysicalPosition<f64>, rect: 
 }
 
 fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rect: Rect) {
+    if let Some(state) = app.try_state::<TrayMenuState>() {
+        state.bump_session_gen();
+    }
     hide_tray_preview(app);
     let snapshot = build_tray_snapshot(app);
     let height = compute_tray_menu_height(snapshot.notes.len());
@@ -1075,5 +1182,27 @@ mod tests {
         assert_eq!(value["hiddenNotes"][0]["id"], "note-1");
         assert_eq!(value["hiddenNotes"][0]["color"], "yellow");
         assert_eq!(value["hiddenNotes"][0]["updatedAt"], "2026-01-01T00:00:00+00:00");
+    }
+
+    #[test]
+    fn tray_menu_state_session_and_preview_generations_invalidate_stale_previews() {
+        let state = TrayMenuState::new();
+        let initial_session = state.current_session_gen();
+        let preview_a = state.next_preview_gen();
+        assert!(state.is_session_current(initial_session));
+        assert!(state.is_preview_current(preview_a));
+
+        // Newer preview invalidates previous preview without ending menu session.
+        let preview_b = state.next_preview_gen();
+        assert!(state.is_session_current(initial_session));
+        assert!(!state.is_preview_current(preview_a));
+        assert!(state.is_preview_current(preview_b));
+
+        // Hiding or re-showing menu bumps session generation and invalidates in-flight previews.
+        let next_session = state.bump_session_gen();
+        assert_ne!(next_session, initial_session);
+        assert!(!state.is_session_current(initial_session));
+        assert!(state.is_session_current(next_session));
+        assert!(!state.is_preview_current(preview_b));
     }
 }

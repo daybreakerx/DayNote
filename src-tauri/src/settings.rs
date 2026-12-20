@@ -962,7 +962,7 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    crate::windows::webview_window_builder(
+    let window = crate::windows::webview_window_builder(
         app,
         SETTINGS_WINDOW_LABEL,
         WebviewUrl::App("index.html?view=settings".into()),
@@ -977,8 +977,10 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     .center()
     .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
     .build()
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+
+    crate::platform::apply_rounded_window_corners(&window);
+    Ok(())
 }
 
 pub fn close_settings_window(app: &AppHandle) {
