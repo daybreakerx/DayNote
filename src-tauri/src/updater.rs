@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::window::Color;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use tauri::WebviewUrl;
+use tauri::{WebviewUrl, WindowEvent};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_updater::UpdaterExt;
 
@@ -334,6 +334,19 @@ pub fn open_updater_window(app: &AppHandle) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
 
     crate::platform::apply_rounded_window_corners(&window);
+
+    let corner_key = crate::platform::rounded_window_corner_key(&window);
+    let event_window = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            crate::platform::apply_rounded_window_corners(&event_window);
+        }
+        WindowEvent::Destroyed => {
+            crate::platform::clear_rounded_window_corner_cache(corner_key);
+        }
+        _ => {}
+    });
+
     Ok(())
 }
 

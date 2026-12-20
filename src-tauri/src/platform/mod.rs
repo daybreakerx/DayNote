@@ -25,7 +25,52 @@ pub struct DockHandleVisual {
     pub border_rgb: (u8, u8, u8),
 }
 
-/// Applies native rounded window corners on platforms that support it (e.g. Windows 11 DWM).
+/// Default rounded corner radius in logical pixels (matching Windows 11 `DWMWCP_ROUND` and CSS `rounded-[8px]`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const ROUND_CORNER_RADIUS_LOGICAL: f64 = 8.0;
+
+/// Computes `CreateRoundRectRgn(left, top, right, bottom, ellipse_w, ellipse_h)` arguments
+/// for a window of physical size `(width, height)` at DPI `scale`.
+///
+/// Uses `(0, 0, width + 1, height + 1)` because GDI `CreateRoundRectRgn` excludes the right
+/// and bottom boundary pixels. Clamps the ellipse diameter to the window's shortest side so
+/// collapsed or small windows never produce distorted regions.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn compute_round_rect_region_params(
+    width: i32,
+    height: i32,
+    scale: f64,
+    radius_logical: f64,
+) -> Option<(i32, i32, i32, i32, i32, i32)> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let safe_scale = if scale.is_finite() && scale > 0.1 {
+        scale
+    } else {
+        1.0
+    };
+    let safe_radius = if radius_logical.is_finite() && radius_logical > 0.0 {
+        radius_logical
+    } else {
+        0.0
+    };
+    let max_diameter = width.min(height);
+    let diameter = (2.0 * safe_radius * safe_scale)
+        .round()
+        .clamp(0.0, max_diameter as f64) as i32;
+    Some((
+        0,
+        0,
+        width.saturating_add(1),
+        height.saturating_add(1),
+        diameter,
+        diameter,
+    ))
+}
+
+/// Applies native rounded window corners on platforms that support it (Windows 11 DWM, with
+/// a DPI-aware `CreateRoundRectRgn` + `SetWindowRgn` fallback on Windows 10).
 pub fn apply_rounded_window_corners(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
     windows::apply_rounded_window_corners(window);
@@ -35,6 +80,34 @@ pub fn apply_rounded_window_corners(window: &WebviewWindow) {
 
     #[cfg(target_os = "linux")]
     linux::apply_rounded_window_corners(window);
+}
+
+/// Captures a stable native window handle key before a window is destroyed so
+/// `clear_rounded_window_corner_cache` can still evict cached state inside
+/// `WindowEvent::Destroyed` (when querying the destroyed HWND may fail).
+pub fn rounded_window_corner_key(window: &WebviewWindow) -> Option<isize> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::rounded_window_corner_key(window);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Clears any cached rounded-corner region state for a destroyed window.
+pub fn clear_rounded_window_corner_cache(window_key: Option<isize>) {
+    #[cfg(target_os = "windows")]
+    windows::clear_rounded_window_corner_cache(window_key);
+
+    #[cfg(target_os = "macos")]
+    macos::clear_rounded_window_corner_cache(window_key);
+
+    #[cfg(target_os = "linux")]
+    linux::clear_rounded_window_corner_cache(window_key);
 }
 
 /// Applies platform-specific window styling/behavior (e.g. Windows taskbar skip / DWM corners,
@@ -486,5 +559,40 @@ mod tests {
         assert_eq!(pixel_at(&top_buf, 40, 30, 0), [0xFC, 0xE5, 0xCA, 255]);
         // Inner edge y=3 uses border_rgb.
         assert_eq!(pixel_at(&top_buf, 40, 20, 3), [0xC6, 0xB0, 0xEC, 255]);
+    }
+
+    #[test]
+    fn round_rect_region_params_scale_with_dpi_and_clamp_small_windows() {
+        assert_eq!(
+            compute_round_rect_region_params(320, 360, 1.0, ROUND_CORNER_RADIUS_LOGICAL),
+            Some((0, 0, 321, 361, 16, 16))
+        );
+        assert_eq!(
+            compute_round_rect_region_params(480, 540, 1.5, ROUND_CORNER_RADIUS_LOGICAL),
+            Some((0, 0, 481, 541, 24, 24))
+        );
+        assert_eq!(
+            compute_round_rect_region_params(640, 720, 2.0, ROUND_CORNER_RADIUS_LOGICAL),
+            Some((0, 0, 641, 721, 32, 32))
+        );
+        // Collapsed / tiny windows clamp ellipse diameter to shortest side.
+        assert_eq!(
+            compute_round_rect_region_params(240, 12, 1.5, ROUND_CORNER_RADIUS_LOGICAL),
+            Some((0, 0, 241, 13, 12, 12))
+        );
+        // Invalid scale falls back to 1.0.
+        assert_eq!(
+            compute_round_rect_region_params(300, 300, f64::NAN, ROUND_CORNER_RADIUS_LOGICAL),
+            Some((0, 0, 301, 301, 16, 16))
+        );
+        // Zero or negative dimensions return None.
+        assert_eq!(
+            compute_round_rect_region_params(0, 300, 1.0, ROUND_CORNER_RADIUS_LOGICAL),
+            None
+        );
+        assert_eq!(
+            compute_round_rect_region_params(300, -5, 1.0, ROUND_CORNER_RADIUS_LOGICAL),
+            None
+        );
     }
 }

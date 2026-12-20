@@ -6,6 +6,8 @@ use super::DockHandleVisual;
 
 pub fn apply_rounded_window_corners(_window: &WebviewWindow) {}
 
+pub fn clear_rounded_window_corner_cache(_window_key: Option<isize>) {}
+
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);
 }

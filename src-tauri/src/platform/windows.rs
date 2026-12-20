@@ -3,12 +3,12 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, WebviewWindow};
 
-use super::{render_dock_handle_bgra, DockHandleVisual};
+use super::{compute_round_rect_region_params, render_dock_handle_bgra, DockHandleVisual, ROUND_CORNER_RADIUS_LOGICAL};
 
 type Hwnd = *mut core::ffi::c_void;
 type Hinstance = *mut core::ffi::c_void;
@@ -19,6 +19,7 @@ type Hmenu = *mut core::ffi::c_void;
 type Hdc = *mut core::ffi::c_void;
 type Hbitmap = *mut core::ffi::c_void;
 type Hgdiobj = *mut core::ffi::c_void;
+type Hrgn = *mut core::ffi::c_void;
 type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
 const VK_LBUTTON: i32 = 0x01;
@@ -49,6 +50,11 @@ const AC_SRC_ALPHA: u8 = 0x01;
 const ULW_ALPHA: u32 = 0x0000_0002;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_ROUND: u32 = 2;
+const S_OK: i32 = 0;
+const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
+const DWM_CORNERS_UNKNOWN: u8 = 0;
+const DWM_CORNERS_SUPPORTED: u8 = 1;
+const DWM_CORNERS_UNSUPPORTED: u8 = 2;
 
 const DOCK_HANDLE_CLASS_NAME: &str = "DayNoteDockHandleWindow";
 
@@ -72,6 +78,14 @@ struct WndClassExW {
 struct Point {
     x: i32,
     y: i32,
+}
+
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 #[repr(C)]
@@ -162,6 +176,10 @@ extern "system" {
         u_flags: u32,
     ) -> i32;
     fn IsWindow(hwnd: Hwnd) -> i32;
+    fn IsZoomed(hwnd: Hwnd) -> i32;
+    fn IsIconic(hwnd: Hwnd) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut Rect) -> i32;
+    fn SetWindowRgn(hwnd: Hwnd, h_rgn: Hrgn, b_redraw: i32) -> i32;
 }
 
 #[link(name = "dwmapi")]
@@ -188,6 +206,14 @@ extern "system" {
     ) -> Hbitmap;
     fn SelectObject(hdc: Hdc, h: Hgdiobj) -> Hgdiobj;
     fn DeleteObject(ho: Hgdiobj) -> i32;
+    fn CreateRoundRectRgn(
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        w: i32,
+        h: i32,
+    ) -> Hrgn;
 }
 
 #[link(name = "shell32")]
@@ -214,9 +240,15 @@ extern "system" {
 
 static DOCK_HANDLES: OnceLock<Mutex<HashMap<String, isize>>> = OnceLock::new();
 static DOCK_HANDLE_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
+static DWM_CORNERS_STATE: AtomicU8 = AtomicU8::new(DWM_CORNERS_UNKNOWN);
+static APPLIED_ROUND_REGIONS: OnceLock<Mutex<HashMap<isize, (i32, i32, i32)>>> = OnceLock::new();
 
 fn dock_handles_map() -> &'static Mutex<HashMap<String, isize>> {
     DOCK_HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn applied_round_regions_map() -> &'static Mutex<HashMap<isize, (i32, i32, i32)>> {
+    APPLIED_ROUND_REGIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 unsafe extern "system" fn dock_handle_wnd_proc(
@@ -367,16 +399,118 @@ fn path_to_wide_null(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+unsafe fn apply_round_rect_region_fallback(window: &WebviewWindow, hwnd: Hwnd) {
+    if hwnd.is_null() || IsIconic(hwnd) != 0 {
+        return;
+    }
+
+    let hwnd_key = hwnd as isize;
+    if IsZoomed(hwnd) != 0 {
+        let had_region = applied_round_regions_map()
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&hwnd_key))
+            .is_some();
+        if had_region {
+            let _ = SetWindowRgn(hwnd, ptr::null_mut(), 1);
+        }
+        return;
+    }
+
+    let mut rect = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return;
+    }
+    let width = rect.right.saturating_sub(rect.left);
+    let height = rect.bottom.saturating_sub(rect.top);
+    let scale = window.scale_factor().ok().unwrap_or(1.0);
+    let Some((x1, y1, x2, y2, ellipse_w, ellipse_h)) =
+        compute_round_rect_region_params(width, height, scale, ROUND_CORNER_RADIUS_LOGICAL)
+    else {
+        return;
+    };
+
+    let signature = (width, height, ellipse_w);
+    if let Ok(map) = applied_round_regions_map().lock() {
+        if map.get(&hwnd_key) == Some(&signature) {
+            return;
+        }
+    }
+
+    let hrgn = CreateRoundRectRgn(x1, y1, x2, y2, ellipse_w, ellipse_h);
+    if hrgn.is_null() {
+        return;
+    }
+
+    // On success, the system takes ownership of `hrgn` and must NOT be deleted.
+    // On failure, we must call `DeleteObject` to avoid leaking the GDI region handle.
+    if SetWindowRgn(hwnd, hrgn, 1) != 0 {
+        if let Ok(mut map) = applied_round_regions_map().lock() {
+            map.insert(hwnd_key, signature);
+        }
+    } else {
+        DeleteObject(hrgn);
+    }
+}
+
 pub fn apply_rounded_window_corners(window: &WebviewWindow) {
-    if let Ok(hwnd) = window.hwnd() {
-        let preference = DWMWCP_ROUND;
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd.0,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &preference as *const u32 as *const core::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+
+    match DWM_CORNERS_STATE.load(Ordering::Acquire) {
+        DWM_CORNERS_SUPPORTED => return,
+        DWM_CORNERS_UNSUPPORTED => unsafe {
+            apply_round_rect_region_fallback(window, hwnd.0);
+            return;
+        },
+        _ => {}
+    }
+
+    let preference = DWMWCP_ROUND;
+    let hr = unsafe {
+        DwmSetWindowAttribute(
+            hwnd.0,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    if hr == S_OK {
+        DWM_CORNERS_STATE.store(DWM_CORNERS_SUPPORTED, Ordering::Release);
+        let had_fallback = applied_round_regions_map()
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&(hwnd.0 as isize)))
+            .is_some();
+        if had_fallback {
+            unsafe {
+                let _ = SetWindowRgn(hwnd.0, ptr::null_mut(), 1);
+            }
+        }
+        return;
+    }
+    if hr == E_INVALIDARG {
+        DWM_CORNERS_STATE.store(DWM_CORNERS_UNSUPPORTED, Ordering::Release);
+    }
+    unsafe {
+        apply_round_rect_region_fallback(window, hwnd.0);
+    }
+}
+
+pub fn rounded_window_corner_key(window: &WebviewWindow) -> Option<isize> {
+    window.hwnd().ok().map(|hwnd| hwnd.0 as isize)
+}
+
+pub fn clear_rounded_window_corner_cache(window_key: Option<isize>) {
+    if let Some(key) = window_key {
+        if let Ok(mut map) = applied_round_regions_map().lock() {
+            map.remove(&key);
         }
     }
 }

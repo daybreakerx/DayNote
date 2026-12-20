@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::window::Color;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WindowEvent};
 
 use crate::commands::AppState;
 use crate::dock::{read_window_and_work_area, DockManager};
@@ -270,6 +270,18 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
 
     crate::platform::apply_rounded_window_corners(&window);
+
+    let corner_key = crate::platform::rounded_window_corner_key(&window);
+    let event_window = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            crate::platform::apply_rounded_window_corners(&event_window);
+        }
+        WindowEvent::Destroyed => {
+            crate::platform::clear_rounded_window_corner_cache(corner_key);
+        }
+        _ => {}
+    });
 
     if let Some((work_rect, scale)) = active_work_area {
         let safe_scale = if scale.is_finite() && scale > 0.1 {

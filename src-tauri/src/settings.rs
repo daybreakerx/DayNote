@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use daynote_core::NoteColor;
 use serde::{Deserialize, Serialize};
 use tauri::window::Color;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WindowEvent};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_autostart::ManagerExt;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -265,8 +265,16 @@ fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, contents.as_bytes()).map_err(|e| e.to_string())?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings.json");
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", &nonce[..8]));
+    if let Err(err) = fs::write(&tmp_path, contents.as_bytes()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
     let mut last_error = None;
     for attempt in 0..3 {
         match fs::rename(&tmp_path, path) {
@@ -453,13 +461,9 @@ impl SettingsManager {
         width: u32,
     ) -> Result<SettingsSnapshot, String> {
         let clamped = clamp_dock_peek_width(width);
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.dock_peek_width = Some(clamped);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.dock_peek_width = Some(clamped);
+        })?;
 
         if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
             dock.set_peek_strip_logical(app, clamped as f64);
@@ -476,13 +480,9 @@ impl SettingsManager {
         length: u32,
     ) -> Result<SettingsSnapshot, String> {
         let clamped = clamp_dock_handle_length(length);
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.dock_handle_length = Some(clamped);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.dock_handle_length = Some(clamped);
+        })?;
 
         if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
             dock.set_handle_length(app, clamped as f64);
@@ -498,13 +498,9 @@ impl SettingsManager {
         app: &AppHandle,
         color: NoteColor,
     ) -> Result<SettingsSnapshot, String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.default_note_color = Some(color);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.default_note_color = Some(color);
+        })?;
 
         let snapshot = self.snapshot(app);
         let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
@@ -516,13 +512,9 @@ impl SettingsManager {
         app: &AppHandle,
         mode: NewNoteMode,
     ) -> Result<SettingsSnapshot, String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.new_note_mode = Some(mode);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.new_note_mode = Some(mode);
+        })?;
 
         let snapshot = self.snapshot(app);
         let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
@@ -545,10 +537,15 @@ impl SettingsManager {
         )
     }
 
-    fn save_config(&self, next: PersistedSettings) -> Result<(), String> {
+    fn mutate_config<F>(&self, update: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut PersistedSettings),
+    {
+        let mut guard = self.config.lock().map_err(|e| e.to_string())?;
+        let mut next = guard.clone();
+        update(&mut next);
         let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         atomic_write_text(&self.settings_path, &json)?;
-        let mut guard = self.config.lock().map_err(|e| e.to_string())?;
         *guard = next;
         Ok(())
     }
@@ -563,23 +560,15 @@ impl SettingsManager {
                 Some(trimmed.to_string())
             }
         });
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.notes_dir = normalized;
-        self.save_config(next)
+        self.mutate_config(|next| {
+            next.notes_dir = normalized;
+        })
     }
 
     fn save_shortcuts_setting(&self, shortcuts: ShortcutConfig) -> Result<(), String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.shortcuts = shortcuts;
-        self.save_config(next)
+        self.mutate_config(|next| {
+            next.shortcuts = shortcuts;
+        })
     }
 
     pub fn snapshot(&self, app: &AppHandle) -> SettingsSnapshot {
@@ -661,9 +650,9 @@ impl SettingsManager {
 
     pub fn set_autostart_enabled(&self, app: &AppHandle, enabled: bool) -> Result<(), String> {
         if self.dev_isolated {
-            let mut next = self.config.lock().map_err(|e| e.to_string())?.clone();
-            next.dev_autostart_enabled = Some(enabled);
-            return self.save_config(next);
+            return self.mutate_config(|next| {
+                next.dev_autostart_enabled = Some(enabled);
+            });
         }
         if crate::platform::is_packaged_msix() {
             // MSIX packaged apps must not write the virtualized Run registry key.
@@ -980,6 +969,19 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
 
     crate::platform::apply_rounded_window_corners(&window);
+
+    let corner_key = crate::platform::rounded_window_corner_key(&window);
+    let event_window = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            crate::platform::apply_rounded_window_corners(&event_window);
+        }
+        WindowEvent::Destroyed => {
+            crate::platform::clear_rounded_window_corner_cache(corner_key);
+        }
+        _ => {}
+    });
+
     Ok(())
 }
 

@@ -576,6 +576,8 @@ fn open_host_window(
     let event_app = app.clone();
     let event_label = label.clone();
     let event_registry = registry.clone();
+    let corner_key = platform::rounded_window_corner_key(&window);
+    let event_window = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Focused(true) => {
             dock_manager.on_window_focused(&event_app, &event_label);
@@ -584,10 +586,14 @@ fn open_host_window(
         WindowEvent::Moved(pos) => {
             dock_manager.on_window_moved(&event_label, *pos);
         }
-        WindowEvent::Resized(_) => {
-            dock_manager.on_window_resized(&event_label);
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            platform::apply_rounded_window_corners(&event_window);
+            if matches!(event, WindowEvent::Resized(_)) {
+                dock_manager.on_window_resized(&event_label);
+            }
         }
         WindowEvent::Destroyed => {
+            platform::clear_rounded_window_corner_cache(corner_key);
             event_registry.remove(&event_label);
             dock_manager.unregister_window_and_rebalance(&event_app, &event_label);
             crate::cheatsheet::on_note_window_destroyed(&event_app, &event_label);

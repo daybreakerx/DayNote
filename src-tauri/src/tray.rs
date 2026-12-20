@@ -442,8 +442,16 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
     platform::apply_rounded_window_corners(&window);
 
     let blur_app = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
+    let corner_key = platform::rounded_window_corner_key(&window);
+    let event_window = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            platform::apply_rounded_window_corners(&event_window);
+        }
+        WindowEvent::Destroyed => {
+            platform::clear_rounded_window_corner_cache(corner_key);
+        }
+        WindowEvent::Focused(false) => {
             let menu_visible = blur_app
                 .get_webview_window(TRAY_MENU_LABEL)
                 .and_then(|w| w.is_visible().ok())
@@ -454,6 +462,7 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
                 handle_tray_menu_blur(&blur_app);
             }
         }
+        _ => {}
     });
     Ok(())
 }
@@ -485,10 +494,19 @@ pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
     platform::apply_rounded_window_corners(&window);
 
     let blur_app = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
+    let corner_key = platform::rounded_window_corner_key(&window);
+    let event_window = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            platform::apply_rounded_window_corners(&event_window);
+        }
+        WindowEvent::Destroyed => {
+            platform::clear_rounded_window_corner_cache(corner_key);
+        }
+        WindowEvent::Focused(false) => {
             handle_tray_menu_blur(&blur_app);
         }
+        _ => {}
     });
     Ok(())
 }
