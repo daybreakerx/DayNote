@@ -67,6 +67,7 @@ import {
   computeOverflowBridge,
   computeOverflowPopoverLeft,
   computeTopTabLayout,
+  computeVisibleSlotsForNewTab,
 } from "../lib/tabLayout";
 import {
   HOVER_INTENT_CONSTANTS,
@@ -259,6 +260,10 @@ export function StickyNoteWindow({
   > | null>(null);
   const lastTypingAtRef = useRef(0);
   const visibleCountRef = useRef(1);
+  const headerContentWidthRef = useRef(headerContentWidth);
+  headerContentWidthRef.current = headerContentWidth;
+  const dockEdgeRef = useRef(dockEdge);
+  dockEdgeRef.current = dockEdge;
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
   const tabDragRef = useRef(tabDrag);
@@ -395,19 +400,6 @@ export function StickyNoteWindow({
     [clearOverflowCloseTimer, closeOverflow]
   );
 
-  const getHoverIntent = useCallback(() => {
-    if (!hoverIntentRef.current) {
-      hoverIntentRef.current = createHoverIntentController({
-        onTrigger: () => {
-          if (overflowModeRef.current !== "closed") return;
-          if (collapsedRef.current) return;
-          openOverflow("hover");
-        },
-      });
-    }
-    return hoverIntentRef.current;
-  }, [openOverflow]);
-
   const isOverflowHoverMuted = useCallback((buttons: number) => {
     if (collapsedRef.current) return true;
     if (typeof document !== "undefined" && !document.hasFocus()) return true;
@@ -426,6 +418,19 @@ export function StickyNoteWindow({
     if (now < overflowCooldownUntilRef.current) return true;
     return false;
   }, []);
+
+  const getHoverIntent = useCallback(() => {
+    if (!hoverIntentRef.current) {
+      hoverIntentRef.current = createHoverIntentController({
+        onTrigger: () => {
+          if (overflowModeRef.current !== "closed") return;
+          if (isOverflowHoverMuted(0)) return;
+          openOverflow("hover");
+        },
+      });
+    }
+    return hoverIntentRef.current;
+  }, [isOverflowHoverMuted, openOverflow]);
 
   const handleOverflowPointerEnter = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -499,12 +504,12 @@ export function StickyNoteWindow({
           { maxReachedY, leaveAt },
           Date.now()
         );
-        if (result.zone === "inside") {
+        if (result.zone === "advancing") {
           maxReachedY = result.nextMaxReachedY;
           scheduleOverflowClose(HOVER_INTENT_CONSTANTS.TRIANGLE_HOLD_MS);
-        } else if (result.zone === "expired") {
-          finishCleanup();
-          scheduleOverflowClose(HOVER_INTENT_CONSTANTS.TRIANGLE_LEAVE_GRACE_MS);
+        } else if (result.zone === "holding") {
+          // Stay inside the triangle without resetting the close timer so high-frequency
+          // diagonal pointer moves are not falsely rejected while jitter cannot stall closing.
         } else {
           finishCleanup();
           scheduleOverflowClose(HOVER_INTENT_CONSTANTS.TRIANGLE_LEAVE_GRACE_MS);
@@ -597,16 +602,20 @@ export function StickyNoteWindow({
           bridgeWidth: 0,
         });
       } else {
+        const popoverWidth = Math.min(
+          OVERFLOW_POPOVER_WIDTH_PX,
+          Math.max(120, headerRect.width - 16)
+        );
         const left = computeOverflowPopoverLeft(
           anchorLeft,
           headerRect.width,
-          OVERFLOW_POPOVER_WIDTH_PX
+          popoverWidth
         );
         const bridge = computeOverflowBridge(
           anchorLeft,
           btnRect.width,
           left,
-          OVERFLOW_POPOVER_WIDTH_PX
+          popoverWidth
         );
         setOverflowPos({
           left,
@@ -621,9 +630,10 @@ export function StickyNoteWindow({
     return () => window.cancelAnimationFrame(raf);
   }, [overflowOpen, overflowTabs.length, headerContentWidth, collapsed, topTabLayout]);
 
-  // Close hover-opened overflow when the window loses focus.
+  // Close hover-opened overflow and cancel pending hover intent when the window loses focus.
   useEffect(() => {
     const onBlur = () => {
+      hoverIntentRef.current?.cancel();
       if (overflowModeRef.current === "hover") {
         closeOverflow(false);
       }
@@ -796,10 +806,16 @@ export function StickyNoteWindow({
     resetDeleteConfirm();
     flushContentSave();
     try {
+      const nextVisibleSlots = computeVisibleSlotsForNewTab({
+        tabs: tabsRef.current,
+        headerContentWidth: headerContentWidthRef.current,
+        docked: dockEdgeRef.current !== null,
+        newTabColor: note.meta.color,
+      });
       const payload = await noteBridge.createTabInWindow(
         effectiveWindowLabel,
         note.meta.color,
-        visibleCountRef.current
+        nextVisibleSlots
       );
       applyWindowTabsPayload(payload);
       void refreshNoteTitles();
@@ -1399,6 +1415,7 @@ export function StickyNoteWindow({
   }, [editingTitle]);
 
   const beginTitleEdit = useCallback(() => {
+    hoverIntentRef.current?.cancel();
     titleEditingRef.current = true;
     setTitleDraft(note.meta.title);
     setEditingTitle(true);
@@ -2277,7 +2294,7 @@ export function StickyNoteWindow({
 
             <div
               data-tauri-drag-region
-              className="min-w-[6px] flex-[0.2_1_6px] self-stretch"
+              className="min-w-[6px] flex-1 self-stretch"
             />
           </div>
         ) : (

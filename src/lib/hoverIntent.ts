@@ -59,14 +59,16 @@ export function buildSafeTriangle(
 }
 
 export interface SafeTriangleMoveResult {
-  zone: "inside" | "outside" | "expired";
+  zone: "advancing" | "holding" | "outside" | "expired";
   nextMaxReachedY: number;
 }
 
 /**
  * Evaluates a pointer move while waiting for the cursor to reach the popover.
- * Inside requires the point to be within the triangle AND strictly moving
- * downward, within the total max grace window.
+ * - `expired`: exceeded the total max grace window.
+ * - `outside`: cursor left the safe triangle corridor.
+ * - `advancing`: inside the triangle and moving strictly downward (extends hold timer).
+ * - `holding`: inside the triangle with micro-step / sideways motion (keep listening, do not extend timer).
  */
 export function evaluateSafeTriangleMove(
   point: Point,
@@ -78,13 +80,13 @@ export function evaluateSafeTriangleMove(
   if (now - state.leaveAt > maxMs) {
     return { zone: "expired", nextMaxReachedY: state.maxReachedY };
   }
-  const inside =
-    isPointInTriangle(point, triangle.p0, triangle.a, triangle.b) &&
-    point.y > state.maxReachedY + 1;
-  if (!inside) {
+  if (!isPointInTriangle(point, triangle.p0, triangle.a, triangle.b)) {
     return { zone: "outside", nextMaxReachedY: state.maxReachedY };
   }
-  return { zone: "inside", nextMaxReachedY: point.y };
+  if (point.y > state.maxReachedY + 1) {
+    return { zone: "advancing", nextMaxReachedY: point.y };
+  }
+  return { zone: "holding", nextMaxReachedY: state.maxReachedY };
 }
 
 export interface HoverIntentOptions {

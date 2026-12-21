@@ -385,6 +385,34 @@ export function computeTopTabLayout(input: TopTabLayoutInput): TopTabLayoutResul
 }
 
 /**
+ * Predicts how many top tab slots will be visible after appending a new tab,
+ * so single-tab or wide-window tab creation keeps natural append ordering
+ * instead of prematurely promoting the new tab into an older slot count.
+ */
+export function computeVisibleSlotsForNewTab(
+  input: Omit<TopTabLayoutInput, "activeTabId"> & {
+    newTabTitle?: string;
+    newTabColor?: TabSummary["color"];
+  }
+): number {
+  const pendingId = "__daynote_pending_new_tab__";
+  const nextTabs: TabSummary[] = [
+    ...input.tabs,
+    {
+      id: pendingId,
+      title: input.newTabTitle ?? "便签 99",
+      color: input.newTabColor ?? "yellow",
+    },
+  ];
+  return computeTopTabLayout({
+    ...input,
+    tabs: nextTabs,
+    activeTabId: pendingId,
+    editingTitle: false,
+  }).visibleCount;
+}
+
+/**
  * Computes the left offset (relative to the header) for the expanded overflow
  * popover anchored under the `+N` button, clamped inside the header bounds.
  */

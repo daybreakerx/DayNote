@@ -37,34 +37,35 @@ describe("safe triangle evaluation", () => {
     expect(triangle.b).toEqual({ x: 170, y: 200 });
   });
 
-  it("treats downward movement inside the triangle as inside", () => {
+  it("treats downward movement inside the triangle as advancing", () => {
     const result = evaluateSafeTriangleMove(
       { x: 100, y: 70 },
       triangle,
       { maxReachedY: 60, leaveAt: 1000 },
       1100
     );
-    expect(result.zone).toBe("inside");
+    expect(result.zone).toBe("advancing");
     expect(result.nextMaxReachedY).toBe(70);
   });
 
-  it("rejects sideways or upward movement (strict downward progress)", () => {
-    expect(
-      evaluateSafeTriangleMove(
-        { x: 100, y: 61 },
-        triangle,
-        { maxReachedY: 60, leaveAt: 1000 },
-        1100
-      ).zone
-    ).toBe("outside");
-    expect(
-      evaluateSafeTriangleMove(
-        { x: 100, y: 50 },
-        triangle,
-        { maxReachedY: 60, leaveAt: 1000 },
-        1100
-      ).zone
-    ).toBe("outside");
+  it("treats micro-step or sideways movement inside the triangle as holding", () => {
+    const micro = evaluateSafeTriangleMove(
+      { x: 101, y: 60.5 },
+      triangle,
+      { maxReachedY: 60, leaveAt: 1000 },
+      1100
+    );
+    expect(micro.zone).toBe("holding");
+    expect(micro.nextMaxReachedY).toBe(60);
+
+    const slightUp = evaluateSafeTriangleMove(
+      { x: 100, y: 50 },
+      triangle,
+      { maxReachedY: 60, leaveAt: 1000 },
+      1100
+    );
+    expect(slightUp.zone).toBe("holding");
+    expect(slightUp.nextMaxReachedY).toBe(60);
   });
 
   it("rejects points outside the triangle", () => {

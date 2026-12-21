@@ -7,6 +7,7 @@ import {
   computeOverflowBridge,
   computeOverflowPopoverLeft,
   computeTopTabLayout,
+  computeVisibleSlotsForNewTab,
   measureTabTitleWidth,
 } from "./tabLayout";
 
@@ -366,5 +367,37 @@ describe("measureTabTitleWidth", () => {
     expect(short).toBeGreaterThan(0);
     expect(long).toBeGreaterThan(short);
     expect(bold).toBeGreaterThanOrEqual(short);
+  });
+});
+
+describe("computeVisibleSlotsForNewTab", () => {
+  it("returns 2 when growing a single note into two tabs", () => {
+    const slots = computeVisibleSlotsForNewTab({
+      tabs: makeTabs(["项目需求池"]),
+      headerContentWidth: headerWidthForWindow(320),
+      docked: false,
+      measureText: measure,
+    });
+    expect(slots).toBe(2);
+  });
+
+  it("predicts 3 slots on a wide window when adding a 3rd tab", () => {
+    const slots = computeVisibleSlotsForNewTab({
+      tabs: makeTabs(["项目需求池", "待办"]),
+      headerContentWidth: headerWidthForWindow(680),
+      docked: false,
+      measureText: measure,
+    });
+    expect(slots).toBe(3);
+  });
+
+  it("keeps 2 slots on a narrow 320px window when adding a 3rd tab", () => {
+    const slots = computeVisibleSlotsForNewTab({
+      tabs: makeTabs(["项目需求池", "待办"]),
+      headerContentWidth: headerWidthForWindow(320),
+      docked: false,
+      measureText: measure,
+    });
+    expect(slots).toBe(2);
   });
 });
