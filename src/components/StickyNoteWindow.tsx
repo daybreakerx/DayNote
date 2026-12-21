@@ -264,6 +264,8 @@ export function StickyNoteWindow({
   headerContentWidthRef.current = headerContentWidth;
   const dockEdgeRef = useRef(dockEdge);
   dockEdgeRef.current = dockEdge;
+  const dockVisualStateRef = useRef(dockVisualState);
+  dockVisualStateRef.current = dockVisualState;
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
   const tabDragRef = useRef(tabDrag);
@@ -402,7 +404,7 @@ export function StickyNoteWindow({
 
   const isOverflowHoverMuted = useCallback((buttons: number) => {
     if (collapsedRef.current) return true;
-    if (typeof document !== "undefined" && !document.hasFocus()) return true;
+    if (dockVisualStateRef.current === "hidden") return true;
     if (
       titleEditingRef.current ||
       menuOpenRef.current ||
@@ -563,12 +565,15 @@ export function StickyNoteWindow({
     }
   }, [closeOverflow, openOverflow, resetDeleteConfirm]);
 
-  // Never leave the overflow state "open" when there is nothing to overflow.
+  // Never leave the overflow state "open" when there is nothing to overflow or the docked window hides.
   useEffect(() => {
-    if (overflowTabs.length === 0 && overflowModeRef.current !== "closed") {
+    if (
+      (overflowTabs.length === 0 || dockVisualState === "hidden") &&
+      overflowModeRef.current !== "closed"
+    ) {
       closeOverflow(false);
     }
-  }, [overflowTabs.length, closeOverflow]);
+  }, [overflowTabs.length, dockVisualState, closeOverflow]);
 
   // Position the overflow popover relative to the `+N` button, keeping it in sync on resize/tab changes.
   useLayoutEffect(() => {
