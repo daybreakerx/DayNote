@@ -21,6 +21,8 @@ interface TooltipProps {
   delayMs?: number;
   disabled?: boolean;
   wrapperClassName?: string;
+  shrinkable?: boolean;
+  canOpen?: () => boolean;
   children: ReactNode;
 }
 
@@ -47,6 +49,8 @@ export function Tooltip({
   delayMs = 260,
   disabled = false,
   wrapperClassName,
+  shrinkable = false,
+  canOpen,
   children,
 }: TooltipProps) {
   const [open, setOpen] = useState(false);
@@ -58,6 +62,8 @@ export function Tooltip({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativeShownRef = useRef(false);
   const showTokenRef = useRef(0);
+  const canOpenRef = useRef(canOpen);
+  canOpenRef.current = canOpen;
   const tooltipId = useId();
 
   const clearTimer = useCallback(() => {
@@ -74,6 +80,7 @@ export function Tooltip({
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
       if (showTokenRef.current !== token) return;
+      if (canOpenRef.current && !canOpenRef.current()) return;
 
       const triggerEl = triggerRef.current;
       if (canUseNativeTooltip() && triggerEl) {
@@ -271,7 +278,9 @@ export function Tooltip({
   return (
     <span
       ref={triggerRef}
-      className={`relative inline-flex shrink-0 ${wrapperClassName ?? ""}`.trim()}
+      className={`relative inline-flex ${
+        shrinkable ? "min-w-0 flex-1 shrink" : "shrink-0"
+      } ${wrapperClassName ?? ""}`.trim()}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocus={show}

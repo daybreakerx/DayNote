@@ -627,6 +627,7 @@ pub async fn create_tab_in_window(
     app: AppHandle,
     window_label: String,
     color: Option<NoteColor>,
+    visible_slots: Option<usize>,
 ) -> Result<WindowTabsPayload, String> {
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -657,7 +658,12 @@ pub async fn create_tab_in_window(
                 WindowHost::Group(gid) => gid.clone(),
             };
             store
-                .merge_into_group(&target_id, &[note.meta.id.clone()], Some(&note.meta.id))
+                .merge_into_group_with_slots(
+                    &target_id,
+                    &[note.meta.id.clone()],
+                    Some(&note.meta.id),
+                    visible_slots,
+                )
                 .map_err(|e| e.to_string())?
         };
 
@@ -677,6 +683,7 @@ pub async fn switch_window_tab(
     app: AppHandle,
     window_label: String,
     note_id: String,
+    visible_slots: Option<usize>,
 ) -> Result<WindowTabsPayload, String> {
     let label = resolve_window_label(&app, &window_label)
         .ok_or_else(|| format!("window not registered: {window_label}"))?;
@@ -689,7 +696,7 @@ pub async fn switch_window_tab(
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let updated = store
-            .activate_group_tab(&group_id, &note_id)
+            .activate_group_tab_with_slots(&group_id, &note_id, visible_slots)
             .map_err(|e| e.to_string())?;
         registry.set_group_members(&updated.id, updated.note_ids);
         watcher::mark_internal_write(&app);

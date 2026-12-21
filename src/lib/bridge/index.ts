@@ -114,6 +114,31 @@ interface MockWindowState {
 
 const mockWindowStates = new Map<string, MockWindowState>();
 
+function promoteMockTabIntoVisibleSlots(
+  tabIds: string[],
+  currentActive: string,
+  targetId: string,
+  visibleSlots: number
+): void {
+  const slots = Math.max(1, Math.floor(visibleSlots));
+  const pos = tabIds.indexOf(targetId);
+  if (pos < 0) return;
+  if (slots >= tabIds.length || pos < slots) return;
+  const [target] = tabIds.splice(pos, 1);
+  if (slots === 1) {
+    tabIds.unshift(target);
+    return;
+  }
+  const lastSlot = slots - 1;
+  if (tabIds[lastSlot] === currentActive) {
+    const [displaced] = tabIds.splice(lastSlot - 1, 1);
+    tabIds.splice(lastSlot - 1, 0, target);
+    tabIds.splice(slots, 0, displaced);
+  } else {
+    tabIds.splice(lastSlot, 0, target);
+  }
+}
+
 // Module-scoped cache so React 19 <StrictMode> double-invocations of useState initializers
 // within the same document lifecycle receive the exact same consumed payload, while a true
 // reload (F5 / Ctrl+R) resets this module variable and falls back to `sessionStorage`.
@@ -692,18 +717,29 @@ export const noteBridge = {
 
   async createTabInWindow(
     windowLabel: string,
-    color?: NoteColor
+    color?: NoteColor,
+    visibleSlots?: number
   ): Promise<WindowTabsPayload> {
     if (isTauriRuntime()) {
       return invoke<WindowTabsPayload>("create_tab_in_window", {
         windowLabel,
         color: color ?? null,
+        visibleSlots: visibleSlots ?? null,
       });
     }
     const created = await this.createNote({ color });
     const state = getOrInitMockWindowState(windowLabel);
+    const prevActive = state.activeNoteId;
     if (!state.tabIds.includes(created.meta.id)) {
       state.tabIds = [...state.tabIds, created.meta.id];
+    }
+    if (visibleSlots !== undefined) {
+      promoteMockTabIntoVisibleSlots(
+        state.tabIds,
+        prevActive,
+        created.meta.id,
+        visibleSlots
+      );
     }
     state.activeNoteId = created.meta.id;
     state.groupId = state.tabIds.length >= 2 ? (state.groupId ?? `mock-group-${windowLabel}`) : null;
@@ -714,16 +750,27 @@ export const noteBridge = {
 
   async switchWindowTab(
     windowLabel: string,
-    noteId: string
+    noteId: string,
+    visibleSlots?: number
   ): Promise<WindowTabsPayload> {
     if (isTauriRuntime()) {
       return invoke<WindowTabsPayload>("switch_window_tab", {
         windowLabel,
         noteId,
+        visibleSlots: visibleSlots ?? null,
       });
     }
     const state = getOrInitMockWindowState(windowLabel);
     if (state.tabIds.includes(noteId)) {
+      const prevActive = state.activeNoteId;
+      if (visibleSlots !== undefined) {
+        promoteMockTabIntoVisibleSlots(
+          state.tabIds,
+          prevActive,
+          noteId,
+          visibleSlots
+        );
+      }
       state.activeNoteId = noteId;
     }
     const payload = buildMockWindowTabsPayload(windowLabel);

@@ -1599,7 +1599,7 @@ fn tab_group_merge_standalone_and_additional_notes() {
     );
     assert_eq!(g2.active_note_id, a.meta.id);
 
-    // Merge 4th note D by passing member note B's id and activating D (promotes D into top 2 beside A).
+    // Merge 4th note D by passing member note B's id and activating D: keeps natural append order.
     let g3 = store
         .merge_into_group(&b.meta.id, std::slice::from_ref(&d.meta.id), Some(&d.meta.id))
         .unwrap();
@@ -1607,6 +1607,22 @@ fn tab_group_merge_standalone_and_additional_notes() {
     assert_eq!(g3.active_note_id, d.meta.id);
     assert_eq!(
         g3.note_ids,
+        vec![
+            a.meta.id.clone(),
+            b.meta.id.clone(),
+            c.meta.id.clone(),
+            d.meta.id.clone(),
+        ]
+    );
+
+    // With explicit visible_slots = Some(2), activating overflow D promotes it into the visible slots.
+    let g3b = store
+        .merge_into_group_with_slots(&g1.id, &[], Some(&d.meta.id), Some(2))
+        .unwrap();
+    assert_eq!(g3b.id, g1.id);
+    assert_eq!(g3b.active_note_id, d.meta.id);
+    assert_eq!(
+        g3b.note_ids,
         vec![
             a.meta.id.clone(),
             d.meta.id.clone(),
@@ -1620,10 +1636,10 @@ fn tab_group_merge_standalone_and_additional_notes() {
     let groups = reloaded.list_tab_groups().unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].id, g1.id);
-    assert_eq!(reloaded.get_tab_group(&g1.id).unwrap(), g3);
+    assert_eq!(reloaded.get_tab_group(&g1.id).unwrap(), g3b);
     assert_eq!(
         reloaded.find_group_for_note(&c.meta.id).unwrap(),
-        Some(g3.clone())
+        Some(g3b.clone())
     );
 
     // Markdown files remain pure and untouched.
@@ -1692,29 +1708,67 @@ fn tab_group_activate_promotes_overflow_and_reorder_validates() {
     );
     assert_eq!(group.active_note_id, a.meta.id);
 
-    // Activating index 1 (B) keeps order unchanged.
-    let after_b = store.activate_group_tab(&group.id, &b.meta.id).unwrap();
+    // Activating index 1 (B) with 2 visible slots keeps order unchanged.
+    let after_b = store
+        .activate_group_tab_with_slots(&group.id, &b.meta.id, Some(2))
+        .unwrap();
     assert_eq!(
         after_b.note_ids,
         vec![a.meta.id.clone(), b.meta.id.clone(), c.meta.id.clone(), d.meta.id.clone()]
     );
     assert_eq!(after_b.active_note_id, b.meta.id);
 
-    // Activating overflow C (index 2) while active B is at slot 1 puts C at slot 0, keeps B at slot 1.
-    let after_c = store.activate_group_tab(&group.id, &c.meta.id).unwrap();
+    // Activating overflow C (index 2) with 2 slots while active B is at slot 1 puts C at slot 0, keeps B at slot 1.
+    let after_c = store
+        .activate_group_tab_with_slots(&group.id, &c.meta.id, Some(2))
+        .unwrap();
     assert_eq!(
         after_c.note_ids,
         vec![c.meta.id.clone(), b.meta.id.clone(), a.meta.id.clone(), d.meta.id.clone()]
     );
     assert_eq!(after_c.active_note_id, c.meta.id);
 
-    // Activating overflow D (index 3) while active C is at slot 0 puts D at slot 1, keeps C at slot 0.
-    let after_d = store.activate_group_tab(&group.id, &d.meta.id).unwrap();
+    // Activating overflow D (index 3) with 2 slots while active C is at slot 0 puts D at slot 1, keeps C at slot 0.
+    let after_d = store
+        .activate_group_tab_with_slots(&group.id, &d.meta.id, Some(2))
+        .unwrap();
     assert_eq!(
         after_d.note_ids,
         vec![c.meta.id.clone(), d.meta.id.clone(), b.meta.id.clone(), a.meta.id.clone()]
     );
     assert_eq!(after_d.active_note_id, d.meta.id);
+
+    // Default activation without visible slots only updates active_note_id and never reorders.
+    let after_none = store.activate_group_tab(&group.id, &b.meta.id).unwrap();
+    assert_eq!(
+        after_none.note_ids,
+        vec![c.meta.id.clone(), d.meta.id.clone(), b.meta.id.clone(), a.meta.id.clone()]
+    );
+    assert_eq!(after_none.active_note_id, b.meta.id);
+
+    // Activating index 2/3 with 4 visible slots leaves order untouched.
+    let after_slots4 = store
+        .activate_group_tab_with_slots(&group.id, &a.meta.id, Some(4))
+        .unwrap();
+    assert_eq!(
+        after_slots4.note_ids,
+        vec![c.meta.id.clone(), d.meta.id.clone(), b.meta.id.clone(), a.meta.id.clone()]
+    );
+    assert_eq!(after_slots4.active_note_id, a.meta.id);
+
+    // Re-activate B (slot 2, still inside 3 slots) then activate overflow A (index 3) with 3 slots:
+    // A promotes to slot 1 and the previously active B stays visible at slot 2.
+    store
+        .activate_group_tab_with_slots(&group.id, &b.meta.id, Some(3))
+        .unwrap();
+    let after_slots3 = store
+        .activate_group_tab_with_slots(&group.id, &a.meta.id, Some(3))
+        .unwrap();
+    assert_eq!(
+        after_slots3.note_ids,
+        vec![c.meta.id.clone(), a.meta.id.clone(), b.meta.id.clone(), d.meta.id.clone()]
+    );
+    assert_eq!(after_slots3.active_note_id, a.meta.id);
 
     // Reorder: rejects missing/duplicate/unknown ids.
     assert!(store
@@ -1727,29 +1781,29 @@ fn tab_group_activate_promotes_overflow_and_reorder_validates() {
         )
         .is_err());
 
-    // Valid reorder keeping active D in top 2.
+    // Valid reorder keeping active A in top 2.
     let reordered1 = store
         .reorder_group_tabs(
             &group.id,
-            &[d.meta.id.clone(), c.meta.id.clone(), a.meta.id.clone(), b.meta.id.clone()],
+            &[a.meta.id.clone(), c.meta.id.clone(), b.meta.id.clone(), d.meta.id.clone()],
         )
         .unwrap();
     assert_eq!(
         reordered1.note_ids,
-        vec![d.meta.id.clone(), c.meta.id.clone(), a.meta.id.clone(), b.meta.id.clone()]
+        vec![a.meta.id.clone(), c.meta.id.clone(), b.meta.id.clone(), d.meta.id.clone()]
     );
-    assert_eq!(reordered1.active_note_id, d.meta.id);
+    assert_eq!(reordered1.active_note_id, a.meta.id);
 
-    // Valid reorder moving active D out of top 2 keeps user-explicit order and ensures active is in top 2.
+    // Valid reorder moving active A to index 3 keeps user-explicit order and preserves active_note_id.
     let reordered2 = store
         .reorder_group_tabs(
             &group.id,
-            &[a.meta.id.clone(), b.meta.id.clone(), c.meta.id.clone(), d.meta.id.clone()],
+            &[c.meta.id.clone(), b.meta.id.clone(), d.meta.id.clone(), a.meta.id.clone()],
         )
         .unwrap();
     assert_eq!(
         reordered2.note_ids,
-        vec![a.meta.id.clone(), b.meta.id.clone(), c.meta.id.clone(), d.meta.id.clone()]
+        vec![c.meta.id.clone(), b.meta.id.clone(), d.meta.id.clone(), a.meta.id.clone()]
     );
     assert_eq!(reordered2.active_note_id, a.meta.id);
 }

@@ -1086,6 +1086,21 @@ impl NoteStore {
         source_note_ids: &[String],
         activate_note_id: Option<&str>,
     ) -> Result<TabGroupMeta, CoreError> {
+        self.merge_into_group_with_slots(
+            target_note_or_group_id,
+            source_note_ids,
+            activate_note_id,
+            None,
+        )
+    }
+
+    pub fn merge_into_group_with_slots(
+        &self,
+        target_note_or_group_id: &str,
+        source_note_ids: &[String],
+        activate_note_id: Option<&str>,
+        visible_slots: Option<usize>,
+    ) -> Result<TabGroupMeta, CoreError> {
         validate_note_id(target_note_or_group_id)?;
         for src_id in source_note_ids {
             validate_note_id(src_id)?;
@@ -1176,7 +1191,14 @@ impl NoteStore {
                 return Err(CoreError::NotFound(active_id.to_string()));
             }
             let prev_active = target_group.active_note_id.clone();
-            promote_tab_into_top_two(&mut target_group.note_ids, &prev_active, active_id);
+            if let Some(slots) = visible_slots {
+                promote_tab_into_visible_slots(
+                    &mut target_group.note_ids,
+                    &prev_active,
+                    active_id,
+                    slots,
+                );
+            }
             target_group.active_note_id = active_id.to_string();
         }
         target_group.updated_at = now;
@@ -1193,6 +1215,15 @@ impl NoteStore {
         group_id: &str,
         note_id: &str,
     ) -> Result<TabGroupMeta, CoreError> {
+        self.activate_group_tab_with_slots(group_id, note_id, None)
+    }
+
+    pub fn activate_group_tab_with_slots(
+        &self,
+        group_id: &str,
+        note_id: &str,
+        visible_slots: Option<usize>,
+    ) -> Result<TabGroupMeta, CoreError> {
         validate_note_id(group_id)?;
         validate_note_id(note_id)?;
         self.sync_directory()?;
@@ -1202,7 +1233,14 @@ impl NoteStore {
             return Err(CoreError::NotFound(note_id.to_string()));
         }
         let prev_active = doc.groups[pos].active_note_id.clone();
-        promote_tab_into_top_two(&mut doc.groups[pos].note_ids, &prev_active, note_id);
+        if let Some(slots) = visible_slots {
+            promote_tab_into_visible_slots(
+                &mut doc.groups[pos].note_ids,
+                &prev_active,
+                note_id,
+                slots,
+            );
+        }
         doc.groups[pos].active_note_id = note_id.to_string();
         doc.groups[pos].updated_at = Utc::now();
         let updated = doc.groups[pos].clone();
@@ -1240,7 +1278,7 @@ impl NoteStore {
             .note_ids
             .iter()
             .position(|id| id == &doc.groups[pos].active_note_id);
-        if active_pos.is_none_or(|idx| idx >= 2) {
+        if active_pos.is_none() {
             doc.groups[pos].active_note_id = doc.groups[pos].note_ids[0].clone();
         }
         doc.groups[pos].updated_at = Utc::now();
@@ -1395,8 +1433,6 @@ impl NoteStore {
                 if !group.note_ids.iter().any(|id| id == &active_note_id) {
                     return Err(CoreError::NotFound(active_note_id));
                 }
-                let prev_active = group.active_note_id.clone();
-                promote_tab_into_top_two(&mut group.note_ids, &prev_active, &active_note_id);
                 group.active_note_id = active_note_id;
             }
             group.updated_at = Utc::now();
@@ -1693,31 +1729,48 @@ fn apply_group_state_to_note(group: &TabGroupMeta, meta: &mut NoteMeta) {
     meta.dock_edge = group.dock_edge;
 }
 
-/// Ensures `target_id` sits within the top-two visible tab slots (`0..2`).
+/// Ensures `target_id` sits within the visible tab slots (`0..visible_slots`).
 ///
-/// - If `target_id` is already at index `0` or `1`, order is kept unchanged.
-/// - If `target_id` is in the overflow region (`>= 2`), it moves into slot `1`
-///   (or slot `0` when `current_active` occupies slot `1`), keeping the
-///   previously active tab visible right beside the newly selected tab.
+/// - If `target_id` is already inside the visible region, order is kept unchanged.
+/// - If `target_id` is in the overflow region (`>= slots`), it moves into the last
+///   visible slot (`slots - 1`); when `current_active` occupies that slot, it keeps
+///   the previously active tab visible right beside the newly selected tab.
+pub fn promote_tab_into_visible_slots(
+    note_ids: &mut Vec<String>,
+    current_active: &str,
+    target_id: &str,
+    visible_slots: usize,
+) {
+    let slots = visible_slots.max(1);
+    let Some(pos) = note_ids.iter().position(|id| id == target_id) else {
+        return;
+    };
+    if slots >= note_ids.len() || pos < slots {
+        return;
+    }
+    let target = note_ids.remove(pos);
+    if slots == 1 {
+        note_ids.insert(0, target);
+        return;
+    }
+    let last_slot = slots - 1;
+    if note_ids.get(last_slot).map(String::as_str) == Some(current_active) {
+        let displaced = note_ids.remove(last_slot - 1);
+        note_ids.insert(last_slot - 1, target);
+        note_ids.insert(slots, displaced);
+    } else {
+        note_ids.insert(last_slot, target);
+    }
+}
+
+/// Backwards-compatible wrapper around `promote_tab_into_visible_slots` for the
+/// legacy two-slot layout.
 pub fn promote_tab_into_top_two(
     note_ids: &mut Vec<String>,
     current_active: &str,
     target_id: &str,
 ) {
-    let Some(pos) = note_ids.iter().position(|id| id == target_id) else {
-        return;
-    };
-    if pos < 2 {
-        return;
-    }
-    let target = note_ids.remove(pos);
-    if note_ids.get(1).map(String::as_str) == Some(current_active) {
-        let displaced = note_ids.remove(0);
-        note_ids.insert(0, target);
-        note_ids.insert(2, displaced);
-    } else {
-        note_ids.insert(1, target);
-    }
+    promote_tab_into_visible_slots(note_ids, current_active, target_id, 2);
 }
 
 /// Enforces all tab-group invariants against `records`, dissolving 1-note groups
@@ -1766,19 +1819,6 @@ pub fn normalize_groups(records: &mut [NoteRecord], groups: &mut Vec<TabGroupMet
         if !group.note_ids.iter().any(|id| id == &group.active_note_id) {
             group.active_note_id = group.note_ids[0].clone();
             changed = true;
-        }
-
-        if let Some(active_pos) = group
-            .note_ids
-            .iter()
-            .position(|id| id == &group.active_note_id)
-        {
-            if active_pos >= 2 {
-                let active_id = group.active_note_id.clone();
-                let slot0 = group.note_ids[0].clone();
-                promote_tab_into_top_two(&mut group.note_ids, &slot0, &active_id);
-                changed = true;
-            }
         }
 
         for note_id in &group.note_ids {
