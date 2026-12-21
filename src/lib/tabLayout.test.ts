@@ -71,7 +71,7 @@ describe("computeTopTabLayout", () => {
     // Water-fill never shrinks a tab below its natural width and never exceeds the longest.
     for (const item of layout.visible) {
       expect(item.width).toBeGreaterThanOrEqual(Math.round(item.naturalWidth));
-      expect(item.width).toBeLessThanOrEqual(111);
+      expect(item.width).toBeLessThanOrEqual(118);
     }
   });
 
@@ -89,7 +89,7 @@ describe("computeTopTabLayout", () => {
     expect(TAB_LAYOUT_CONSTANTS.MAX_TAB_WIDTH_PX).toBe(152);
   });
 
-  it("shows 2 tabs + overflow in a default 320px undocked window", () => {
+  it("keeps only the active tab complete instead of cramping truncated tabs in a 320px window", () => {
     const tabs = makeTabs(SAMPLE_TITLES);
     const layout = computeTopTabLayout({
       tabs,
@@ -98,19 +98,30 @@ describe("computeTopTabLayout", () => {
       docked: false,
       measureText: measure,
     });
-    expect(layout.visible).toHaveLength(2);
-    expect(layout.visible.map((item) => item.tab.id)).toEqual(["t0", "t1"]);
-    expect(layout.overflow.map((item) => item.tab.id)).toEqual(["t2", "t3", "t4"]);
-    expect(layout.availForTabs).toBe(126);
-    const total = layout.visible.reduce((sum, item) => sum + item.width, 0);
-    expect(total).toBe(126);
-    // Active long title gets more width than the short second title.
-    expect(layout.visible[0].width).toBeGreaterThan(layout.visible[1].width);
-    expect(layout.visible[0].width).toBeGreaterThanOrEqual(68);
-    expect(layout.visible[1].width).toBeGreaterThanOrEqual(48);
+    expect(layout.visible).toHaveLength(1);
+    expect(layout.visible[0].tab.id).toBe("t0");
+    expect(layout.visible[0].width).toBeGreaterThanOrEqual(layout.visible[0].naturalWidth);
+    expect(layout.overflow.map((item) => item.tab.id)).toEqual(["t1", "t2", "t3", "t4"]);
+    expect(layout.availForTabs).toBe(130);
   });
 
-  it("still shows 2 tabs in a 320px docked window (extra Lock button budget)", () => {
+  it("shows 2 complete tabs instead of 3 truncated tabs in a ~385px window", () => {
+    const tabs = makeTabs(["新便签 1", "新便签 2", "新便签 3", "新便签 4"]);
+    const layout = computeTopTabLayout({
+      tabs,
+      activeTabId: "t0",
+      headerContentWidth: headerWidthForWindow(385),
+      docked: false,
+      measureText: measure,
+    });
+    expect(layout.visible).toHaveLength(2);
+    expect(layout.overflow).toHaveLength(2);
+    for (const item of layout.visible) {
+      expect(item.width).toBeGreaterThanOrEqual(item.naturalWidth);
+    }
+  });
+
+  it("keeps 1 complete active tab in a 320px docked window (extra Lock button budget)", () => {
     const tabs = makeTabs(SAMPLE_TITLES);
     const layout = computeTopTabLayout({
       tabs,
@@ -119,14 +130,10 @@ describe("computeTopTabLayout", () => {
       docked: true,
       measureText: measure,
     });
-    expect(layout.visible).toHaveLength(2);
-    expect(layout.availForTabs).toBe(102);
-    const total = layout.visible.reduce((sum, item) => sum + item.width, 0);
-    expect(total).toBeLessThanOrEqual(102);
-    // Extreme narrow fallback keeps the 32px floor.
-    for (const item of layout.visible) {
-      expect(item.width).toBeGreaterThanOrEqual(32);
-    }
+    expect(layout.visible).toHaveLength(1);
+    expect(layout.availForTabs).toBe(106);
+    expect(layout.visible[0].width).toBeLessThanOrEqual(106);
+    expect(layout.visible[0].width).toBeGreaterThanOrEqual(76);
   });
 
   it("degrades to 1 active tab + overflow in a 240px window", () => {
@@ -146,7 +153,7 @@ describe("computeTopTabLayout", () => {
     expect(layout.visible[0].width).toBeGreaterThanOrEqual(32);
   });
 
-  it("expands 4 tabs in a 500px window", () => {
+  it("expands 3 readable tabs in a 500px window instead of cramping 4", () => {
     const tabs = makeTabs(SAMPLE_TITLES);
     const layout = computeTopTabLayout({
       tabs,
@@ -155,11 +162,11 @@ describe("computeTopTabLayout", () => {
       docked: false,
       measureText: measure,
     });
-    expect(layout.visible).toHaveLength(4);
-    expect(layout.overflow.map((item) => item.slotNumber)).toEqual([5]);
-    expect(layout.availForTabs).toBe(298);
+    expect(layout.visible).toHaveLength(3);
+    expect(layout.overflow.map((item) => item.slotNumber)).toEqual([4, 5]);
+    expect(layout.availForTabs).toBe(302);
     const total = layout.visible.reduce((sum, item) => sum + item.width, 0);
-    expect(total).toBe(298);
+    expect(total).toBe(302);
   });
 
   it("projects an active overflow tab into the visible slice while keeping true slot numbers", () => {
@@ -167,7 +174,7 @@ describe("computeTopTabLayout", () => {
     const layout = computeTopTabLayout({
       tabs,
       activeTabId: "t3",
-      headerContentWidth: headerWidthForWindow(320),
+      headerContentWidth: headerWidthForWindow(400),
       docked: false,
       measureText: measure,
     });
@@ -183,14 +190,14 @@ describe("computeTopTabLayout", () => {
     const normal = computeTopTabLayout({
       tabs,
       activeTabId: "t0",
-      headerContentWidth: 306,
+      headerContentWidth: 380,
       docked: false,
       measureText: measure,
     });
     const editing = computeTopTabLayout({
       tabs,
       activeTabId: "t0",
-      headerContentWidth: 306,
+      headerContentWidth: 380,
       docked: false,
       editingTitle: true,
       measureText: measure,
@@ -204,12 +211,12 @@ describe("computeTopTabLayout", () => {
     let prev = computeTopTabLayout({
       tabs,
       activeTabId: "t0",
-      headerContentWidth: 300,
+      headerContentWidth: 345,
       docked: false,
       measureText: measure,
     });
     expect(prev.visible).toHaveLength(2);
-    for (let headerWidth = 301; headerWidth <= 660; headerWidth += 1) {
+    for (let headerWidth = 346; headerWidth <= 660; headerWidth += 1) {
       const next = computeTopTabLayout({
         tabs,
         activeTabId: "t0",
@@ -249,8 +256,8 @@ describe("computeTopTabLayout", () => {
     });
     expect(docked.availForTabs).toBeLessThanOrEqual(undocked.availForTabs);
     expect(docked.visibleCount).toBeLessThanOrEqual(undocked.visibleCount);
-    expect(docked.visibleCount).toBe(3);
-    expect(undocked.visibleCount).toBe(4);
+    expect(docked.visibleCount).toBe(2);
+    expect(undocked.visibleCount).toBe(3);
   });
 });
 
@@ -278,6 +285,20 @@ describe("allocateTabWidths", () => {
     expect(widths.reduce((a, b) => a + b, 0)).toBe(200);
     expect(widths[0]).toBeGreaterThanOrEqual(120);
     expect(widths[1]).toBeGreaterThanOrEqual(60);
+  });
+
+  it("drains by remaining text width so active tab never gets fewer chars than inactive", () => {
+    const widths = allocateTabWidths(
+      [
+        { naturalWidth: 132, minWidth: 76, chromePx: 52, isActive: true },
+        { naturalWidth: 114, minWidth: 56, chromePx: 34, isActive: false },
+      ],
+      226
+    );
+    expect(widths.reduce((a, b) => a + b, 0)).toBe(226);
+    const activeText = widths[0] - 52;
+    const inactiveText = widths[1] - 34;
+    expect(activeText).toBeGreaterThanOrEqual(inactiveText);
   });
 
   it("drains widest tabs down to their minimums in the compact state", () => {
@@ -371,14 +392,24 @@ describe("measureTabTitleWidth", () => {
 });
 
 describe("computeVisibleSlotsForNewTab", () => {
-  it("returns 2 when growing a single note into two tabs", () => {
+  it("returns 2 when growing a single note into two tabs on a roomier window", () => {
+    const slots = computeVisibleSlotsForNewTab({
+      tabs: makeTabs(["项目需求池"]),
+      headerContentWidth: headerWidthForWindow(420),
+      docked: false,
+      measureText: measure,
+    });
+    expect(slots).toBe(2);
+  });
+
+  it("returns 1 on a narrow 320px window when adding a 2nd tab would truncate both", () => {
     const slots = computeVisibleSlotsForNewTab({
       tabs: makeTabs(["项目需求池"]),
       headerContentWidth: headerWidthForWindow(320),
       docked: false,
       measureText: measure,
     });
-    expect(slots).toBe(2);
+    expect(slots).toBe(1);
   });
 
   it("predicts 3 slots on a wide window when adding a 3rd tab", () => {
@@ -391,13 +422,13 @@ describe("computeVisibleSlotsForNewTab", () => {
     expect(slots).toBe(3);
   });
 
-  it("keeps 2 slots on a narrow 320px window when adding a 3rd tab", () => {
+  it("keeps 1 slot on a narrow 320px window when adding a 3rd tab", () => {
     const slots = computeVisibleSlotsForNewTab({
       tabs: makeTabs(["项目需求池", "待办"]),
       headerContentWidth: headerWidthForWindow(320),
       docked: false,
       measureText: measure,
     });
-    expect(slots).toBe(2);
+    expect(slots).toBe(1);
   });
 });

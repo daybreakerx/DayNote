@@ -23,19 +23,21 @@ export const TAB_LAYOUT_CONSTANTS = {
   OVERFLOW_BUTTON_1DIGIT_PX: 42, // "+1" .. "+9"
   OVERFLOW_BUTTON_2DIGIT_PX: 48, // "+10" and above
 
-  ACTIVE_MIN_WIDTH_PX: 68,
-  INACTIVE_MIN_WIDTH_PX: 48,
+  ACTIVE_MIN_WIDTH_PX: 76,
+  INACTIVE_MIN_WIDTH_PX: 56,
   ACTIVE_EDITING_MIN_PX: 112,
-  ACTIVE_COMFORT_MIN_PX: 88,
-  INACTIVE_COMFORT_MIN_PX: 68,
+  // Expansion thresholds: prefer showing complete titles up to ~6 CJK chars
+  // before adding another visible tab (remaining tabs stay accessible in `+N`).
+  ACTIVE_EXPAND_CAP_PX: 130,
+  INACTIVE_EXPAND_CAP_PX: 108,
 
   // Unified max width for active & inactive tabs.
   MAX_TAB_WIDTH_PX: 152,
 
-  // Internal fixed chrome widths (padding + dot + gaps + close button).
-  ACTIVE_CHROME_PX: 48,
-  INACTIVE_CHROME_PX: 28,
-  DUAL_TAB_FLOOR_BUDGET_PX: 92,
+  // Internal fixed chrome widths matching exact CSS layout (pl-9 + dot-8 + 2×gap-5 + pr-5 + buffer;
+  // active also includes the permanent 18px close button).
+  ACTIVE_CHROME_PX: 52,
+  INACTIVE_CHROME_PX: 34,
 
   EXTREME_MIN_TAB_WIDTH_PX: 32,
 } as const;
@@ -59,7 +61,7 @@ export interface TopTabLayoutItem {
   width: number;
   minWidth: number;
   naturalWidth: number;
-  comfortMin: number;
+  expandNeed: number;
 }
 
 export interface OverflowTabItem {
@@ -78,9 +80,10 @@ interface BaseTabItem {
   tab: TabSummary;
   isActive: boolean;
   slotNumber: number;
+  chromePx: number;
   minWidth: number;
   naturalWidth: number;
-  comfortMin: number;
+  expandNeed: number;
 }
 
 const TITLE_FONT_FAMILY =
@@ -156,7 +159,12 @@ export function measureTabTitleWidth(title: string, isActive: boolean): number {
  * - Extreme narrow: proportional compression with a 32px floor so the strip never overflows.
  */
 export function allocateTabWidths(
-  items: ReadonlyArray<{ naturalWidth: number; minWidth: number }>,
+  items: ReadonlyArray<{
+    naturalWidth: number;
+    minWidth: number;
+    chromePx?: number;
+    isActive?: boolean;
+  }>,
   availForTabs: number
 ): number[] {
   const n = items.length;
@@ -164,6 +172,7 @@ export function allocateTabWidths(
   const avail = Math.max(0, Math.floor(availForTabs));
   const natural = items.map((item) => Math.max(0, Math.round(item.naturalWidth)));
   const mins = items.map((item) => Math.max(0, Math.round(item.minWidth)));
+  const chromes = items.map((item) => Math.max(0, Math.round(item.chromePx ?? 0)));
   const sumNatural = natural.reduce((sum, w) => sum + w, 0);
   const sumMin = mins.reduce((sum, w) => sum + w, 0);
   const maxNatural = Math.max(...natural);
@@ -193,15 +202,27 @@ export function allocateTabWidths(
     return widths;
   }
 
-  // Case C: compact state — water-drain widest tabs, never below their minWidth.
+  // Case C: compact state — water-drain by remaining text width (width - chromePx)
+  // so the active tab never loses text space solely because of its close button,
+  // and on ties drain inactive tabs before the active tab.
   if (avail >= sumMin) {
     const widths = natural.slice();
     let excess = sumNatural - avail;
     while (excess > 0) {
       let pick = -1;
+      let bestTextWidth = -Infinity;
       for (let i = 0; i < n; i += 1) {
-        if (widths[i] > mins[i] && (pick === -1 || widths[i] > widths[pick])) {
+        if (widths[i] <= mins[i]) continue;
+        const textWidth = widths[i] - chromes[i];
+        if (
+          pick === -1 ||
+          textWidth > bestTextWidth ||
+          (textWidth === bestTextWidth &&
+            Boolean(items[pick].isActive) &&
+            !items[i].isActive)
+        ) {
           pick = i;
+          bestTextWidth = textWidth;
         }
       }
       if (pick === -1) break;
@@ -253,11 +274,11 @@ export function computeTopTabLayout(input: TopTabLayoutInput): TopTabLayoutResul
         width: naturalWidth,
         minWidth,
         naturalWidth,
-        comfortMin: Math.min(
+        expandNeed: Math.min(
           naturalWidth,
           isActive
-            ? TAB_LAYOUT_CONSTANTS.ACTIVE_COMFORT_MIN_PX
-            : TAB_LAYOUT_CONSTANTS.INACTIVE_COMFORT_MIN_PX
+            ? TAB_LAYOUT_CONSTANTS.ACTIVE_EXPAND_CAP_PX
+            : TAB_LAYOUT_CONSTANTS.INACTIVE_EXPAND_CAP_PX
         ),
       };
     });
@@ -290,13 +311,14 @@ export function computeTopTabLayout(input: TopTabLayoutInput): TopTabLayoutResul
       tab,
       isActive,
       slotNumber: index + 1,
+      chromePx,
       minWidth,
       naturalWidth,
-      comfortMin: Math.min(
+      expandNeed: Math.min(
         naturalWidth,
         isActive
-          ? TAB_LAYOUT_CONSTANTS.ACTIVE_COMFORT_MIN_PX
-          : TAB_LAYOUT_CONSTANTS.INACTIVE_COMFORT_MIN_PX
+          ? TAB_LAYOUT_CONSTANTS.ACTIVE_EXPAND_CAP_PX
+          : TAB_LAYOUT_CONSTANTS.INACTIVE_EXPAND_CAP_PX
       ),
     };
   });
@@ -342,24 +364,14 @@ export function computeTopTabLayout(input: TopTabLayoutInput): TopTabLayoutResul
     );
   };
 
-  let selected = 0;
+  let selected = 1;
   for (let cand = base.length; cand >= 2; cand -= 1) {
     const { visible } = projectSlice(cand);
     const budget = calcBudget(cand);
-    const need = visible.reduce((sum, item) => sum + item.comfortMin, 0);
+    const need = visible.reduce((sum, item) => sum + item.expandNeed, 0);
     if (need <= budget) {
       selected = cand;
       break;
-    }
-  }
-  if (selected === 0) {
-    if (
-      base.length >= 2 &&
-      calcBudget(2) >= TAB_LAYOUT_CONSTANTS.DUAL_TAB_FLOOR_BUDGET_PX
-    ) {
-      selected = 2;
-    } else {
-      selected = 1;
     }
   }
 
@@ -368,7 +380,12 @@ export function computeTopTabLayout(input: TopTabLayoutInput): TopTabLayoutResul
   const widths = allocateTabWidths(selectedVisible, availForTabs);
 
   const visible: TopTabLayoutItem[] = selectedVisible.map((item, idx) => ({
-    ...item,
+    tab: item.tab,
+    isActive: item.isActive,
+    slotNumber: item.slotNumber,
+    minWidth: item.minWidth,
+    naturalWidth: item.naturalWidth,
+    expandNeed: item.expandNeed,
     width: widths[idx] ?? item.minWidth,
   }));
   const overflow: OverflowTabItem[] = selectedOverflow.map((item) => ({

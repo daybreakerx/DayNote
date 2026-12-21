@@ -2139,101 +2139,103 @@ export function StickyNoteWindow({
                     />
                   )}
 
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{
-                      backgroundColor: tabTheme.swatch,
-                      boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.12)",
-                    }}
-                  />
-
-                  {isActive && editingTitle ? (
-                    <input
-                      ref={titleInputRef}
-                      type="text"
-                      value={titleDraft}
-                      onChange={(e) => {
-                        lastTypingAtRef.current = Date.now();
-                        setTitleDraft(e.target.value);
-                      }}
-                      onBlur={() => void commitTitleEdit()}
-                      onKeyDown={handleTitleKeyDown}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      aria-label="便签标题"
-                      className="h-5 min-w-0 flex-1 rounded border px-1 text-xs font-medium outline-none"
+                  <div className="flex min-w-0 flex-1 items-center gap-[5px] overflow-hidden">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
                       style={{
-                        backgroundColor: theme.isDark
-                          ? "rgba(255, 255, 255, 0.12)"
-                          : "rgba(255, 255, 255, 0.72)",
-                        borderColor: theme.accent,
-                        color: theme.text,
+                        backgroundColor: tabTheme.swatch,
+                        boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.12)",
                       }}
                     />
-                  ) : (
-                    <Tooltip
-                      content={tab.title}
-                      side="bottom"
-                      delayMs={320}
-                      disabled={editingTitle || Boolean(tabDrag?.started)}
-                      shortcut={
-                        slotNumber <= 9
-                          ? formatShortcutLabel(`CmdOrCtrl+${slotNumber}`)
-                          : undefined
-                      }
-                      shrinkable
-                      canOpen={() => {
-                        const el = titleSpanRefs.current.get(tab.id);
-                        return Boolean(
-                          el && el.scrollWidth > el.clientWidth + 1
-                        );
-                      }}
-                    >
-                      <span
-                        ref={(el) => {
-                          if (el) {
-                            titleSpanRefs.current.set(tab.id, el);
-                          } else {
-                            titleSpanRefs.current.delete(tab.id);
-                          }
-                        }}
-                        className="min-w-0 flex-1 truncate"
-                      >
-                        {tab.title}
-                      </span>
-                    </Tooltip>
-                  )}
 
-                  {!(isActive && editingTitle) && (
-                    <Tooltip
-                      content="隐藏此便签"
-                      shortcut={
-                        isActive
-                          ? formatShortcutLabel("CmdOrCtrl+W") || "Ctrl+W"
-                          : undefined
-                      }
-                    >
-                      <button
-                        type="button"
-                        aria-label={`隐藏标签页 ${tab.title}`}
-                        data-tab-close="true"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleCloseTab(tab.id);
+                    {isActive && editingTitle ? (
+                      <input
+                        ref={titleInputRef}
+                        type="text"
+                        value={titleDraft}
+                        onChange={(e) => {
+                          lastTypingAtRef.current = Date.now();
+                          setTitleDraft(e.target.value);
                         }}
-                        className={`grid h-[18px] shrink-0 place-items-center overflow-hidden rounded-[5px] transition-all duration-120 ${
-                          isActive
-                            ? "w-[18px] opacity-55 hover:opacity-100"
-                            : "w-0 opacity-0 group-hover/tab:w-[18px] group-hover/tab:opacity-55 hover:!opacity-100"
-                        } ${btnHoverClass}`}
+                        onBlur={() => void commitTitleEdit()}
+                        onKeyDown={handleTitleKeyDown}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        aria-label="便签标题"
+                        className="h-5 min-w-0 flex-1 rounded border px-1 text-xs font-medium outline-none"
+                        style={{
+                          backgroundColor: theme.isDark
+                            ? "rgba(255, 255, 255, 0.12)"
+                            : "rgba(255, 255, 255, 0.72)",
+                          borderColor: theme.accent,
+                          color: theme.text,
+                        }}
+                      />
+                    ) : (
+                      <Tooltip
+                        content={tab.title}
+                        side="bottom"
+                        delayMs={320}
+                        disabled={editingTitle || Boolean(tabDrag?.started)}
+                        shortcut={
+                          slotNumber <= 9
+                            ? formatShortcutLabel(`CmdOrCtrl+${slotNumber}`)
+                            : undefined
+                        }
+                        shrinkable
+                        canOpen={() => {
+                          const el = titleSpanRefs.current.get(tab.id);
+                          return Boolean(
+                            el && el.scrollWidth > el.clientWidth + 1
+                          );
+                        }}
                       >
-                        <X className="h-[11px] w-[11px] stroke-[2.2]" />
-                      </button>
-                    </Tooltip>
-                  )}
+                        <span
+                          ref={(el) => {
+                            if (el) {
+                              titleSpanRefs.current.set(tab.id, el);
+                            } else {
+                              titleSpanRefs.current.delete(tab.id);
+                            }
+                          }}
+                          className="min-w-0 flex-1 truncate"
+                        >
+                          {tab.title}
+                        </span>
+                      </Tooltip>
+                    )}
+
+                    {!(isActive && editingTitle) && (
+                      <Tooltip
+                        content="隐藏此便签"
+                        shortcut={
+                          isActive
+                            ? formatShortcutLabel("CmdOrCtrl+W") || "Ctrl+W"
+                            : undefined
+                        }
+                      >
+                        <button
+                          type="button"
+                          aria-label={`隐藏标签页 ${tab.title}`}
+                          data-tab-close="true"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCloseTab(tab.id);
+                          }}
+                          className={`grid h-[18px] shrink-0 place-items-center overflow-hidden rounded-[5px] transition-all duration-120 ${
+                            isActive
+                              ? "w-[18px] opacity-55 hover:opacity-100"
+                              : "w-0 opacity-0 group-hover/tab:w-[18px] group-hover/tab:opacity-55 hover:!opacity-100"
+                          } ${btnHoverClass}`}
+                        >
+                          <X className="h-[11px] w-[11px] stroke-[2.2]" />
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
                 </div>
               );
             })}
