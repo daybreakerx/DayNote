@@ -610,13 +610,19 @@ fn open_host_window(
             dock_manager.on_window_focused(&event_app, &event_label);
             crate::cheatsheet::on_note_window_focused(&event_app, &event_label);
         }
+        WindowEvent::Focused(false) => {
+            platform::hide_native_tooltip_for_owner(&event_label);
+        }
         WindowEvent::Moved(pos) => {
+            platform::hide_native_tooltip_for_owner(&event_label);
             dock_manager.on_window_moved(&event_label, *pos);
         }
         WindowEvent::Resized(_) => {
+            platform::hide_native_tooltip_for_owner(&event_label);
             dock_manager.on_window_resized(&event_label);
         }
         WindowEvent::Destroyed => {
+            platform::hide_native_tooltip_for_owner(&event_label);
             event_registry.remove(&event_label);
             dock_manager.unregister_window_and_rebalance(&event_app, &event_label);
             crate::cheatsheet::on_note_window_destroyed(&event_app, &event_label);

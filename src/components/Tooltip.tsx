@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isTauriRuntime, tooltipBridge } from "../lib/bridge";
 
 export type TooltipAlign = "start" | "center" | "end";
 export type TooltipSide = "bottom" | "top" | "left" | "right";
@@ -19,11 +20,24 @@ interface TooltipProps {
   side?: TooltipSide;
   delayMs?: number;
   disabled?: boolean;
+  wrapperClassName?: string;
   children: ReactNode;
 }
 
 const VIEWPORT_PADDING = 6;
 const TOOLTIP_GAP = 6;
+const COLLAPSED_VIEWPORT_HEIGHT_THRESHOLD = 76;
+
+let nativeTooltipSupported: boolean | null = null;
+
+function canUseNativeTooltip(): boolean {
+  return (
+    isTauriRuntime() &&
+    nativeTooltipSupported !== false &&
+    typeof window !== "undefined" &&
+    window.innerHeight < COLLAPSED_VIEWPORT_HEIGHT_THRESHOLD
+  );
+}
 
 export function Tooltip({
   content,
@@ -32,6 +46,7 @@ export function Tooltip({
   side = "bottom",
   delayMs = 260,
   disabled = false,
+  wrapperClassName,
   children,
 }: TooltipProps) {
   const [open, setOpen] = useState(false);
@@ -41,6 +56,8 @@ export function Tooltip({
   const triggerRef = useRef<HTMLSpanElement | null>(null);
   const tooltipRef = useRef<HTMLSpanElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nativeShownRef = useRef(false);
+  const showTokenRef = useRef(0);
   const tooltipId = useId();
 
   const clearTimer = useCallback(() => {
@@ -53,17 +70,57 @@ export function Tooltip({
   const show = useCallback(() => {
     if (disabled || !content) return;
     clearTimer();
+    const token = ++showTokenRef.current;
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
+      if (showTokenRef.current !== token) return;
+
+      const triggerEl = triggerRef.current;
+      if (canUseNativeTooltip() && triggerEl) {
+        const rect = triggerEl.getBoundingClientRect();
+        nativeShownRef.current = true;
+        void tooltipBridge
+          .showNativeTooltip({
+            tooltipId,
+            content,
+            shortcut: shortcut || undefined,
+            anchorX: rect.left,
+            anchorWidth: rect.width,
+            windowHeight: window.innerHeight,
+            align,
+            preferredSide: side,
+          })
+          .then((supported) => {
+            if (!supported) {
+              nativeTooltipSupported = false;
+              nativeShownRef.current = false;
+              if (showTokenRef.current === token) {
+                setOpen(true);
+              }
+              return;
+            }
+            if (showTokenRef.current !== token) {
+              nativeShownRef.current = false;
+              void tooltipBridge.hideNativeTooltip(tooltipId);
+            }
+          });
+        return;
+      }
+
       setOpen(true);
     }, delayMs);
-  }, [clearTimer, content, delayMs, disabled]);
+  }, [align, clearTimer, content, delayMs, disabled, shortcut, side, tooltipId]);
 
   const hide = useCallback(() => {
     clearTimer();
+    showTokenRef.current += 1;
     setOpen(false);
     setCoords(null);
-  }, [clearTimer]);
+    if (nativeShownRef.current) {
+      nativeShownRef.current = false;
+      void tooltipBridge.hideNativeTooltip(tooltipId);
+    }
+  }, [clearTimer, tooltipId]);
 
   useEffect(() => {
     if (disabled) {
@@ -71,7 +128,55 @@ export function Tooltip({
     }
   }, [disabled, hide]);
 
-  useEffect(() => clearTimer, [clearTimer]);
+  useEffect(() => {
+    return () => {
+      clearTimer();
+      showTokenRef.current += 1;
+      if (nativeShownRef.current) {
+        nativeShownRef.current = false;
+        void tooltipBridge.hideNativeTooltip(tooltipId);
+      }
+    };
+  }, [clearTimer, tooltipId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const handleWindowBlur = () => {
+      clearTimer();
+      showTokenRef.current += 1;
+      setOpen(false);
+      setCoords(null);
+      if (nativeShownRef.current) {
+        nativeShownRef.current = false;
+        void tooltipBridge.hideNativeTooltip();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== "visible") {
+        handleWindowBlur();
+      }
+    };
+
+    const handleResize = () => {
+      if (nativeShownRef.current) {
+        clearTimer();
+        showTokenRef.current += 1;
+        nativeShownRef.current = false;
+        void tooltipBridge.hideNativeTooltip(tooltipId);
+      }
+    };
+
+    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [clearTimer, tooltipId]);
 
   useLayoutEffect(() => {
     if (!open || disabled || !content) return;
@@ -166,7 +271,7 @@ export function Tooltip({
   return (
     <span
       ref={triggerRef}
-      className="relative inline-flex shrink-0"
+      className={`relative inline-flex shrink-0 ${wrapperClassName ?? ""}`.trim()}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocus={show}

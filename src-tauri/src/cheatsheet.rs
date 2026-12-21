@@ -239,11 +239,10 @@ pub fn notify_target_title_updated(app: &AppHandle, note_id: &str) {
 /// (via `tauri::async_runtime::spawn_blocking`) to prevent `wry#583` deadlocks.
 pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(CHEATSHEET_WINDOW_LABEL) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        crate::utility_reveal::focus_existing_utility_window(&window);
         return Ok(());
     }
+    crate::utility_reveal::clear_pending(CHEATSHEET_WINDOW_LABEL);
 
     let active_work_area = get_cheatsheet_target(app)
         .and_then(|target| app.get_webview_window(&target.window_label))
@@ -264,16 +263,24 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
         "index.html?view=cheatsheet"
     };
 
-    let mut builder = webview_window_builder(app, CHEATSHEET_WINDOW_LABEL, WebviewUrl::App(url.into()))
-        .title("DayNote 语法与快捷键速查")
-        .inner_size(outer_w, outer_h)
-        .min_inner_size(CHEATSHEET_MIN_WIDTH + 2.0 * pad, CHEATSHEET_MIN_HEIGHT + 2.0 * pad)
-        .decorations(false)
-        .resizable(true)
-        .maximizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .center();
+    let pending_gen = crate::utility_reveal::mark_pending(CHEATSHEET_WINDOW_LABEL);
+    let mut builder =
+        webview_window_builder(app, CHEATSHEET_WINDOW_LABEL, WebviewUrl::App(url.into()))
+            .title("DayNote 语法与快捷键速查")
+            .visible(false)
+            .inner_size(outer_w, outer_h)
+            .min_inner_size(
+                CHEATSHEET_MIN_WIDTH + 2.0 * pad,
+                CHEATSHEET_MIN_HEIGHT + 2.0 * pad,
+            )
+            .decorations(false)
+            .resizable(true)
+            .maximizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true);
+    if active_work_area.is_none() {
+        builder = builder.center();
+    }
     builder = if win10_frame {
         builder
             .transparent(true)
@@ -284,7 +291,13 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
             .shadow(true)
             .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
     };
-    let window = builder.build().map_err(|error| error.to_string())?;
+    let window = match builder.build() {
+        Ok(win) => win,
+        Err(error) => {
+            crate::utility_reveal::clear_pending(CHEATSHEET_WINDOW_LABEL);
+            return Err(error.to_string());
+        }
+    };
 
     if !win10_frame {
         crate::platform::apply_rounded_window_corners(&window);
@@ -303,6 +316,7 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
         let _ = window.set_position(PhysicalPosition::new(cx, cy));
     }
 
+    crate::utility_reveal::attach_and_schedule_fallback(app, &window, pending_gen);
     Ok(())
 }
 

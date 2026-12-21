@@ -14,6 +14,7 @@ import {
 } from "../lib/bridge";
 import {
   isWin10CssFrame,
+  useRevealUtilityWindow,
   useWin10TransparentDocument,
   WIN10_FRAME_CARD_CLASSES,
   Win10FrameWrapper,
@@ -226,6 +227,7 @@ function renderSyntaxPreview(item: SyntaxItem): ReactNode {
 export function CheatSheetWindow() {
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
+  useRevealUtilityWindow(true);
 
   const [activeTab, setActiveTab] = useState<CheatSheetTab>("syntax");
   const [query, setQuery] = useState("");
@@ -485,10 +487,10 @@ export function CheatSheetWindow() {
               type="button"
               aria-label={pinned ? "取消置顶" : "窗口置顶"}
               onClick={() => void handleTogglePin()}
-              className={`grid h-[26px] w-[26px] place-items-center rounded-[7px] transition ${
+              className={`grid h-[26px] w-[26px] place-items-center rounded-[7px] transition hover:bg-black/[0.06] ${
                 pinned
-                  ? "bg-black/[0.09] opacity-100"
-                  : "opacity-70 hover:bg-black/[0.06] hover:opacity-100"
+                  ? "opacity-100"
+                  : "opacity-70 hover:opacity-100"
               }`}
             >
               <Pin
@@ -676,11 +678,6 @@ export function CheatSheetWindow() {
                         key={item.id}
                         type="button"
                         onClick={() => void handleInsertItem(item)}
-                        title={
-                          target
-                            ? `点击插入到「${target.title || "无标题"}」`
-                            : "点击插入到当前便签"
-                        }
                         className={`${rowClass} group cursor-pointer hover:bg-[#E8844E]/[0.09]`}
                       >
                         <div className="min-w-0 truncate text-[12.5px] leading-[1.35]">

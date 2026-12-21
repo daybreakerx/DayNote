@@ -52,7 +52,6 @@ import {
   DEFAULT_DOCK_HANDLE_LENGTH,
   DEFAULT_DOCK_HIDE_MODE,
   DEFAULT_DOCK_PEEK_WIDTH,
-  DEFAULT_DOCK_STRIP_WIDTH,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
   type NewNoteMode,
@@ -130,7 +129,6 @@ export function StickyNoteWindow({
   autoFocusTitle = false,
   initialShortcuts,
   initialDockHideMode,
-  initialDockStripWidth,
   initialDockPeekWidth,
   initialDockHandleLength,
 }: StickyNoteWindowProps) {
@@ -169,9 +167,6 @@ export function StickyNoteWindow({
     initialDockState?.dockHideMode ??
       initialDockHideMode ??
       DEFAULT_DOCK_HIDE_MODE
-  );
-  const [dockStripWidth, setDockStripWidth] = useState<number>(
-    initialDockStripWidth ?? DEFAULT_DOCK_STRIP_WIDTH
   );
   const [dockPeekWidth, setDockPeekWidth] = useState<number>(
     initialDockPeekWidth ?? DEFAULT_DOCK_PEEK_WIDTH
@@ -925,9 +920,6 @@ export function StickyNoteWindow({
           if (snapshot.dockHideMode) {
             setDockHideMode(snapshot.dockHideMode);
           }
-          if (typeof snapshot.dockStripWidth === "number") {
-            setDockStripWidth(snapshot.dockStripWidth);
-          }
           if (typeof snapshot.dockPeekWidth === "number") {
             setDockPeekWidth(snapshot.dockPeekWidth);
           }
@@ -965,12 +957,6 @@ export function StickyNoteWindow({
             setDockHideMode(snapshot.dockHideMode);
           }
           if (
-            initialDockStripWidth === undefined &&
-            typeof snapshot.dockStripWidth === "number"
-          ) {
-            setDockStripWidth(snapshot.dockStripWidth);
-          }
-          if (
             initialDockPeekWidth === undefined &&
             typeof snapshot.dockPeekWidth === "number"
           ) {
@@ -996,7 +982,6 @@ export function StickyNoteWindow({
     initialDockHideMode,
     initialDockPeekWidth,
     initialDockState?.dockHideMode,
-    initialDockStripWidth,
     initialShortcuts,
     refreshNoteTitles,
   ]);
@@ -1574,10 +1559,6 @@ export function StickyNoteWindow({
 
   const isDockedHidden = dockVisualState === "hidden" && dockEdge !== null;
   const showStripDockOverlay = isDockedHidden && dockHideMode === "strip";
-  const stripPillThickness = Math.max(
-    2,
-    Math.min(4, Math.round(dockStripWidth * 0.36))
-  );
   const isWindowsNativeDockHandle =
     isTauriRuntime() &&
     typeof navigator !== "undefined" &&
@@ -1790,36 +1771,39 @@ export function StickyNoteWindow({
                       }}
                     />
                   ) : (
-                    <span
-                      className="min-w-0 flex-1 truncate"
-                      title={
-                        isActive ? `${tab.title}（双击重命名）` : tab.title
-                      }
-                    >
+                    <span className="min-w-0 flex-1 truncate">
                       {tab.title}
                     </span>
                   )}
 
                   {!(isActive && editingTitle) && (
-                    <button
-                      type="button"
-                      aria-label={`隐藏标签页 ${tab.title}`}
-                      title={`隐藏此便签 (${formatShortcutLabel("CmdOrCtrl+W") || "Ctrl+W"})`}
-                      data-tab-close="true"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleCloseTab(tab.id);
-                      }}
-                      className={`grid h-[18px] shrink-0 place-items-center overflow-hidden rounded-[5px] transition-all duration-120 ${
+                    <Tooltip
+                      content="隐藏此便签"
+                      shortcut={
                         isActive
-                          ? "w-[18px] opacity-55 hover:opacity-100"
-                          : "w-0 opacity-0 group-hover/tab:w-[18px] group-hover/tab:opacity-55 hover:!opacity-100"
-                      } ${btnHoverClass}`}
+                          ? formatShortcutLabel("CmdOrCtrl+W") || "Ctrl+W"
+                          : undefined
+                      }
                     >
-                      <X className="h-[11px] w-[11px] stroke-[2.2]" />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label={`隐藏标签页 ${tab.title}`}
+                        data-tab-close="true"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCloseTab(tab.id);
+                        }}
+                        className={`grid h-[18px] shrink-0 place-items-center overflow-hidden rounded-[5px] transition-all duration-120 ${
+                          isActive
+                            ? "w-[18px] opacity-55 hover:opacity-100"
+                            : "w-0 opacity-0 group-hover/tab:w-[18px] group-hover/tab:opacity-55 hover:!opacity-100"
+                        } ${btnHoverClass}`}
+                      >
+                        <X className="h-[11px] w-[11px] stroke-[2.2]" />
+                      </button>
+                    </Tooltip>
                   )}
                 </div>
               );
@@ -1829,6 +1813,7 @@ export function StickyNoteWindow({
               <Tooltip
                 content={`更多标签页（共 ${tabs.length} 个）`}
                 disabled={overflowOpen}
+                wrapperClassName="self-center"
               >
                 <button
                   ref={overflowButtonRef}
@@ -1861,7 +1846,11 @@ export function StickyNoteWindow({
             )}
 
             {overflowTabs.length === 0 && (
-              <Tooltip content="新建标签页" shortcut={newNoteTabShortcut}>
+              <Tooltip
+                content="新建标签页"
+                shortcut={newNoteTabShortcut}
+                wrapperClassName="self-center"
+              >
                 <button
                   type="button"
                   aria-label="新建标签页"
@@ -1975,7 +1964,6 @@ export function StickyNoteWindow({
                 onClick={() => void handleToggleDock()}
                 className={`flex ${actionBtnSizeClass} shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
-                  backgroundColor: dockEdge ? activeBtnBg : undefined,
                   opacity: dockEdge ? 1 : undefined,
                 }}
               >
@@ -1992,8 +1980,6 @@ export function StickyNoteWindow({
                 onClick={() => void handleToggleAutoHidePause()}
                 className={`flex ${actionBtnSizeClass} items-center justify-center rounded-md opacity-80 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
-                  backgroundColor: autoHidePaused ? activeBtnBg : undefined,
-                  color: autoHidePaused ? theme.accent : undefined,
                   opacity: autoHidePaused ? 1 : undefined,
                 }}
               >
@@ -2020,7 +2006,6 @@ export function StickyNoteWindow({
                 onClick={() => void handleTogglePin()}
                 className={`flex ${actionBtnSizeClass} shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
-                  backgroundColor: pinned ? activeBtnBg : undefined,
                   opacity: pinned ? 1 : undefined,
                 }}
               >
@@ -2075,7 +2060,6 @@ export function StickyNoteWindow({
               }}
               className={`flex ${actionBtnSizeClass} items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
               style={{
-                backgroundColor: menuOpen ? activeBtnBg : undefined,
                 opacity: menuOpen ? 1 : undefined,
               }}
             >
@@ -2477,7 +2461,7 @@ export function StickyNoteWindow({
                           boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.12)",
                         }}
                       />
-                      <span className="min-w-0 flex-1 truncate" title={tab.title}>
+                      <span className="min-w-0 flex-1 truncate">
                         {tab.title}
                       </span>
                       {shortcutHint && (
@@ -2488,21 +2472,22 @@ export function StickyNoteWindow({
                           {shortcutHint}
                         </kbd>
                       )}
-                      <button
-                        type="button"
-                        aria-label={`隐藏标签页 ${tab.title}`}
-                        title="隐藏此便签"
-                        data-tab-close="true"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleCloseTab(tab.id);
-                        }}
-                        className={`grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition group-hover/dd:opacity-70 hover:!opacity-100 ${btnHoverClass}`}
-                        style={{ color: theme.muted }}
-                      >
-                        <X className="h-[11px] w-[11px] stroke-[2.2]" />
-                      </button>
+                      <Tooltip content="隐藏此便签" side="left">
+                        <button
+                          type="button"
+                          aria-label={`隐藏标签页 ${tab.title}`}
+                          data-tab-close="true"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCloseTab(tab.id);
+                          }}
+                          className={`grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition group-hover/dd:opacity-70 hover:!opacity-100 ${btnHoverClass}`}
+                          style={{ color: theme.muted }}
+                        >
+                          <X className="h-[11px] w-[11px] stroke-[2.2]" />
+                        </button>
+                      </Tooltip>
                     </div>
                   );
                 })}
@@ -2604,50 +2589,7 @@ export function StickyNoteWindow({
           style={{
             backgroundColor: theme.headerBg,
           }}
-        >
-          {dockEdge === "left" && (
-            <div
-              className="absolute inset-y-0 right-0 flex items-center justify-center"
-              style={{ width: `${dockStripWidth}px` }}
-            >
-              <div
-                className="h-14 rounded-full opacity-85"
-                style={{
-                  width: `${stripPillThickness}px`,
-                  backgroundColor: theme.accent,
-                }}
-              />
-            </div>
-          )}
-          {dockEdge === "right" && (
-            <div
-              className="absolute inset-y-0 left-0 flex items-center justify-center"
-              style={{ width: `${dockStripWidth}px` }}
-            >
-              <div
-                className="h-14 rounded-full opacity-85"
-                style={{
-                  width: `${stripPillThickness}px`,
-                  backgroundColor: theme.accent,
-                }}
-              />
-            </div>
-          )}
-          {dockEdge === "top" && (
-            <div
-              className="absolute inset-x-0 bottom-0 flex items-center justify-center"
-              style={{ height: `${dockStripWidth}px` }}
-            >
-              <div
-                className="w-16 rounded-full opacity-85"
-                style={{
-                  height: `${stripPillThickness}px`,
-                  backgroundColor: theme.accent,
-                }}
-              />
-            </div>
-          )}
-        </div>
+        />
       )}
 
       {/* Bookmark-tag overlay for non-Windows / browser preview when docked and hidden (Windows uses a native layered popup handle) */}

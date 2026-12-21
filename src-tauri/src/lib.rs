@@ -5,6 +5,7 @@ mod platform;
 mod settings;
 mod tray;
 mod updater;
+mod utility_reveal;
 mod watcher;
 mod windows;
 
@@ -123,6 +124,9 @@ pub fn run() {
             commands::get_note,
             commands::create_note,
             commands::reveal_note_window,
+            commands::reveal_utility_window,
+            commands::show_native_tooltip,
+            commands::hide_native_tooltip,
             commands::rename_note,
             commands::patch_note,
             commands::hide_note,
@@ -198,6 +202,7 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            platform::destroy_native_tooltip();
             platform::clear_all_dock_handles(app_handle);
         }
         _ => {}

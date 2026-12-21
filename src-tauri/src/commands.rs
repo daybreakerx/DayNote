@@ -5,7 +5,7 @@ use daynote_core::{
     CreateNoteInput, DirectorySwitchMode, DockEdge, Note, NoteColor, NotePatch, NoteStore,
     TabGroupPatch,
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::cheatsheet::{self, CheatSheetTarget, InsertMarkdownPayload};
@@ -21,6 +21,7 @@ use crate::settings::{
 };
 use crate::tray;
 use crate::updater::{self, UpdateStatusPayload, UpdaterManager};
+use crate::utility_reveal;
 use crate::watcher::{self, NotesWatcher};
 use crate::windows::{
     build_window_tabs_payload, close_all_note_windows, close_note_window, close_window_by_label,
@@ -231,6 +232,130 @@ pub async fn create_note(app: AppHandle, input: Option<CreateNoteInput>) -> Resu
 #[tauri::command]
 pub async fn reveal_note_window(app: AppHandle, id: String) -> Result<(), String> {
     reveal_window_once(&app, &id, false);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reveal_utility_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let _ = &app;
+    utility_reveal::reveal_utility_window(&window)
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTooltipRequest {
+    pub tooltip_id: String,
+    pub content: String,
+    pub shortcut: Option<String>,
+    pub anchor_x: f64,
+    pub anchor_width: f64,
+    pub window_height: f64,
+    pub align: String,          // "start" | "center" | "end"
+    pub preferred_side: String, // "top" | "bottom" | "left" | "right"
+}
+
+#[tauri::command]
+pub async fn show_native_tooltip(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: NativeTooltipRequest,
+) -> Result<bool, String> {
+    let content = request.content.trim().to_string();
+    if content.is_empty() {
+        platform::hide_native_tooltip(&app, window.label(), Some(&request.tooltip_id));
+        return Ok(cfg!(target_os = "windows"));
+    }
+
+    let inner_pos = window.inner_position().map_err(|e| e.to_string())?;
+    let inner_size = window.inner_size().map_err(|e| e.to_string())?;
+    let raw_scale = window.scale_factor().unwrap_or(1.0);
+    let fallback_scale = if raw_scale.is_finite() && raw_scale > 0.1 {
+        raw_scale
+    } else {
+        1.0
+    };
+
+    let (work_rect, scale) = if let Some((_win_rect, work, work_scale)) =
+        read_window_and_work_area(&window)
+    {
+        let safe_scale = if work_scale.is_finite() && work_scale > 0.1 {
+            work_scale
+        } else {
+            fallback_scale
+        };
+        (work, safe_scale)
+    } else if let Some(monitor) = app.primary_monitor().ok().flatten() {
+        let wa = monitor.work_area();
+        let m_scale = monitor.scale_factor();
+        let safe_scale = if m_scale.is_finite() && m_scale > 0.1 {
+            m_scale
+        } else {
+            fallback_scale
+        };
+        (
+            RectPx {
+                x: wa.position.x,
+                y: wa.position.y,
+                width: wa.size.width as i32,
+                height: wa.size.height as i32,
+            },
+            safe_scale,
+        )
+    } else {
+        (
+            RectPx {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            fallback_scale,
+        )
+    };
+
+    let anchor_x_phys = inner_pos.x + (request.anchor_x * scale).round() as i32;
+    let anchor_w_phys = (request.anchor_width * scale).round().max(1.0) as i32;
+    let win_top_phys = inner_pos.y;
+    let win_height_phys = if inner_size.height > 0 {
+        inner_size.height as i32
+    } else {
+        (request.window_height.max(1.0) * scale).round() as i32
+    };
+    let win_bottom_phys = inner_pos.y + win_height_phys;
+
+    let shortcut = request
+        .shortcut
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let visual = platform::NativeTooltipVisual {
+        owner_label: window.label().to_string(),
+        tooltip_id: request.tooltip_id,
+        content,
+        shortcut,
+        anchor_x_phys,
+        anchor_w_phys,
+        win_top_phys,
+        win_bottom_phys,
+        work_x: work_rect.x,
+        work_y: work_rect.y,
+        work_width: work_rect.width,
+        work_height: work_rect.height,
+        scale,
+        align: platform::NativeTooltipAlign::from_str_lossy(&request.align),
+        preferred_side: platform::NativeTooltipSide::from_str_lossy(&request.preferred_side),
+    };
+
+    platform::show_native_tooltip(&app, visual)
+}
+
+#[tauri::command]
+pub async fn hide_native_tooltip(
+    app: AppHandle,
+    window: WebviewWindow,
+    tooltip_id: Option<String>,
+) -> Result<(), String> {
+    platform::hide_native_tooltip(&app, window.label(), tooltip_id.as_deref());
     Ok(())
 }
 

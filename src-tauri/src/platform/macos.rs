@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 use tauri::{AppHandle, WebviewWindow};
 
-use super::DockHandleVisual;
+use super::{DockHandleVisual, NativeTooltipVisual};
 
 pub fn uses_css_rounded_frame() -> bool {
     false
@@ -19,6 +19,19 @@ pub fn show_or_update_dock_handle(_app: &AppHandle, _key: &str, _visual: DockHan
 pub fn remove_dock_handle(_app: &AppHandle, _key: &str) {}
 
 pub fn clear_all_dock_handles(_app: &AppHandle) {}
+
+pub fn show_native_tooltip(
+    _app: &AppHandle,
+    _visual: NativeTooltipVisual,
+) -> Result<bool, String> {
+    Ok(false)
+}
+
+pub fn hide_native_tooltip(_app: &AppHandle, _owner_label: &str, _tooltip_id: Option<&str>) {}
+
+pub fn hide_native_tooltip_for_owner(_owner_label: &str) {}
+
+pub fn destroy_native_tooltip() {}
 
 pub fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.show();

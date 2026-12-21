@@ -1520,3 +1520,47 @@ export const cheatsheetBridge = {
     };
   },
 };
+
+export interface NativeTooltipPayload {
+  tooltipId: string;
+  content: string;
+  shortcut?: string;
+  anchorX: number;
+  anchorWidth: number;
+  windowHeight: number;
+  align: "start" | "center" | "end";
+  preferredSide: "top" | "bottom" | "left" | "right";
+}
+
+export const windowBridge = {
+  async revealUtilityWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("reveal_utility_window");
+    } catch {
+      // Rust fallback timer guarantees visibility if IPC fails
+    }
+  },
+};
+
+export const tooltipBridge = {
+  async showNativeTooltip(request: NativeTooltipPayload): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    try {
+      return await invoke<boolean>("show_native_tooltip", { request });
+    } catch {
+      return false;
+    }
+  },
+
+  async hideNativeTooltip(tooltipId?: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("hide_native_tooltip", {
+        tooltipId: tooltipId ?? null,
+      });
+    } catch {
+      // Ignore best-effort hide errors
+    }
+  },
+};

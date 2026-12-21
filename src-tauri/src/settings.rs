@@ -1057,11 +1057,10 @@ pub fn current_dock_handle_length(app: &AppHandle) -> u32 {
 
 pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        crate::utility_reveal::focus_existing_utility_window(&window);
         return Ok(());
     }
+    crate::utility_reveal::clear_pending(SETTINGS_WINDOW_LABEL);
 
     let win10_frame = crate::platform::uses_css_rounded_frame();
     let pad = if win10_frame {
@@ -1075,12 +1074,14 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         "index.html?view=settings"
     };
 
+    let pending_gen = crate::utility_reveal::mark_pending(SETTINGS_WINDOW_LABEL);
     let mut builder = crate::windows::webview_window_builder(
         app,
         SETTINGS_WINDOW_LABEL,
         WebviewUrl::App(url.into()),
     )
     .title("DayNote 设置")
+    .visible(false)
     .inner_size(720.0 + 2.0 * pad, 560.0 + 2.0 * pad)
     .min_inner_size(640.0 + 2.0 * pad, 480.0 + 2.0 * pad)
     .decorations(false)
@@ -1097,11 +1098,18 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
             .shadow(true)
             .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
     };
-    let window = builder.build().map_err(|error| error.to_string())?;
+    let window = match builder.build() {
+        Ok(win) => win,
+        Err(error) => {
+            crate::utility_reveal::clear_pending(SETTINGS_WINDOW_LABEL);
+            return Err(error.to_string());
+        }
+    };
 
     if !win10_frame {
         crate::platform::apply_rounded_window_corners(&window);
     }
+    crate::utility_reveal::attach_and_schedule_fallback(app, &window, pending_gen);
     Ok(())
 }
 

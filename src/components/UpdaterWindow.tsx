@@ -17,6 +17,7 @@ import {
 import { noteBridge, updaterBridge } from "../lib/bridge";
 import {
   isWin10CssFrame,
+  useRevealUtilityWindow,
   useWin10TransparentDocument,
   WIN10_FRAME_CARD_CLASSES,
   Win10FrameWrapper,
@@ -74,6 +75,7 @@ function getErrorMessage(error: unknown): string {
 export function UpdaterWindow() {
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
+  useRevealUtilityWindow(true);
 
   const [state, setState] = useState<UpdateStatusPayload>(INITIAL_STATE);
   const [pendingAction, setPendingAction] = useState<

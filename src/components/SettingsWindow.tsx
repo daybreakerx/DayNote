@@ -23,6 +23,7 @@ import {
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
 import {
   isWin10CssFrame,
+  useRevealUtilityWindow,
   useWin10TransparentDocument,
   WIN10_FRAME_CARD_CLASSES,
   Win10FrameWrapper,
@@ -258,6 +259,7 @@ export function SettingsWindow() {
     useState<SettingsSectionId>("general");
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  useRevealUtilityWindow(settings !== null || loadError !== null);
 
   const [pendingDirChange, setPendingDirChange] =
     useState<PendingDirectoryChange | null>(null);
@@ -844,10 +846,6 @@ export function SettingsWindow() {
     [dockHandleLengthDraft]
   );
   const previewCornerRadius = Math.min(6, Math.max(2, dockPeekDraft));
-  const previewStripPillThickness = Math.max(
-    2,
-    Math.min(4, Math.round(dockStripWidthDraft * 0.36))
-  );
 
   return (
     <Win10FrameWrapper win10Frame={win10Frame}>
@@ -1456,7 +1454,7 @@ export function SettingsWindow() {
                       >
                         {activeDockHideMode === "strip" ? (
                           <div
-                            className="absolute right-0 top-1/2 flex h-[104px] -translate-y-1/2 items-center justify-center overflow-hidden transition-[width] duration-150"
+                            className="absolute right-0 top-1/2 h-[104px] -translate-y-1/2 overflow-hidden transition-[width] duration-150"
                             style={{
                               width: `${dockStripWidthDraft}px`,
                               backgroundColor: NOTE_THEMES.yellow.headerBg,
@@ -1465,15 +1463,7 @@ export function SettingsWindow() {
                               borderColor: NOTE_THEMES.yellow.border,
                               boxShadow: "0 2px 7px -1px rgba(60, 45, 10, 0.18)",
                             }}
-                          >
-                            <div
-                              className="h-10 rounded-full opacity-85"
-                              style={{
-                                width: `${previewStripPillThickness}px`,
-                                backgroundColor: NOTE_THEMES.yellow.accent,
-                              }}
-                            />
-                          </div>
+                          />
                         ) : (
                           previewHandles.map((handle) => (
                             <div

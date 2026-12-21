@@ -27,6 +27,72 @@ pub struct DockHandleVisual {
     pub border_rgb: (u8, u8, u8),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeTooltipAlign {
+    Start,
+    Center,
+    End,
+}
+
+impl NativeTooltipAlign {
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "start" => Self::Start,
+            "end" => Self::End,
+            _ => Self::Center,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeTooltipSide {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl NativeTooltipSide {
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw {
+            "top" => Self::Top,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::Bottom,
+        }
+    }
+}
+
+/// Physical-pixel anchor and text specification for a native layered popup tooltip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeTooltipVisual {
+    pub owner_label: String,
+    pub tooltip_id: String,
+    pub content: String,
+    pub shortcut: Option<String>,
+    pub anchor_x_phys: i32,
+    pub anchor_w_phys: i32,
+    pub win_top_phys: i32,
+    pub win_bottom_phys: i32,
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_width: i32,
+    pub work_height: i32,
+    pub scale: f64,
+    pub align: NativeTooltipAlign,
+    pub preferred_side: NativeTooltipSide,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TooltipBadgeRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub radius: f64,
+}
+
 /// Returns true when the current OS requires transparent CSS rounded corners (Windows 10)
 /// instead of native DWM window corner rounding (Windows 11+).
 pub fn uses_css_rounded_frame() -> bool {
@@ -114,6 +180,303 @@ pub fn clear_all_dock_handles(app: &AppHandle) {
 
     #[cfg(target_os = "linux")]
     linux::clear_all_dock_handles(app);
+}
+
+/// Shows or updates the singleton native layered tooltip window.
+/// Returns `Ok(true)` when handled natively (Windows) or `Ok(false)` to fall back to DOM tooltips.
+pub fn show_native_tooltip(
+    app: &AppHandle,
+    visual: NativeTooltipVisual,
+) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::show_native_tooltip(app, visual);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::show_native_tooltip(app, visual);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::show_native_tooltip(app, visual);
+    }
+    #[allow(unreachable_code)]
+    Ok(false)
+}
+
+/// Hides the native tooltip if owned by `owner_label` (and matching `tooltip_id` when `Some`).
+pub fn hide_native_tooltip(app: &AppHandle, owner_label: &str, tooltip_id: Option<&str>) {
+    #[cfg(target_os = "windows")]
+    windows::hide_native_tooltip(app, owner_label, tooltip_id);
+
+    #[cfg(target_os = "macos")]
+    macos::hide_native_tooltip(app, owner_label, tooltip_id);
+
+    #[cfg(target_os = "linux")]
+    linux::hide_native_tooltip(app, owner_label, tooltip_id);
+}
+
+/// Hides the native tooltip if currently owned by `owner_label`.
+pub fn hide_native_tooltip_for_owner(owner_label: &str) {
+    #[cfg(target_os = "windows")]
+    windows::hide_native_tooltip_for_owner(owner_label);
+
+    #[cfg(target_os = "macos")]
+    macos::hide_native_tooltip_for_owner(owner_label);
+
+    #[cfg(target_os = "linux")]
+    linux::hide_native_tooltip_for_owner(owner_label);
+}
+
+/// Destroys the singleton native tooltip window during application shutdown.
+pub fn destroy_native_tooltip() {
+    #[cfg(target_os = "windows")]
+    windows::destroy_native_tooltip();
+
+    #[cfg(target_os = "macos")]
+    macos::destroy_native_tooltip();
+
+    #[cfg(target_os = "linux")]
+    linux::destroy_native_tooltip();
+}
+
+/// Computes the physical `(x, y)` origin for a native tooltip anchored horizontally to a trigger
+/// button and vertically outside the collapsed host window edge, clamped inside `work_area`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_native_tooltip_position(
+    anchor_x_phys: i32,
+    anchor_w_phys: i32,
+    win_top_phys: i32,
+    win_bottom_phys: i32,
+    tip_w: i32,
+    tip_h: i32,
+    work_x: i32,
+    work_y: i32,
+    work_width: i32,
+    work_height: i32,
+    scale: f64,
+    align: NativeTooltipAlign,
+    preferred_side: NativeTooltipSide,
+) -> (i32, i32) {
+    let safe_scale = if scale.is_finite() && scale > 0.1 {
+        scale
+    } else {
+        1.0
+    };
+    let gap = (6.0 * safe_scale).round().max(1.0) as i32;
+    let margin = (6.0 * safe_scale).round().max(1.0) as i32;
+    let work_right = work_x + work_width;
+    let work_bottom = work_y + work_height;
+
+    let min_x = work_x + margin;
+    let max_x = (work_right - tip_w - margin).max(min_x);
+    let min_y = work_y + margin;
+    let max_y = (work_bottom - tip_h - margin).max(min_y);
+
+    let raw_x = match align {
+        NativeTooltipAlign::Start => anchor_x_phys,
+        NativeTooltipAlign::End => anchor_x_phys + anchor_w_phys - tip_w,
+        NativeTooltipAlign::Center => anchor_x_phys + (anchor_w_phys - tip_w) / 2,
+    };
+    let x = raw_x.clamp(min_x, max_x);
+
+    let above_y = win_top_phys - tip_h - gap;
+    let below_y = win_bottom_phys + gap;
+
+    let raw_y = match preferred_side {
+        NativeTooltipSide::Top => {
+            if above_y >= min_y {
+                above_y
+            } else if below_y + tip_h <= work_bottom - margin {
+                below_y
+            } else {
+                above_y
+            }
+        }
+        NativeTooltipSide::Bottom | NativeTooltipSide::Left | NativeTooltipSide::Right => {
+            if below_y + tip_h <= work_bottom - margin {
+                below_y
+            } else {
+                above_y
+            }
+        }
+    };
+    let y = raw_y.clamp(min_y, max_y);
+    (x, y)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn point_in_rounded_rect(px: f64, py: f64, x0: f64, y0: f64, w: f64, h: f64, r: f64) -> bool {
+    if px < x0 || px > x0 + w || py < y0 || py > y0 + h {
+        return false;
+    }
+    if r <= 0.0 {
+        return true;
+    }
+    let lx = px - x0;
+    let ly = py - y0;
+    let dx = if lx < r {
+        r - lx
+    } else if lx > w - r {
+        lx - (w - r)
+    } else {
+        0.0
+    };
+    let dy = if ly < r {
+        r - ly
+    } else if ly > h - r {
+        ly - (h - r)
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy <= r * r
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn rounded_rect_inner_distance(cx: f64, cy: f64, w: f64, h: f64, r: f64) -> f64 {
+    let hx = w * 0.5;
+    let hy = h * 0.5;
+    let px = (cx - hx).abs() - (hx - r);
+    let py = (cy - hy).abs() - (hy - r);
+    let outside = px.max(0.0).hypot(py.max(0.0));
+    let inside = px.max(py).min(0.0);
+    -(outside + inside - r)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn blend_over_rgb(bg: (f64, f64, f64), fg: (f64, f64, f64), alpha: f64) -> (f64, f64, f64) {
+    let a = alpha.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    (
+        bg.0 * inv + fg.0 * a,
+        bg.1 * inv + fg.1 * a,
+        bg.2 * inv + fg.2 * a,
+    )
+}
+
+/// Renders the unpremultiplied BGRA background buffer (`#26231E`, 1px `rgba(255,255,255,0.10)`
+/// inner border, optional shortcut badge `rgba(255,255,255,0.14)`) and 4x4 supersampled
+/// rounded-rect alpha mask (target interior opacity `242` ~= 95%) for a native tooltip DIB.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn render_native_tooltip_background(
+    width: usize,
+    height: usize,
+    radius: f64,
+    badge: Option<TooltipBadgeRect>,
+) -> (Vec<u8>, Vec<u8>) {
+    const SUBSAMPLES: [f64; 4] = [0.125, 0.375, 0.625, 0.875];
+    const BASE_RGB: (f64, f64, f64) = (0x26 as f64, 0x23 as f64, 0x1E as f64);
+    const WHITE_RGB: (f64, f64, f64) = (255.0, 255.0, 255.0);
+    const TARGET_OPACITY: f64 = 242.0;
+
+    let w = width.max(1);
+    let h = height.max(1);
+    let wf = w as f64;
+    let hf = h as f64;
+    let r = radius.clamp(0.0, (wf * 0.5).min(hf * 0.5));
+
+    let mut bgra = vec![0u8; w * h * 4];
+    let mut alpha_mask = vec![0u8; w * h];
+
+    let badge_f = badge.and_then(|b| {
+        if b.width > 0 && b.height > 0 {
+            let bw = b.width as f64;
+            let bh = b.height as f64;
+            let br = b.radius.clamp(0.0, (bw * 0.5).min(bh * 0.5));
+            Some((b.x as f64, b.y as f64, bw, bh, br))
+        } else {
+            None
+        }
+    });
+
+    for y in 0..h {
+        let cy = y as f64 + 0.5;
+        let y0 = y as f64;
+        let y1 = y0 + 1.0;
+        let near_corner_y = r > 0.0 && (y0 < r || y1 > hf - r);
+
+        for x in 0..w {
+            let cx = x as f64 + 0.5;
+            let x0 = x as f64;
+            let x1 = x0 + 1.0;
+            let in_corner_box = near_corner_y && (x0 < r || x1 > wf - r);
+
+            let coverage = if in_corner_box {
+                let mut inside_count = 0u32;
+                for &oy in &SUBSAMPLES {
+                    let py = y0 + oy;
+                    for &ox in &SUBSAMPLES {
+                        if point_in_rounded_rect(x0 + ox, py, 0.0, 0.0, wf, hf, r) {
+                            inside_count += 1;
+                        }
+                    }
+                }
+                inside_count as f64 / 16.0
+            } else {
+                1.0
+            };
+
+            let mask_idx = y * w + x;
+            let alpha_u8 = (coverage * TARGET_OPACITY).round().clamp(0.0, 255.0) as u8;
+            alpha_mask[mask_idx] = alpha_u8;
+
+            if alpha_u8 == 0 {
+                continue;
+            }
+
+            let mut color = BASE_RGB;
+
+            if let Some((bx, by, bw, bh, br)) = badge_f {
+                if x1 > bx && x0 < bx + bw && y1 > by && y0 < by + bh {
+                    let mut badge_inside = 0u32;
+                    for &oy in &SUBSAMPLES {
+                        let py = y0 + oy;
+                        for &ox in &SUBSAMPLES {
+                            if point_in_rounded_rect(x0 + ox, py, bx, by, bw, bh, br) {
+                                badge_inside += 1;
+                            }
+                        }
+                    }
+                    if badge_inside > 0 {
+                        let badge_cov = badge_inside as f64 / 16.0;
+                        color = blend_over_rgb(color, WHITE_RGB, 0.14 * badge_cov);
+                    }
+                }
+            }
+
+            if rounded_rect_inner_distance(cx, cy, wf, hf, r) < 1.0 {
+                color = blend_over_rgb(color, WHITE_RGB, 0.10);
+            }
+
+            let idx = mask_idx * 4;
+            bgra[idx] = color.2.round().clamp(0.0, 255.0) as u8;
+            bgra[idx + 1] = color.1.round().clamp(0.0, 255.0) as u8;
+            bgra[idx + 2] = color.0.round().clamp(0.0, 255.0) as u8;
+            bgra[idx + 3] = 255;
+        }
+    }
+
+    (bgra, alpha_mask)
+}
+
+/// Restores each pixel's alpha channel from `alpha_mask` (repairing alpha bytes cleared by
+/// GDI `DrawTextW`) and premultiplies `(B, G, R)` for `UpdateLayeredWindow(AC_SRC_ALPHA)`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn apply_alpha_mask_and_premultiply(bgra: &mut [u8], alpha_mask: &[u8]) {
+    for (px, &alpha) in bgra.chunks_exact_mut(4).zip(alpha_mask.iter()) {
+        if alpha == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+            px[3] = 0;
+        } else {
+            let a = alpha as u16;
+            px[0] = ((px[0] as u16 * a + 127) / 255) as u8;
+            px[1] = ((px[1] as u16 * a + 127) / 255) as u8;
+            px[2] = ((px[2] as u16 * a + 127) / 255) as u8;
+            px[3] = alpha;
+        }
+    }
 }
 
 /// Renders a 32-bit premultiplied BGRA top-down pixel buffer for a docked bookmark handle.
@@ -310,6 +673,8 @@ pub fn show_window_no_activate(window: &WebviewWindow) {
 
 /// Hides a window reliably across platforms, syncing framework state and native visibility.
 pub fn hide_window(window: &WebviewWindow) {
+    hide_native_tooltip_for_owner(window.label());
+
     #[cfg(target_os = "windows")]
     windows::hide_window(window);
 
@@ -528,5 +893,213 @@ mod tests {
         assert_eq!(pixel_at(&top_buf, 40, 30, 0), [0xFC, 0xE5, 0xCA, 255]);
         // Inner edge y=3 uses border_rgb.
         assert_eq!(pixel_at(&top_buf, 40, 20, 3), [0xC6, 0xB0, 0xEC, 255]);
+    }
+
+    #[test]
+    fn tooltip_position_defaults_below_and_flips_above_near_bottom() {
+        // Normal middle position: bottom-preferred places 6px below window bottom.
+        let (x, y) = compute_native_tooltip_position(
+            500,
+            24,
+            200,
+            244,
+            100,
+            28,
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            NativeTooltipAlign::Center,
+            NativeTooltipSide::Bottom,
+        );
+        assert_eq!(x, 462);
+        assert_eq!(y, 250);
+
+        // Near bottom of work area: flips above window top (`win_top - tip_h - gap`).
+        let (x2, y2) = compute_native_tooltip_position(
+            500,
+            24,
+            990,
+            1034,
+            100,
+            28,
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            NativeTooltipAlign::Center,
+            NativeTooltipSide::Left,
+        );
+        assert_eq!(x2, 462);
+        assert_eq!(y2, 990 - 28 - 6);
+    }
+
+    #[test]
+    fn tooltip_position_respects_top_preference_and_flips_below_near_top() {
+        // Enough room above: places above window top.
+        let (_, y_above) = compute_native_tooltip_position(
+            400,
+            24,
+            200,
+            244,
+            80,
+            26,
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            NativeTooltipAlign::Center,
+            NativeTooltipSide::Top,
+        );
+        assert_eq!(y_above, 200 - 26 - 6);
+
+        // Too close to top edge: flips below window bottom.
+        let (_, y_flipped) = compute_native_tooltip_position(
+            400,
+            24,
+            10,
+            54,
+            80,
+            26,
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            NativeTooltipAlign::Center,
+            NativeTooltipSide::Top,
+        );
+        assert_eq!(y_flipped, 54 + 6);
+    }
+
+    #[test]
+    fn tooltip_position_aligns_start_center_end_and_clamps_horizontally() {
+        let (x_start, _) = compute_native_tooltip_position(
+            500,
+            24,
+            200,
+            244,
+            100,
+            28,
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            NativeTooltipAlign::Start,
+            NativeTooltipSide::Bottom,
+        );
+        assert_eq!(x_start, 500);
+
+        let (x_end, _) = compute_native_tooltip_position(
+            500,
+            24,
+            200,
+            244,
+            100,
+            28,
+            0,
+            0,
+            1920,
+            1040,
+            1.0,
+            NativeTooltipAlign::End,
+            NativeTooltipSide::Bottom,
+        );
+        assert_eq!(x_end, 424);
+
+        // Clamp left edge with 6px * scale margin (scale 1.5 -> 9px).
+        let (x_left_clamped, _) = compute_native_tooltip_position(
+            2,
+            20,
+            200,
+            244,
+            120,
+            36,
+            0,
+            0,
+            1920,
+            1040,
+            1.5,
+            NativeTooltipAlign::Center,
+            NativeTooltipSide::Bottom,
+        );
+        assert_eq!(x_left_clamped, 9);
+
+        // Clamp right edge with 9px margin.
+        let (x_right_clamped, _) = compute_native_tooltip_position(
+            1900,
+            20,
+            200,
+            244,
+            120,
+            36,
+            0,
+            0,
+            1920,
+            1040,
+            1.5,
+            NativeTooltipAlign::Start,
+            NativeTooltipSide::Bottom,
+        );
+        assert_eq!(x_right_clamped, 1920 - 120 - 9);
+    }
+
+    #[test]
+    fn tooltip_background_and_alpha_recovery_handles_corners_border_badge_and_premultiply() {
+        let w = 80;
+        let h = 28;
+        let badge = TooltipBadgeRect {
+            x: 48,
+            y: 5,
+            width: 24,
+            height: 18,
+            radius: 4.0,
+        };
+        let (mut buf, alpha_mask) = render_native_tooltip_background(w, h, 8.0, Some(badge));
+        assert_eq!(buf.len(), w * h * 4);
+        assert_eq!(alpha_mask.len(), w * h);
+
+        // Four outer corners are outside the 8px rounded rect -> transparent.
+        assert_eq!(alpha_mask[0], 0);
+        assert_eq!(alpha_mask[w - 1], 0);
+        assert_eq!(alpha_mask[(h - 1) * w], 0);
+        assert_eq!(alpha_mask[(h - 1) * w + (w - 1)], 0);
+
+        // Interior has target opacity 242 (~95%).
+        assert_eq!(alpha_mask[14 * w + 20], 242);
+
+        // Border pixel at top-center is brighter than plain interior background.
+        let border_px = pixel_at(&buf, w, 40, 0);
+        let interior_px = pixel_at(&buf, w, 20, 14);
+        assert!(border_px[2] > interior_px[2] && border_px[1] > interior_px[1]);
+
+        // Shortcut badge interior is brighter than plain interior background.
+        let badge_px = pixel_at(&buf, w, 60, 14);
+        assert!(badge_px[2] > interior_px[2] && badge_px[1] > interior_px[1]);
+
+        // Simulate GDI DrawTextW writing crisp white text `#FBF7EC` while clearing alpha to 0.
+        let text_idx = (14 * w + 20) * 4;
+        buf[text_idx] = 0xEC;
+        buf[text_idx + 1] = 0xF7;
+        buf[text_idx + 2] = 0xFB;
+        buf[text_idx + 3] = 0;
+
+        apply_alpha_mask_and_premultiply(&mut buf, &alpha_mask);
+
+        // Text pixel alpha is restored to 242 and premultiplied accurately.
+        let recovered = pixel_at(&buf, w, 20, 14);
+        assert_eq!(recovered[3], 242);
+        assert_eq!(recovered[0], ((0xECu16 * 242 + 127) / 255) as u8);
+        assert_eq!(recovered[1], ((0xF7u16 * 242 + 127) / 255) as u8);
+        assert_eq!(recovered[2], ((0xFBu16 * 242 + 127) / 255) as u8);
+
+        // Every pixel strictly satisfies premultiplied alpha invariant (B, G, R <= A).
+        for px in buf.chunks_exact(4) {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+        }
     }
 }
