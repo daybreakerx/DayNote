@@ -13,6 +13,12 @@ import {
   type CheatSheetTarget,
 } from "../lib/bridge";
 import {
+  isWin10CssFrame,
+  useWin10TransparentDocument,
+  WIN10_FRAME_CARD_CLASSES,
+  Win10FrameWrapper,
+} from "../lib/windowFrame";
+import {
   buildShortcutGroups,
   matchesShortcutQuery,
   matchesSyntaxQuery,
@@ -218,6 +224,9 @@ function renderSyntaxPreview(item: SyntaxItem): ReactNode {
 }
 
 export function CheatSheetWindow() {
+  const win10Frame = isWin10CssFrame();
+  useWin10TransparentDocument(win10Frame);
+
   const [activeTab, setActiveTab] = useState<CheatSheetTab>("syntax");
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("全部");
@@ -440,14 +449,17 @@ export function CheatSheetWindow() {
   const inNoteCheatLabel = formatShortcutLabel("CmdOrCtrl+Slash") || "Ctrl+/";
 
   return (
-    <div
-      className="relative flex h-full w-full flex-col overflow-hidden border select-none"
-      style={{
-        backgroundColor: THEME.background,
-        color: THEME.text,
-        borderColor: THEME.border,
-      }}
-    >
+    <Win10FrameWrapper win10Frame={win10Frame}>
+      <div
+        className={`relative flex h-full w-full flex-col overflow-hidden border select-none ${
+          win10Frame ? WIN10_FRAME_CARD_CLASSES : ""
+        }`}
+        style={{
+          backgroundColor: THEME.background,
+          color: THEME.text,
+          borderColor: THEME.border,
+        }}
+      >
       {/* Frameless Header */}
       <header
         data-tauri-drag-region
@@ -795,6 +807,7 @@ export function CheatSheetWindow() {
             : "暂无打开的便签"}
         </span>
       </footer>
-    </div>
+      </div>
+    </Win10FrameWrapper>
   );
 }

@@ -18,7 +18,8 @@ use crate::dock::{
 };
 use crate::platform;
 use crate::settings::{
-    current_dock_handle_length, current_dock_peek_width, current_shortcuts, ShortcutConfig,
+    current_dock_handle_length, current_dock_hide_mode, current_dock_peek_width,
+    current_dock_strip_width, current_shortcuts, DockHideMode, ShortcutConfig,
 };
 
 const REVEAL_FALLBACK_TIMEOUT_MS: u64 = 1500;
@@ -181,6 +182,8 @@ struct WindowBootstrapPayload<'a> {
     dock_state: DockStatePayload,
     auto_focus_title: bool,
     shortcuts: ShortcutConfig,
+    dock_hide_mode: DockHideMode,
+    dock_strip_width: u32,
     dock_peek_width: u32,
     dock_handle_length: u32,
 }
@@ -293,10 +296,12 @@ fn build_bootstrap_script(
     tabs: &[TabSummary],
     pinned: bool,
     collapsed: bool,
-    bg_hex: &str,
+    bg_css: &str,
     dock_state: DockStatePayload,
     auto_focus_title: bool,
     shortcuts: ShortcutConfig,
+    dock_hide_mode: DockHideMode,
+    dock_strip_width: u32,
     dock_peek_width: u32,
     dock_handle_length: u32,
 ) -> String {
@@ -310,18 +315,21 @@ fn build_bootstrap_script(
         dock_state,
         auto_focus_title,
         shortcuts,
+        dock_hide_mode,
+        dock_strip_width,
         dock_peek_width,
         dock_handle_length,
     };
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     let safe_json = escape_js_json(&json);
 
-    // Apply bg_hex both immediately (if documentElement exists) and on DOMContentLoaded
-    // so non-yellow notes never flash the fallback stylesheet background.
+    // Apply bg_css both immediately (if documentElement exists) and on DOMContentLoaded
+    // so non-yellow notes never flash the fallback stylesheet background (and Windows 10
+    // transparent CSS rounded corners keep a genuinely transparent document root).
     format!(
         "window.__DAYNOTE_BOOTSTRAP__ = {safe_json};\
          (function(){{\
-           var applyBg = function(){{ if (document.documentElement) {{ document.documentElement.style.backgroundColor = '{bg_hex}'; }} }};\
+           var applyBg = function(){{ if (document.documentElement) {{ document.documentElement.style.backgroundColor = '{bg_css}'; }} }};\
            applyBg();\
            document.addEventListener('DOMContentLoaded', applyBg, {{ once: true }});\
          }})();"
@@ -469,17 +477,26 @@ fn open_host_window(
     auto_focus_title: bool,
 ) -> Result<String, String> {
     let label = new_window_label();
+    let win10_frame = platform::uses_css_rounded_frame();
     let url = WebviewUrl::App(
-        format!(
-            "index.html?windowLabel={}&noteId={}",
-            label, active_note.meta.id
-        )
+        if win10_frame {
+            format!(
+                "index.html?windowLabel={}&noteId={}&frame=win10",
+                label, active_note.meta.id
+            )
+        } else {
+            format!(
+                "index.html?windowLabel={}&noteId={}",
+                label, active_note.meta.id
+            )
+        }
         .into(),
     );
     let width = width.max(240.0);
     let height = if collapsed { 44.0 } else { height.max(180.0) };
     let effective_topmost = pinned || dock_edge.is_some();
     let (bg_color, bg_hex) = note_background_color(active_note.meta.color);
+    let bootstrap_bg = if win10_frame { "transparent" } else { bg_hex };
 
     let registry = app.state::<WindowRegistry>().inner().clone();
     let dock_manager = app.state::<DockManager>().inner().clone();
@@ -503,6 +520,8 @@ fn open_host_window(
 
     let dock_state = dock_manager.get_dock_state(&label);
     let shortcuts = current_shortcuts(app);
+    let dock_hide_mode = current_dock_hide_mode(app);
+    let dock_strip_width = current_dock_strip_width(app);
     let dock_peek_width = current_dock_peek_width(app);
     let dock_handle_length = current_dock_handle_length(app);
     let bootstrap_script = build_bootstrap_script(
@@ -512,30 +531,38 @@ fn open_host_window(
         &tabs,
         pinned,
         collapsed,
-        bg_hex,
+        bootstrap_bg,
         dock_state,
         auto_focus_title,
         shortcuts,
+        dock_hide_mode,
+        dock_strip_width,
         dock_peek_width,
         dock_handle_length,
     );
 
-    let window = match webview_window_builder(app, &label, url)
+    let mut builder = webview_window_builder(app, &label, url)
         .title("DayNote")
         .visible(false)
         .skip_taskbar(true)
-        .background_color(bg_color)
         .initialization_script(&bootstrap_script)
         .decorations(false)
         .resizable(true)
         .maximizable(false)
-        .shadow(true)
         .always_on_top(effective_topmost)
         .inner_size(width, height)
         .min_inner_size(240.0, 44.0)
-        .position(x, y)
-        .build()
-    {
+        .position(x, y);
+    builder = if win10_frame {
+        builder
+            .transparent(true)
+            .shadow(false)
+            .background_color(Color(0, 0, 0, 0))
+    } else {
+        builder.background_color(bg_color).shadow(true)
+    };
+
+    let window = match builder.build() {
         Ok(win) => win,
         Err(e) => {
             registry.remove(&label);
@@ -544,7 +571,9 @@ fn open_host_window(
         }
     };
 
-    platform::apply_rounded_window_corners(&window);
+    if !win10_frame {
+        platform::apply_rounded_window_corners(&window);
+    }
 
     // Ensure restored windows are visible on an active monitor, and align docked notes cleanly.
     if let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&window) {

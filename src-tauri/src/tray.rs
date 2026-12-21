@@ -181,26 +181,33 @@ pub fn build_preview(content: &str) -> String {
         .join("\n")
 }
 
-/// Computes the physical top-left position for the side preview window next to `tray-menu`.
-/// Prefers placing the preview 8 logical pixels to the left of `tray-menu`, flipping to the
-/// right side when space on the left is insufficient, while staying clamped within `work_area`.
-pub fn compute_tray_preview_position(
+/// Computes the physical top-left position for the side preview window next to `tray-menu`,
+/// accounting for optional transparent outer shadow padding (`shadow_pad_logical`) so the
+/// visual card edges sit at an exact 8 logical pixel gap from `tray-menu` and 4px inside `work_area`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_tray_preview_position_with_pad(
     tray_rect: RectPx,
     work_area: RectPx,
     anchor_offset_y_logical: f64,
     preview_width_logical: f64,
     preview_height_logical: f64,
     scale: f64,
+    shadow_pad_logical: f64,
 ) -> (i32, i32) {
     let scale = if scale.is_finite() && scale > 0.1 {
         scale
     } else {
         1.0
     };
+    let pad = if shadow_pad_logical.is_finite() && shadow_pad_logical > 0.0 {
+        shadow_pad_logical
+    } else {
+        0.0
+    };
     let preview_w = preview_width_logical * scale;
     let preview_h = preview_height_logical * scale;
-    let gap = TRAY_PREVIEW_GAP_LOGICAL * scale;
-    let edge_margin = 4.0 * scale;
+    let gap = (TRAY_PREVIEW_GAP_LOGICAL - 2.0 * pad) * scale;
+    let edge_margin = (4.0 - pad) * scale;
 
     let work_left = work_area.x as f64;
     let work_top = work_area.y as f64;
@@ -225,7 +232,7 @@ pub fn compute_tray_preview_position(
     } else {
         0.0
     };
-    let raw_y = tray_rect.y as f64 + safe_offset * scale - 16.0 * scale;
+    let raw_y = tray_rect.y as f64 + safe_offset * scale - (16.0 + pad) * scale;
     let min_y = work_top + edge_margin;
     let max_y = (work_bottom - preview_h - edge_margin).max(min_y);
     let y = raw_y.clamp(min_y, max_y);
@@ -233,9 +240,34 @@ pub fn compute_tray_preview_position(
     (x.round() as i32, y.round() as i32)
 }
 
-/// Computes the physical top-left position for the tray popup so it appears next to the tray
-/// icon (above the taskbar by default) while staying fully inside the monitor work area.
-pub fn compute_tray_menu_position(
+/// Computes the physical top-left position for the side preview window next to `tray-menu`.
+/// Prefers placing the preview 8 logical pixels to the left of `tray-menu`, flipping to the
+/// right side when space on the left is insufficient, while staying clamped within `work_area`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn compute_tray_preview_position(
+    tray_rect: RectPx,
+    work_area: RectPx,
+    anchor_offset_y_logical: f64,
+    preview_width_logical: f64,
+    preview_height_logical: f64,
+    scale: f64,
+) -> (i32, i32) {
+    compute_tray_preview_position_with_pad(
+        tray_rect,
+        work_area,
+        anchor_offset_y_logical,
+        preview_width_logical,
+        preview_height_logical,
+        scale,
+        0.0,
+    )
+}
+
+/// Computes the physical top-left position for the tray popup so its visual card appears next
+/// to the tray icon (8px gap) and stays inside `work_area` (4px visual margin) even when the
+/// outer window includes transparent CSS shadow padding (`shadow_pad_logical`).
+#[allow(clippy::too_many_arguments)]
+pub fn compute_tray_menu_position_with_pad(
     tray_x: f64,
     tray_y: f64,
     tray_width: f64,
@@ -244,11 +276,17 @@ pub fn compute_tray_menu_position(
     window_width_logical: f64,
     window_height_logical: f64,
     scale: f64,
+    shadow_pad_logical: f64,
 ) -> (i32, i32) {
     let scale = if scale.is_finite() && scale > 0.1 {
         scale
     } else {
         1.0
+    };
+    let pad = if shadow_pad_logical.is_finite() && shadow_pad_logical > 0.0 {
+        shadow_pad_logical
+    } else {
+        0.0
     };
     let window_w = window_width_logical * scale;
     let window_h = window_height_logical * scale;
@@ -256,8 +294,8 @@ pub fn compute_tray_menu_position(
     let work_top = work_area.y as f64;
     let work_right = work_area.right() as f64;
     let work_bottom = work_area.bottom() as f64;
-    let edge_margin = 4.0 * scale;
-    let gap = 8.0 * scale;
+    let edge_margin = (4.0 - pad) * scale;
+    let gap = (8.0 - pad) * scale;
 
     let has_rect = tray_width > 0.0 && tray_height > 0.0;
     let anchor_x = if has_rect {
@@ -285,6 +323,33 @@ pub fn compute_tray_menu_position(
     }
     let y = y.clamp(min_y, max_y);
     (x.round() as i32, y.round() as i32)
+}
+
+/// Computes the physical top-left position for the tray popup so it appears next to the tray
+/// icon (above the taskbar by default) while staying fully inside the monitor work area.
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub fn compute_tray_menu_position(
+    tray_x: f64,
+    tray_y: f64,
+    tray_width: f64,
+    tray_height: f64,
+    work_area: RectPx,
+    window_width_logical: f64,
+    window_height_logical: f64,
+    scale: f64,
+) -> (i32, i32) {
+    compute_tray_menu_position_with_pad(
+        tray_x,
+        tray_y,
+        tray_width,
+        tray_height,
+        work_area,
+        window_width_logical,
+        window_height_logical,
+        scale,
+        0.0,
+    )
 }
 
 pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
@@ -345,8 +410,12 @@ pub fn emit_tray_refresh(app: &AppHandle) {
     // Avoid resizing while the tray menu is already visible so hovering rows never jitters.
     if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {
         if !window.is_visible().unwrap_or(false) {
+            let pad = platform::popup_shadow_pad_logical();
             let height = compute_tray_menu_height(snapshot.notes.len());
-            let _ = window.set_size(LogicalSize::new(TRAY_MENU_WIDTH, height));
+            let _ = window.set_size(LogicalSize::new(
+                TRAY_MENU_WIDTH + 2.0 * pad,
+                height + 2.0 * pad,
+            ));
         }
     }
     let _ = app.emit(TRAY_REFRESH_EVENT, &snapshot);
@@ -356,19 +425,27 @@ pub fn hide_tray_preview(app: &AppHandle) {
     if let Some(state) = app.try_state::<TrayMenuState>() {
         state.next_preview_gen();
     }
-    if let Some(window) = app.get_webview_window(TRAY_PREVIEW_LABEL) {
-        let _ = window.hide();
-    }
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_handle.get_webview_window(TRAY_PREVIEW_LABEL) {
+            platform::hide_window(&window);
+        }
+    });
 }
 
 pub fn hide_tray_menu(app: &AppHandle) {
     if let Some(state) = app.try_state::<TrayMenuState>() {
         state.bump_session_gen();
     }
-    hide_tray_preview(app);
-    if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {
-        let _ = window.hide();
-    }
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(preview) = app_handle.get_webview_window(TRAY_PREVIEW_LABEL) {
+            platform::hide_window(&preview);
+        }
+        if let Some(menu) = app_handle.get_webview_window(TRAY_MENU_LABEL) {
+            platform::hide_window(&menu);
+        }
+    });
 }
 
 pub fn handle_tray_menu_blur(app: &AppHandle) {
@@ -420,26 +497,42 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
     if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
         return Ok(());
     }
-    let window = webview_window_builder(
-        app,
-        TRAY_MENU_LABEL,
-        WebviewUrl::App("index.html?view=tray".into()),
-    )
-    .title("DayNote")
-    .inner_size(TRAY_MENU_WIDTH, TRAY_MENU_BASE_HEIGHT)
-    .decorations(false)
-    .resizable(false)
-    .maximizable(false)
-    .minimizable(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(true)
-    .visible(false)
-    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
-    .build()
-    .map_err(|error| error.to_string())?;
+    let win10_frame = platform::uses_css_rounded_frame();
+    let pad = if win10_frame {
+        platform::WIN10_POPUP_SHADOW_PAD
+    } else {
+        0.0
+    };
+    let url = if win10_frame {
+        "index.html?view=tray&frame=win10"
+    } else {
+        "index.html?view=tray"
+    };
+    let mut builder = webview_window_builder(app, TRAY_MENU_LABEL, WebviewUrl::App(url.into()))
+        .title("DayNote")
+        .inner_size(TRAY_MENU_WIDTH + 2.0 * pad, TRAY_MENU_BASE_HEIGHT + 2.0 * pad)
+        .decorations(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false);
+    builder = if win10_frame {
+        builder
+            .transparent(true)
+            .shadow(false)
+            .background_color(Color(0, 0, 0, 0))
+    } else {
+        builder
+            .shadow(true)
+            .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    };
+    let window = builder.build().map_err(|error| error.to_string())?;
 
-    platform::apply_rounded_window_corners(&window);
+    if !win10_frame {
+        platform::apply_rounded_window_corners(&window);
+    }
 
     let blur_app = app.clone();
     window.on_window_event(move |event| {
@@ -462,27 +555,47 @@ pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
     if app.get_webview_window(TRAY_PREVIEW_LABEL).is_some() {
         return Ok(());
     }
-    let window = webview_window_builder(
-        app,
-        TRAY_PREVIEW_LABEL,
-        WebviewUrl::App("index.html?view=tray-preview".into()),
-    )
-    .title("DayNote Preview")
-    .inner_size(TRAY_PREVIEW_WIDTH, TRAY_PREVIEW_HEIGHT)
-    .decorations(false)
-    .resizable(false)
-    .maximizable(false)
-    .minimizable(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(true)
-    .visible(false)
-    .focused(false)
-    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
-    .build()
-    .map_err(|error| error.to_string())?;
+    let win10_frame = platform::uses_css_rounded_frame();
+    let pad = if win10_frame {
+        platform::WIN10_POPUP_SHADOW_PAD
+    } else {
+        0.0
+    };
+    let url = if win10_frame {
+        "index.html?view=tray-preview&frame=win10"
+    } else {
+        "index.html?view=tray-preview"
+    };
+    let mut builder =
+        webview_window_builder(app, TRAY_PREVIEW_LABEL, WebviewUrl::App(url.into()))
+            .title("DayNote Preview")
+            .inner_size(
+                TRAY_PREVIEW_WIDTH + 2.0 * pad,
+                TRAY_PREVIEW_HEIGHT + 2.0 * pad,
+            )
+            .decorations(false)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .focused(false);
+    builder = if win10_frame {
+        builder
+            .transparent(true)
+            .shadow(false)
+            .background_color(Color(0, 0, 0, 0))
+    } else {
+        builder
+            .shadow(true)
+            .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    };
+    let window = builder.build().map_err(|error| error.to_string())?;
 
-    platform::apply_rounded_window_corners(&window);
+    if !win10_frame {
+        platform::apply_rounded_window_corners(&window);
+    }
 
     let blur_app = app.clone();
     window.on_window_event(move |event| {
@@ -563,13 +676,17 @@ pub fn show_tray_preview_blocking(
         return Ok(());
     }
 
-    let (px, py) = compute_tray_preview_position(
+    let pad = platform::popup_shadow_pad_logical();
+    let preview_w = TRAY_PREVIEW_WIDTH + 2.0 * pad;
+    let preview_h = TRAY_PREVIEW_HEIGHT + 2.0 * pad;
+    let (px, py) = compute_tray_preview_position_with_pad(
         tray_rect,
         work_rect,
         anchor_offset_y,
-        TRAY_PREVIEW_WIDTH,
-        TRAY_PREVIEW_HEIGHT,
+        preview_w,
+        preview_h,
         scale,
+        pad,
     );
 
     // Final visibility & session-generation check + show run on the UI main thread so an
@@ -590,10 +707,10 @@ pub fn show_tray_preview_blocking(
             })
             .unwrap_or(true);
         if !tray_visible || !gen_current {
-            let _ = preview_win.hide();
+            platform::hide_window(&preview_win);
             return;
         }
-        let _ = preview_win.set_size(LogicalSize::new(TRAY_PREVIEW_WIDTH, TRAY_PREVIEW_HEIGHT));
+        let _ = preview_win.set_size(LogicalSize::new(preview_w, preview_h));
         let _ = preview_win.set_position(PhysicalPosition::new(px, py));
         let _ = app_handle.emit_to(TRAY_PREVIEW_LABEL, TRAY_PREVIEW_EVENT, &summary);
         platform::show_window_no_activate(&preview_win);
@@ -643,6 +760,7 @@ pub fn toggle_tray_menu(app: &AppHandle, position: PhysicalPosition<f64>, rect: 
             return;
         }
     }
+    hide_tray_preview(app);
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         show_tray_menu_blocking(&app_handle, position, rect);
@@ -710,17 +828,21 @@ fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rec
     } else {
         (position.x, position.y, 0.0, 0.0)
     };
+    let pad = platform::popup_shadow_pad_logical();
     let max_fit_height = ((work_rect.height as f64 / scale.max(0.5)) - 16.0).max(240.0);
     let height = height.min(max_fit_height);
-    let (px, py) = compute_tray_menu_position(
+    let outer_width = TRAY_MENU_WIDTH + 2.0 * pad;
+    let outer_height = height + 2.0 * pad;
+    let (px, py) = compute_tray_menu_position_with_pad(
         tray_x,
         tray_y,
         tray_w,
         tray_h,
         work_rect,
-        TRAY_MENU_WIDTH,
-        height,
+        outer_width,
+        outer_height,
         scale,
+        pad,
     );
 
     if app.get_webview_window(TRAY_MENU_LABEL).is_none() {
@@ -730,7 +852,7 @@ fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rec
         return;
     };
 
-    let _ = window.set_size(LogicalSize::new(TRAY_MENU_WIDTH, height));
+    let _ = window.set_size(LogicalSize::new(outer_width, outer_height));
     let _ = app.emit_to(TRAY_MENU_LABEL, TRAY_REFRESH_EVENT, &snapshot);
     let _ = window.set_position(PhysicalPosition::new(px, py));
     if let Some(state) = app.try_state::<TrayMenuState>() {
@@ -1204,5 +1326,110 @@ mod tests {
         assert!(!state.is_session_current(initial_session));
         assert!(state.is_session_current(next_session));
         assert!(!state.is_preview_current(preview_b));
+    }
+
+    #[test]
+    fn tray_positions_with_win10_shadow_pad_keep_visual_card_edges_identical() {
+        let work = RectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let pad = platform::WIN10_POPUP_SHADOW_PAD;
+        let pad_px = pad as i32;
+
+        // Tray menu: visual card position with pad=8 matches pad=0 exactly.
+        let (x0, y0) = compute_tray_menu_position_with_pad(
+            1800.0,
+            1044.0,
+            32.0,
+            28.0,
+            work,
+            TRAY_MENU_WIDTH,
+            TRAY_MENU_BASE_HEIGHT,
+            1.0,
+            0.0,
+        );
+        let (x_pad, y_pad) = compute_tray_menu_position_with_pad(
+            1800.0,
+            1044.0,
+            32.0,
+            28.0,
+            work,
+            TRAY_MENU_WIDTH + 2.0 * pad,
+            TRAY_MENU_BASE_HEIGHT + 2.0 * pad,
+            1.0,
+            pad,
+        );
+        assert_eq!(x_pad + pad_px, x0);
+        assert_eq!(y_pad + pad_px, y0);
+
+        // Tray preview: visual card gap (8px) and vertical alignment match pad=0 exactly.
+        let tray_card = RectPx {
+            x: 1600,
+            y: 520,
+            width: TRAY_MENU_WIDTH as i32,
+            height: 510,
+        };
+        let tray_outer = RectPx {
+            x: tray_card.x - pad_px,
+            y: tray_card.y - pad_px,
+            width: tray_card.width + 2 * pad_px,
+            height: tray_card.height + 2 * pad_px,
+        };
+        let (px0, py0) = compute_tray_preview_position_with_pad(
+            tray_card,
+            work,
+            100.0,
+            TRAY_PREVIEW_WIDTH,
+            TRAY_PREVIEW_HEIGHT,
+            1.0,
+            0.0,
+        );
+        let (px_pad, py_pad) = compute_tray_preview_position_with_pad(
+            tray_outer,
+            work,
+            100.0 + pad,
+            TRAY_PREVIEW_WIDTH + 2.0 * pad,
+            TRAY_PREVIEW_HEIGHT + 2.0 * pad,
+            1.0,
+            pad,
+        );
+        assert_eq!(px_pad + pad_px, px0);
+        assert_eq!(py_pad + pad_px, py0);
+
+        // Right-side flip also maintains exact 8px visual gap between cards.
+        let tray_left_card = RectPx {
+            x: 12,
+            y: 520,
+            width: TRAY_MENU_WIDTH as i32,
+            height: 510,
+        };
+        let tray_left_outer = RectPx {
+            x: tray_left_card.x - pad_px,
+            y: tray_left_card.y - pad_px,
+            width: tray_left_card.width + 2 * pad_px,
+            height: tray_left_card.height + 2 * pad_px,
+        };
+        let (rx0, _) = compute_tray_preview_position_with_pad(
+            tray_left_card,
+            work,
+            100.0,
+            TRAY_PREVIEW_WIDTH,
+            TRAY_PREVIEW_HEIGHT,
+            1.0,
+            0.0,
+        );
+        let (rx_pad, _) = compute_tray_preview_position_with_pad(
+            tray_left_outer,
+            work,
+            100.0 + pad,
+            TRAY_PREVIEW_WIDTH + 2.0 * pad,
+            TRAY_PREVIEW_HEIGHT + 2.0 * pad,
+            1.0,
+            pad,
+        );
+        assert_eq!(rx_pad + pad_px, rx0);
     }
 }

@@ -194,6 +194,8 @@ function NoteApp() {
             initialDockState={initialDockState}
             autoFocusTitle={bootstrap?.autoFocusTitle}
             initialShortcuts={bootstrap?.shortcuts}
+            initialDockHideMode={bootstrap?.dockHideMode}
+            initialDockStripWidth={bootstrap?.dockStripWidth}
             initialDockPeekWidth={bootstrap?.dockPeekWidth}
             initialDockHandleLength={bootstrap?.dockHandleLength}
           />
@@ -213,6 +215,8 @@ function NoteApp() {
       initialDockState={initialDockState}
       autoFocusTitle={bootstrap?.autoFocusTitle}
       initialShortcuts={bootstrap?.shortcuts}
+      initialDockHideMode={bootstrap?.dockHideMode}
+      initialDockStripWidth={bootstrap?.dockStripWidth}
       initialDockPeekWidth={bootstrap?.dockPeekWidth}
       initialDockHandleLength={bootstrap?.dockHandleLength}
     />

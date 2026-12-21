@@ -15,6 +15,12 @@ import {
   useState,
 } from "react";
 import { noteBridge, updaterBridge } from "../lib/bridge";
+import {
+  isWin10CssFrame,
+  useWin10TransparentDocument,
+  WIN10_FRAME_CARD_CLASSES,
+  Win10FrameWrapper,
+} from "../lib/windowFrame";
 import type { UpdateStatusPayload } from "../types/updater";
 import { Tooltip } from "./Tooltip";
 
@@ -66,6 +72,9 @@ function getErrorMessage(error: unknown): string {
 }
 
 export function UpdaterWindow() {
+  const win10Frame = isWin10CssFrame();
+  useWin10TransparentDocument(win10Frame);
+
   const [state, setState] = useState<UpdateStatusPayload>(INITIAL_STATE);
   const [pendingAction, setPendingAction] = useState<
     "check" | "install" | null
@@ -492,14 +501,17 @@ export function UpdaterWindow() {
   }
 
   return (
-    <div
-      className="flex h-full w-full select-none flex-col overflow-hidden border"
-      style={{
-        backgroundColor: THEME.background,
-        color: THEME.text,
-        borderColor: THEME.border,
-      }}
-    >
+    <Win10FrameWrapper win10Frame={win10Frame}>
+      <div
+        className={`flex h-full w-full select-none flex-col overflow-hidden border ${
+          win10Frame ? WIN10_FRAME_CARD_CLASSES : ""
+        }`}
+        style={{
+          backgroundColor: THEME.background,
+          color: THEME.text,
+          borderColor: THEME.border,
+        }}
+      >
       <style>{`@keyframes daynote-updater-indeterminate {
         0% { transform: translateX(-120%); }
         100% { transform: translateX(320%); }
@@ -557,6 +569,7 @@ export function UpdaterWindow() {
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col p-4">{content}</main>
-    </div>
+      </div>
+    </Win10FrameWrapper>
   );
 }

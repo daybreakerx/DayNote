@@ -16,8 +16,8 @@ use crate::dock::{
 };
 use crate::platform;
 use crate::settings::{
-    self, NewNoteMode, SettingsManager, SettingsSnapshot, ShortcutAction, ShortcutCheckResult,
-    ShortcutConfig, SETTINGS_CHANGED_EVENT,
+    self, DockHideMode, NewNoteMode, SettingsManager, SettingsSnapshot, ShortcutAction,
+    ShortcutCheckResult, ShortcutConfig, SETTINGS_CHANGED_EVENT,
 };
 use crate::tray;
 use crate::updater::{self, UpdateStatusPayload, UpdaterManager};
@@ -1099,6 +1099,24 @@ pub async fn update_shortcuts(
     shortcuts: ShortcutConfig,
 ) -> Result<SettingsSnapshot, String> {
     manager.update_shortcuts(&app, shortcuts)
+}
+
+#[tauri::command]
+pub async fn update_dock_hide_mode(
+    app: AppHandle,
+    manager: State<'_, SettingsManager>,
+    mode: DockHideMode,
+) -> Result<SettingsSnapshot, String> {
+    manager.update_dock_hide_mode(&app, mode)
+}
+
+#[tauri::command]
+pub async fn update_dock_strip_width(
+    app: AppHandle,
+    manager: State<'_, SettingsManager>,
+    width: u32,
+) -> Result<SettingsSnapshot, String> {
+    manager.update_dock_strip_width(&app, width)
 }
 
 #[tauri::command]

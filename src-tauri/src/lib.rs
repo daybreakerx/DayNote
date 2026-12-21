@@ -71,6 +71,8 @@ pub fn run() {
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
             let _ = store.ensure_welcome_note().map_err(|e| e.to_string())?;
 
+            let initial_hide_mode = settings_manager.dock_hide_mode();
+            let initial_strip_width = settings_manager.dock_strip_width() as f64;
             let initial_peek_width = settings_manager.dock_peek_width() as f64;
             let initial_handle_length = settings_manager.dock_handle_length() as f64;
             app.manage(settings_manager);
@@ -78,8 +80,12 @@ pub fn run() {
                 store: Mutex::new(store),
             });
             app.manage(WindowRegistry::new());
-            let dock_manager =
-                DockManager::with_dock_settings(initial_peek_width, initial_handle_length);
+            let dock_manager = DockManager::with_dock_settings(
+                initial_hide_mode,
+                initial_strip_width,
+                initial_peek_width,
+                initial_handle_length,
+            );
             app.manage(dock_manager.clone());
             app.manage(updater::UpdaterManager::new(&handle));
             app.manage(tray::TrayMenuState::new());
@@ -152,6 +158,8 @@ pub fn run() {
             commands::open_system_startup_settings,
             commands::check_shortcut_availability,
             commands::update_shortcuts,
+            commands::update_dock_hide_mode,
+            commands::update_dock_strip_width,
             commands::update_dock_peek_width,
             commands::update_dock_handle_length,
             commands::update_default_note_color,

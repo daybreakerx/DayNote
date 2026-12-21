@@ -315,25 +315,46 @@ pub fn open_updater_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let window = crate::windows::webview_window_builder(
+    let win10_frame = crate::platform::uses_css_rounded_frame();
+    let pad = if win10_frame {
+        crate::platform::WIN10_POPUP_SHADOW_PAD
+    } else {
+        0.0
+    };
+    let url = if win10_frame {
+        "index.html?view=updater&frame=win10"
+    } else {
+        "index.html?view=updater"
+    };
+
+    let mut builder = crate::windows::webview_window_builder(
         app,
         UPDATER_WINDOW_LABEL,
-        WebviewUrl::App("index.html?view=updater".into()),
+        WebviewUrl::App(url.into()),
     )
     .title("DayNote 更新")
-    .inner_size(360.0, 320.0)
+    .inner_size(360.0 + 2.0 * pad, 320.0 + 2.0 * pad)
     .decorations(false)
     .resizable(false)
     .maximizable(false)
     .minimizable(false)
     .always_on_top(true)
-    .shadow(true)
-    .center()
-    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
-    .build()
-    .map_err(|error| error.to_string())?;
+    .center();
+    builder = if win10_frame {
+        builder
+            .transparent(true)
+            .shadow(false)
+            .background_color(Color(0, 0, 0, 0))
+    } else {
+        builder
+            .shadow(true)
+            .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    };
+    let window = builder.build().map_err(|error| error.to_string())?;
 
-    crate::platform::apply_rounded_window_corners(&window);
+    if !win10_frame {
+        crate::platform::apply_rounded_window_corners(&window);
+    }
     Ok(())
 }
 

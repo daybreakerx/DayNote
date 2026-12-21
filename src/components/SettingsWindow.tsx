@@ -21,22 +21,34 @@ import {
   trayBridge,
 } from "../lib/bridge";
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
+import {
+  isWin10CssFrame,
+  useWin10TransparentDocument,
+  WIN10_FRAME_CARD_CLASSES,
+  Win10FrameWrapper,
+} from "../lib/windowFrame";
 import { NOTE_COLORS, NOTE_THEMES, type NoteColor } from "../types/note";
 import {
   DEFAULT_DOCK_HANDLE_LENGTH,
+  DEFAULT_DOCK_HIDE_MODE,
   DEFAULT_DOCK_PEEK_WIDTH,
+  DEFAULT_DOCK_STRIP_WIDTH,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
   MAX_DOCK_HANDLE_LENGTH,
   MAX_DOCK_PEEK_WIDTH,
+  MAX_DOCK_STRIP_WIDTH,
   MIN_DOCK_HANDLE_LENGTH,
   MIN_DOCK_PEEK_WIDTH,
+  MIN_DOCK_STRIP_WIDTH,
   type DirectorySwitchMode,
+  type DockHideMode,
   type NewNoteMode,
   type SettingsSnapshot,
   type ShortcutAction,
   type ShortcutRegistrationStatus,
 } from "../types/settings";
+import { AppIcon } from "./AppIcon";
 import { Tooltip } from "./Tooltip";
 
 const THEME = {
@@ -166,52 +178,6 @@ function fireAndForget(result: Promise<unknown> | void): void {
   void Promise.resolve(result).catch(() => {});
 }
 
-function BrandLogo({ size = "sm" }: { size?: "sm" | "lg" }) {
-  const isLarge = size === "lg";
-  return (
-    <span
-      className={`relative grid shrink-0 place-items-center overflow-hidden ${
-        isLarge ? "h-[52px] w-[52px] rounded-[14px]" : "h-6 w-6 rounded-[7px]"
-      }`}
-      style={{
-        background: "linear-gradient(150deg, #FDF0B8, #F2D46B)",
-        boxShadow:
-          "inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(80, 62, 20, 0.25)",
-      }}
-      aria-hidden="true"
-    >
-      <span
-        className={`flex flex-col ${
-          isLarge ? "-mt-1.5 gap-[4px]" : "-mt-0.5 gap-[2px]"
-        }`}
-      >
-        <span
-          className={
-            isLarge
-              ? "h-[3px] w-5 rounded-full bg-[#23201A]/55"
-              : "h-[2px] w-2.5 rounded-full bg-[#23201A]/55"
-          }
-        />
-        <span
-          className={
-            isLarge
-              ? "h-[3px] w-5 rounded-full bg-[#23201A]/35"
-              : "h-[2px] w-2.5 rounded-full bg-[#23201A]/35"
-          }
-        />
-      </span>
-      <span
-        className={`pointer-events-none absolute bottom-0 right-0 ${
-          isLarge ? "h-4 w-4 rounded-br-[14px]" : "h-2 w-2 rounded-br-[7px]"
-        }`}
-        style={{
-          background: "linear-gradient(135deg, transparent 50%, #E8844E 50%)",
-        }}
-      />
-    </span>
-  );
-}
-
 function KeycapSequence({
   label,
   compact = false,
@@ -285,6 +251,9 @@ function computePreviewHandles(handleLength: number) {
 }
 
 export function SettingsWindow() {
+  const win10Frame = isWin10CssFrame();
+  useWin10TransparentDocument(win10Frame);
+
   const [activeSection, setActiveSection] =
     useState<SettingsSectionId>("general");
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
@@ -302,6 +271,16 @@ export function SettingsWindow() {
 
   const [notePrefsBusy, setNotePrefsBusy] = useState(false);
   const [notePrefsError, setNotePrefsError] = useState<string | null>(null);
+
+  const [dockModeBusy, setDockModeBusy] = useState(false);
+  const [dockModeError, setDockModeError] = useState<string | null>(null);
+
+  const [dockStripWidthDraft, setDockStripWidthDraft] = useState<number>(
+    DEFAULT_DOCK_STRIP_WIDTH
+  );
+  const [dockStripWidthError, setDockStripWidthError] = useState<string | null>(
+    null
+  );
 
   const [dockPeekDraft, setDockPeekDraft] = useState<number>(
     DEFAULT_DOCK_PEEK_WIDTH
@@ -333,6 +312,10 @@ export function SettingsWindow() {
   const recordingActionRef = useRef<ShortcutAction | null>(null);
   const requestTokenRef = useRef(0);
   const appliedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dockStripWidthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const dockStripWidthSeqRef = useRef(0);
   const dockPeekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockPeekSeqRef = useRef(0);
   const dockHandleLengthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -343,6 +326,12 @@ export function SettingsWindow() {
   const updateSettings = useCallback((next: SettingsSnapshot) => {
     settingsRef.current = next;
     setSettings(next);
+    if (
+      typeof next.dockStripWidth === "number" &&
+      dockStripWidthTimerRef.current === null
+    ) {
+      setDockStripWidthDraft(next.dockStripWidth);
+    }
     if (
       typeof next.dockPeekWidth === "number" &&
       dockPeekTimerRef.current === null
@@ -381,6 +370,10 @@ export function SettingsWindow() {
       if (appliedTimerRef.current) {
         clearTimeout(appliedTimerRef.current);
         appliedTimerRef.current = null;
+      }
+      if (dockStripWidthTimerRef.current) {
+        clearTimeout(dockStripWidthTimerRef.current);
+        dockStripWidthTimerRef.current = null;
       }
       if (dockPeekTimerRef.current) {
         clearTimeout(dockPeekTimerRef.current);
@@ -721,6 +714,50 @@ export function SettingsWindow() {
     }
   };
 
+  const handleSelectDockHideMode = async (mode: DockHideMode) => {
+    const current = settingsRef.current;
+    if (!current || dockModeBusy || current.dockHideMode === mode) return;
+    setDockModeBusy(true);
+    setDockModeError(null);
+    try {
+      const updated = await settingsBridge.updateDockHideMode(mode);
+      if (!mountedRef.current) return;
+      updateSettings(updated);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setDockModeError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setDockModeBusy(false);
+    }
+  };
+
+  const commitDockStripWidth = useCallback(
+    async (width: number) => {
+      const seq = ++dockStripWidthSeqRef.current;
+      try {
+        setDockStripWidthError(null);
+        const updated = await settingsBridge.updateDockStripWidth(width);
+        if (!mountedRef.current || seq !== dockStripWidthSeqRef.current) return;
+        updateSettings(updated);
+      } catch (error) {
+        if (!mountedRef.current || seq !== dockStripWidthSeqRef.current) return;
+        setDockStripWidthError(getErrorMessage(error));
+      }
+    },
+    [updateSettings]
+  );
+
+  const handleDockStripWidthInput = (nextWidth: number) => {
+    setDockStripWidthDraft(nextWidth);
+    if (dockStripWidthTimerRef.current) {
+      clearTimeout(dockStripWidthTimerRef.current);
+    }
+    dockStripWidthTimerRef.current = setTimeout(() => {
+      dockStripWidthTimerRef.current = null;
+      void commitDockStripWidth(nextWidth);
+    }, 80);
+  };
+
   const commitDockPeekWidth = useCallback(
     async (width: number) => {
       const seq = ++dockPeekSeqRef.current;
@@ -800,36 +837,45 @@ export function SettingsWindow() {
   const activeNav =
     SIDEBAR_ITEMS.find((item) => item.id === activeSection) ?? SIDEBAR_ITEMS[0];
 
+  const activeDockHideMode: DockHideMode =
+    settings?.dockHideMode ?? DEFAULT_DOCK_HIDE_MODE;
   const previewHandles = useMemo(
     () => computePreviewHandles(dockHandleLengthDraft),
     [dockHandleLengthDraft]
   );
   const previewCornerRadius = Math.min(6, Math.max(2, dockPeekDraft));
+  const previewStripPillThickness = Math.max(
+    2,
+    Math.min(4, Math.round(dockStripWidthDraft * 0.36))
+  );
 
   return (
-    <div
-      className="flex h-full w-full overflow-hidden border select-none"
-      style={{
-        backgroundColor: THEME.background,
-        color: THEME.text,
-        borderColor: THEME.border,
-      }}
-    >
-      {/* Left Sidebar */}
-      <aside
-        className="flex w-[180px] shrink-0 flex-col border-r px-2.5 pb-3 pt-3.5"
+    <Win10FrameWrapper win10Frame={win10Frame}>
+      <div
+        className={`flex h-full w-full overflow-hidden border select-none ${
+          win10Frame ? WIN10_FRAME_CARD_CLASSES : ""
+        }`}
         style={{
-          backgroundColor: THEME.sidebar,
+          backgroundColor: THEME.background,
+          color: THEME.text,
           borderColor: THEME.border,
         }}
       >
-        <div
-          data-tauri-drag-region
-          className="flex items-center gap-2.5 px-1.5 pb-4 pt-0.5"
+        {/* Left Sidebar */}
+        <aside
+          className="flex w-[180px] shrink-0 flex-col border-r px-2.5 pb-3 pt-3.5"
+          style={{
+            backgroundColor: THEME.sidebar,
+            borderColor: THEME.border,
+          }}
         >
-          <span data-tauri-drag-region className="inline-flex">
-            <BrandLogo size="sm" />
-          </span>
+          <div
+            data-tauri-drag-region
+            className="flex items-center gap-2.5 px-1.5 pb-4 pt-0.5"
+          >
+            <span data-tauri-drag-region className="inline-flex">
+              <AppIcon size="sm" />
+            </span>
           <span
             data-tauri-drag-region
             className="text-[13.5px] font-semibold tracking-tight"
@@ -1308,7 +1354,76 @@ export function SettingsWindow() {
 
               {activeSection === "dock" && (
                 <div>
-                  <div className={GROUP_TITLE_CLASS}>标签式把手预览</div>
+                  <div className={GROUP_TITLE_CLASS}>贴边隐藏样式</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="flex items-center justify-between gap-3.5 px-3.5 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          隐藏样式
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          {activeDockHideMode === "strip"
+                            ? "经典模式：便签滑入屏幕边缘，沿整条边露出细条，滑过整边即可展开"
+                            : "防误触模式：边缘仅保留小巧圆角书签，同边自动错开，多标签显示多色条"}
+                        </p>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="贴边隐藏样式"
+                        className="inline-flex shrink-0 gap-0.5 rounded-[9px] border p-0.5"
+                        style={{
+                          backgroundColor: "rgba(80, 62, 20, 0.06)",
+                          borderColor: "rgba(80, 62, 20, 0.08)",
+                        }}
+                      >
+                        {(
+                          [
+                            { value: "strip", label: "边缘细条" },
+                            { value: "tag", label: "书签把手" },
+                          ] as const
+                        ).map(({ value, label }) => {
+                          const isSelected = activeDockHideMode === value;
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              disabled={dockModeBusy}
+                              onClick={() => void handleSelectDockHideMode(value)}
+                              className={`h-6 rounded-[7px] px-2.5 text-[11.5px] whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                                isSelected
+                                  ? "bg-[#FFFDF4] font-semibold text-[#23201A] shadow-[0_1px_2px_rgba(80,62,20,0.16),0_0_0_1px_rgba(80,62,20,0.05)]"
+                                  : "text-[#7A725A] hover:text-[#23201A]"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {dockModeError && (
+                      <div
+                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                        style={{
+                          borderColor: THEME.border,
+                          backgroundColor: "rgba(220, 38, 38, 0.06)",
+                        }}
+                      >
+                        {dockModeError}
+                      </div>
+                    )}
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>实时预览</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1319,9 +1434,15 @@ export function SettingsWindow() {
                         style={{ color: THEME.muted }}
                       >
                         <span>
-                          右侧边缘实时效果（同边自动错开 · 悬停直接展开）
+                          {activeDockHideMode === "strip"
+                            ? "右侧边缘实时效果（沿整边露出 · 滑过整边展开）"
+                            : "右侧边缘实时效果（同边自动错开 · 悬停直接展开）"}
                         </span>
-                        <span className="shrink-0">多标签显示为多色条</span>
+                        <span className="shrink-0">
+                          {activeDockHideMode === "strip"
+                            ? `露出宽度 ${dockStripWidthDraft}px`
+                            : "多标签显示为多色条"}
+                        </span>
                       </div>
 
                       <div
@@ -1331,194 +1452,304 @@ export function SettingsWindow() {
                             "linear-gradient(135deg, #D7DEE6, #E9E1D3)",
                           boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.07)",
                         }}
-                        aria-label="贴边把手实时预览"
+                        aria-label="贴边隐藏实时预览"
                       >
-                        {previewHandles.map((handle) => (
+                        {activeDockHideMode === "strip" ? (
                           <div
-                            key={handle.id}
-                            className="absolute right-0 transition-[top,height] duration-150"
+                            className="absolute right-0 top-1/2 flex h-[104px] -translate-y-1/2 items-center justify-center overflow-hidden transition-[width] duration-150"
                             style={{
-                              top: `${handle.start}px`,
-                              width: `${dockPeekDraft}px`,
-                              height: `${handle.len}px`,
-                              background: handle.background,
+                              width: `${dockStripWidthDraft}px`,
+                              backgroundColor: NOTE_THEMES.yellow.headerBg,
                               borderStyle: "solid",
                               borderWidth: "1px 0 1px 1px",
-                              borderTopColor: handle.borderTopColor,
-                              borderLeftColor: handle.borderLeftColor,
-                              borderBottomColor: handle.borderBottomColor,
-                              borderRadius: `${previewCornerRadius}px 0 0 ${previewCornerRadius}px`,
-                              boxShadow: "0 2px 7px -1px rgba(60, 45, 10, 0.22)",
+                              borderColor: NOTE_THEMES.yellow.border,
+                              boxShadow: "0 2px 7px -1px rgba(60, 45, 10, 0.18)",
                             }}
-                          />
-                        ))}
+                          >
+                            <div
+                              className="h-10 rounded-full opacity-85"
+                              style={{
+                                width: `${previewStripPillThickness}px`,
+                                backgroundColor: NOTE_THEMES.yellow.accent,
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          previewHandles.map((handle) => (
+                            <div
+                              key={handle.id}
+                              className="absolute right-0 transition-[top,height] duration-150"
+                              style={{
+                                top: `${handle.start}px`,
+                                width: `${dockPeekDraft}px`,
+                                height: `${handle.len}px`,
+                                background: handle.background,
+                                borderStyle: "solid",
+                                borderWidth: "1px 0 1px 1px",
+                                borderTopColor: handle.borderTopColor,
+                                borderLeftColor: handle.borderLeftColor,
+                                borderBottomColor: handle.borderBottomColor,
+                                borderRadius: `${previewCornerRadius}px 0 0 ${previewCornerRadius}px`,
+                                boxShadow: "0 2px 7px -1px rgba(60, 45, 10, 0.22)",
+                              }}
+                            />
+                          ))
+                        )}
                       </div>
                     </div>
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>把手尺寸</div>
+                  <div className={GROUP_TITLE_CLASS}>尺寸设置</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
                   >
-                    {/* Peek thickness */}
-                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-semibold">
-                          把手粗细
+                    {activeDockHideMode === "strip" ? (
+                      <>
+                        <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-semibold">
+                              贴边露出宽度
+                            </div>
+                            <p
+                              className="mt-0.5 text-[11.5px] leading-relaxed"
+                              style={{ color: THEME.muted }}
+                            >
+                              留在屏幕边缘的可见细条宽度（{MIN_DOCK_STRIP_WIDTH}–
+                              {MAX_DOCK_STRIP_WIDTH}px），拖动后实时生效
+                            </p>
+                          </div>
+                          <div className="flex w-[224px] shrink-0 items-center gap-2">
+                            <input
+                              type="range"
+                              aria-label="贴边露出宽度"
+                              min={MIN_DOCK_STRIP_WIDTH}
+                              max={MAX_DOCK_STRIP_WIDTH}
+                              step={1}
+                              value={dockStripWidthDraft}
+                              onChange={(e) =>
+                                handleDockStripWidthInput(Number(e.target.value))
+                              }
+                              className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
+                            />
+                            <span
+                              className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
+                              style={{
+                                backgroundColor: "rgba(255, 255, 255, 0.60)",
+                                borderColor: THEME.border,
+                                color: THEME.text,
+                              }}
+                            >
+                              {dockStripWidthDraft}px
+                            </span>
+                            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
+                              {dockStripWidthDraft !==
+                                DEFAULT_DOCK_STRIP_WIDTH && (
+                                <Tooltip content="恢复默认">
+                                  <button
+                                    type="button"
+                                    aria-label="恢复默认贴边露出宽度"
+                                    onClick={() => {
+                                      if (dockStripWidthTimerRef.current) {
+                                        clearTimeout(
+                                          dockStripWidthTimerRef.current
+                                        );
+                                        dockStripWidthTimerRef.current = null;
+                                      }
+                                      setDockStripWidthDraft(
+                                        DEFAULT_DOCK_STRIP_WIDTH
+                                      );
+                                      void commitDockStripWidth(
+                                        DEFAULT_DOCK_STRIP_WIDTH
+                                      );
+                                    }}
+                                    className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
+                                    style={{ color: THEME.muted }}
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  </button>
+                                </Tooltip>
+                              )}
+                            </span>
+                          </div>
                         </div>
-                        <p
-                          className="mt-0.5 text-[11.5px] leading-relaxed"
-                          style={{ color: THEME.muted }}
-                        >
-                          留在屏幕边缘的精确宽度（{MIN_DOCK_PEEK_WIDTH}–
-                          {MAX_DOCK_PEEK_WIDTH}px），拖动后实时生效
-                        </p>
-                      </div>
-                      <div className="flex w-[224px] shrink-0 items-center gap-2">
-                        <input
-                          type="range"
-                          aria-label="把手粗细"
-                          min={MIN_DOCK_PEEK_WIDTH}
-                          max={MAX_DOCK_PEEK_WIDTH}
-                          step={1}
-                          value={dockPeekDraft}
-                          onChange={(e) =>
-                            handleDockPeekInput(Number(e.target.value))
-                          }
-                          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
-                        />
-                        <span
-                          className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
-                          style={{
-                            backgroundColor: "rgba(255, 255, 255, 0.60)",
-                            borderColor: THEME.border,
-                            color: THEME.text,
-                          }}
-                        >
-                          {dockPeekDraft}px
-                        </span>
-                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
-                          {dockPeekDraft !== DEFAULT_DOCK_PEEK_WIDTH && (
-                            <Tooltip content="恢复默认">
-                              <button
-                                type="button"
-                                aria-label="恢复默认把手粗细"
-                                onClick={() => {
-                                  if (dockPeekTimerRef.current) {
-                                    clearTimeout(dockPeekTimerRef.current);
-                                    dockPeekTimerRef.current = null;
-                                  }
-                                  setDockPeekDraft(DEFAULT_DOCK_PEEK_WIDTH);
-                                  void commitDockPeekWidth(
-                                    DEFAULT_DOCK_PEEK_WIDTH
-                                  );
-                                }}
-                                className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
-                                style={{ color: THEME.muted }}
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" />
-                              </button>
-                            </Tooltip>
-                          )}
-                        </span>
-                      </div>
-                    </div>
 
-                    {dockPeekError && (
-                      <div
-                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
-                        style={{
-                          borderColor: THEME.border,
-                          backgroundColor: "rgba(220, 38, 38, 0.06)",
-                        }}
-                      >
-                        {dockPeekError}
-                      </div>
-                    )}
-
-                    {/* Handle length */}
-                    <div
-                      className="flex items-center justify-between gap-4 border-t px-3.5 py-3"
-                      style={{ borderColor: THEME.border }}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-semibold">
-                          把手长度
+                        {dockStripWidthError && (
+                          <div
+                            className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                            style={{
+                              borderColor: THEME.border,
+                              backgroundColor: "rgba(220, 38, 38, 0.06)",
+                            }}
+                          >
+                            {dockStripWidthError}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {/* Peek thickness */}
+                        <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-semibold">
+                              把手粗细
+                            </div>
+                            <p
+                              className="mt-0.5 text-[11.5px] leading-relaxed"
+                              style={{ color: THEME.muted }}
+                            >
+                              留在屏幕边缘的精确宽度（{MIN_DOCK_PEEK_WIDTH}–
+                              {MAX_DOCK_PEEK_WIDTH}px），拖动后实时生效
+                            </p>
+                          </div>
+                          <div className="flex w-[224px] shrink-0 items-center gap-2">
+                            <input
+                              type="range"
+                              aria-label="把手粗细"
+                              min={MIN_DOCK_PEEK_WIDTH}
+                              max={MAX_DOCK_PEEK_WIDTH}
+                              step={1}
+                              value={dockPeekDraft}
+                              onChange={(e) =>
+                                handleDockPeekInput(Number(e.target.value))
+                              }
+                              className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
+                            />
+                            <span
+                              className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
+                              style={{
+                                backgroundColor: "rgba(255, 255, 255, 0.60)",
+                                borderColor: THEME.border,
+                                color: THEME.text,
+                              }}
+                            >
+                              {dockPeekDraft}px
+                            </span>
+                            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
+                              {dockPeekDraft !== DEFAULT_DOCK_PEEK_WIDTH && (
+                                <Tooltip content="恢复默认">
+                                  <button
+                                    type="button"
+                                    aria-label="恢复默认把手粗细"
+                                    onClick={() => {
+                                      if (dockPeekTimerRef.current) {
+                                        clearTimeout(dockPeekTimerRef.current);
+                                        dockPeekTimerRef.current = null;
+                                      }
+                                      setDockPeekDraft(DEFAULT_DOCK_PEEK_WIDTH);
+                                      void commitDockPeekWidth(
+                                        DEFAULT_DOCK_PEEK_WIDTH
+                                      );
+                                    }}
+                                    className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
+                                    style={{ color: THEME.muted }}
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  </button>
+                                </Tooltip>
+                              )}
+                            </span>
+                          </div>
                         </div>
-                        <p
-                          className="mt-0.5 text-[11.5px] leading-relaxed"
-                          style={{ color: THEME.muted }}
-                        >
-                          每个贴边标签占据的边缘长度（{MIN_DOCK_HANDLE_LENGTH}–
-                          {MAX_DOCK_HANDLE_LENGTH}px）
-                        </p>
-                      </div>
-                      <div className="flex w-[224px] shrink-0 items-center gap-2">
-                        <input
-                          type="range"
-                          aria-label="把手长度"
-                          min={MIN_DOCK_HANDLE_LENGTH}
-                          max={MAX_DOCK_HANDLE_LENGTH}
-                          step={1}
-                          value={dockHandleLengthDraft}
-                          onChange={(e) =>
-                            handleDockHandleLengthInput(Number(e.target.value))
-                          }
-                          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
-                        />
-                        <span
-                          className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
-                          style={{
-                            backgroundColor: "rgba(255, 255, 255, 0.60)",
-                            borderColor: THEME.border,
-                            color: THEME.text,
-                          }}
-                        >
-                          {dockHandleLengthDraft}px
-                        </span>
-                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
-                          {dockHandleLengthDraft !==
-                            DEFAULT_DOCK_HANDLE_LENGTH && (
-                            <Tooltip content="恢复默认">
-                              <button
-                                type="button"
-                                aria-label="恢复默认把手长度"
-                                onClick={() => {
-                                  if (dockHandleLengthTimerRef.current) {
-                                    clearTimeout(
-                                      dockHandleLengthTimerRef.current
-                                    );
-                                    dockHandleLengthTimerRef.current = null;
-                                  }
-                                  setDockHandleLengthDraft(
-                                    DEFAULT_DOCK_HANDLE_LENGTH
-                                  );
-                                  void commitDockHandleLength(
-                                    DEFAULT_DOCK_HANDLE_LENGTH
-                                  );
-                                }}
-                                className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
-                                style={{ color: THEME.muted }}
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" />
-                              </button>
-                            </Tooltip>
-                          )}
-                        </span>
-                      </div>
-                    </div>
 
-                    {dockHandleLengthError && (
-                      <div
-                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
-                        style={{
-                          borderColor: THEME.border,
-                          backgroundColor: "rgba(220, 38, 38, 0.06)",
-                        }}
-                      >
-                        {dockHandleLengthError}
-                      </div>
+                        {dockPeekError && (
+                          <div
+                            className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                            style={{
+                              borderColor: THEME.border,
+                              backgroundColor: "rgba(220, 38, 38, 0.06)",
+                            }}
+                          >
+                            {dockPeekError}
+                          </div>
+                        )}
+
+                        {/* Handle length */}
+                        <div
+                          className="flex items-center justify-between gap-4 border-t px-3.5 py-3"
+                          style={{ borderColor: THEME.border }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-semibold">
+                              把手长度
+                            </div>
+                            <p
+                              className="mt-0.5 text-[11.5px] leading-relaxed"
+                              style={{ color: THEME.muted }}
+                            >
+                              每个贴边标签占据的边缘长度（{MIN_DOCK_HANDLE_LENGTH}–
+                              {MAX_DOCK_HANDLE_LENGTH}px）
+                            </p>
+                          </div>
+                          <div className="flex w-[224px] shrink-0 items-center gap-2">
+                            <input
+                              type="range"
+                              aria-label="把手长度"
+                              min={MIN_DOCK_HANDLE_LENGTH}
+                              max={MAX_DOCK_HANDLE_LENGTH}
+                              step={1}
+                              value={dockHandleLengthDraft}
+                              onChange={(e) =>
+                                handleDockHandleLengthInput(
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
+                            />
+                            <span
+                              className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
+                              style={{
+                                backgroundColor: "rgba(255, 255, 255, 0.60)",
+                                borderColor: THEME.border,
+                                color: THEME.text,
+                              }}
+                            >
+                              {dockHandleLengthDraft}px
+                            </span>
+                            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
+                              {dockHandleLengthDraft !==
+                                DEFAULT_DOCK_HANDLE_LENGTH && (
+                                <Tooltip content="恢复默认">
+                                  <button
+                                    type="button"
+                                    aria-label="恢复默认把手长度"
+                                    onClick={() => {
+                                      if (dockHandleLengthTimerRef.current) {
+                                        clearTimeout(
+                                          dockHandleLengthTimerRef.current
+                                        );
+                                        dockHandleLengthTimerRef.current = null;
+                                      }
+                                      setDockHandleLengthDraft(
+                                        DEFAULT_DOCK_HANDLE_LENGTH
+                                      );
+                                      void commitDockHandleLength(
+                                        DEFAULT_DOCK_HANDLE_LENGTH
+                                      );
+                                    }}
+                                    className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
+                                    style={{ color: THEME.muted }}
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  </button>
+                                </Tooltip>
+                              )}
+                            </span>
+                          </div>
+                        </div>
+
+                        {dockHandleLengthError && (
+                          <div
+                            className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                            style={{
+                              borderColor: THEME.border,
+                              backgroundColor: "rgba(220, 38, 38, 0.06)",
+                            }}
+                          >
+                            {dockHandleLengthError}
+                          </div>
+                        )}
+                      </>
                     )}
                   </section>
                 </div>
@@ -1688,7 +1919,7 @@ export function SettingsWindow() {
                     style={SECTION_CARD_STYLE}
                   >
                     <div className="flex items-center gap-3.5 p-4">
-                      <BrandLogo size="lg" />
+                      <AppIcon size="lg" />
                       <div className="min-w-0 flex-1">
                         <h3 className="text-[16px] font-semibold leading-tight">
                           DayNote
@@ -1777,6 +2008,7 @@ export function SettingsWindow() {
           )}
         </main>
       </div>
-    </div>
+      </div>
+    </Win10FrameWrapper>
   );
 }

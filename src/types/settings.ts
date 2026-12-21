@@ -1,3 +1,7 @@
+import type { DockHideMode } from "./note";
+
+export type { DockHideMode } from "./note";
+
 export type ShortcutAction = "newNote" | "showAll" | "hideAll" | "cheatSheet";
 
 export interface ShortcutConfig {
@@ -29,6 +33,8 @@ export interface SettingsSnapshot {
   autostartNote: string | null;
   shortcuts: ShortcutConfig;
   shortcutStatus: ShortcutRegistrationStatus;
+  dockHideMode: DockHideMode;
+  dockStripWidth: number;
   dockPeekWidth: number;
   dockHandleLength: number;
   defaultNoteColor: import("./note").NoteColor;
@@ -76,6 +82,12 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
   hideAll: null,
   cheatSheet: "CommandOrControl+Alt+Slash",
 };
+
+export const DEFAULT_DOCK_HIDE_MODE: DockHideMode = "strip";
+
+export const DEFAULT_DOCK_STRIP_WIDTH = 10;
+export const MIN_DOCK_STRIP_WIDTH = 2;
+export const MAX_DOCK_STRIP_WIDTH = 20;
 
 export const DEFAULT_DOCK_PEEK_WIDTH = 4;
 export const MIN_DOCK_PEEK_WIDTH = 2;

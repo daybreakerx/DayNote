@@ -4,6 +4,10 @@ use tauri::{AppHandle, WebviewWindow};
 
 use super::DockHandleVisual;
 
+pub fn uses_css_rounded_frame() -> bool {
+    false
+}
+
 pub fn apply_rounded_window_corners(_window: &WebviewWindow) {}
 
 pub fn apply_sticky_window_style(_window: &WebviewWindow) {
@@ -18,6 +22,10 @@ pub fn clear_all_dock_handles(_app: &AppHandle) {}
 
 pub fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.show();
+}
+
+pub fn hide_window(window: &WebviewWindow) {
+    let _ = window.hide();
 }
 
 pub fn is_primary_mouse_down() -> bool {

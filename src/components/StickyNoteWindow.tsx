@@ -34,10 +34,12 @@ import {
   settingsBridge,
   trayBridge,
 } from "../lib/bridge";
+import { isWin10CssFrame } from "../lib/windowFrame";
 import {
   NOTE_COLORS,
   NOTE_THEMES,
   type DockEdge,
+  type DockHideMode,
   type DockStatePayload,
   type DockVisualState,
   type MergePreviewPayload,
@@ -48,7 +50,9 @@ import {
 } from "../types/note";
 import {
   DEFAULT_DOCK_HANDLE_LENGTH,
+  DEFAULT_DOCK_HIDE_MODE,
   DEFAULT_DOCK_PEEK_WIDTH,
+  DEFAULT_DOCK_STRIP_WIDTH,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
   type NewNoteMode,
@@ -81,6 +85,8 @@ interface StickyNoteWindowProps {
   initialDockState?: DockStatePayload;
   autoFocusTitle?: boolean;
   initialShortcuts?: ShortcutConfig;
+  initialDockHideMode?: DockHideMode;
+  initialDockStripWidth?: number;
   initialDockPeekWidth?: number;
   initialDockHandleLength?: number;
 }
@@ -123,9 +129,12 @@ export function StickyNoteWindow({
   initialDockState,
   autoFocusTitle = false,
   initialShortcuts,
+  initialDockHideMode,
+  initialDockStripWidth,
   initialDockPeekWidth,
   initialDockHandleLength,
 }: StickyNoteWindowProps) {
+  const win10Frame = isWin10CssFrame();
   const effectiveWindowLabel = windowLabel || `note-${initialNote.meta.id}`;
   const initialDockEdge: DockEdge | null =
     initialDockState !== undefined
@@ -156,6 +165,14 @@ export function StickyNoteWindow({
     initialShortcuts ?? DEFAULT_SHORTCUTS
   );
   const [newNoteMode, setNewNoteMode] = useState<NewNoteMode>("window");
+  const [dockHideMode, setDockHideMode] = useState<DockHideMode>(
+    initialDockState?.dockHideMode ??
+      initialDockHideMode ??
+      DEFAULT_DOCK_HIDE_MODE
+  );
+  const [dockStripWidth, setDockStripWidth] = useState<number>(
+    initialDockStripWidth ?? DEFAULT_DOCK_STRIP_WIDTH
+  );
   const [dockPeekWidth, setDockPeekWidth] = useState<number>(
     initialDockPeekWidth ?? DEFAULT_DOCK_PEEK_WIDTH
   );
@@ -241,12 +258,15 @@ export function StickyNoteWindow({
     ? "rgba(255, 255, 255, 0.18)"
     : "rgba(0, 0, 0, 0.13)";
 
-  // Sync document background with active tab theme so window resize never flashes a previous tab color.
+  // Sync document background with active tab theme so window resize never flashes a previous tab color,
+  // while keeping Win10 CSS rounded frames genuinely transparent at the outer corners.
   useEffect(() => {
     if (typeof document !== "undefined") {
-      document.documentElement.style.backgroundColor = theme.bg;
+      document.documentElement.style.backgroundColor = win10Frame
+        ? "transparent"
+        : theme.bg;
     }
-  }, [theme.bg]);
+  }, [theme.bg, win10Frame]);
 
   const resetDeleteConfirm = useCallback(() => {
     setConfirmDelete(false);
@@ -780,6 +800,9 @@ export function StickyNoteWindow({
       setDockEdge(state.dockEdge);
       setDockVisualState(state.visualState);
       setAutoHidePaused(state.autoHidePaused);
+      if (state.dockHideMode !== undefined) {
+        setDockHideMode(state.dockHideMode);
+      }
       if (state.visualState === "hidden") {
         setDockHandleMetrics((prev) => ({
           offset: state.handleOffset ?? prev?.offset,
@@ -899,6 +922,12 @@ export function StickyNoteWindow({
           updatedByEvent = true;
           setShortcuts(snapshot.shortcuts);
           setNewNoteMode(snapshot.newNoteMode);
+          if (snapshot.dockHideMode) {
+            setDockHideMode(snapshot.dockHideMode);
+          }
+          if (typeof snapshot.dockStripWidth === "number") {
+            setDockStripWidth(snapshot.dockStripWidth);
+          }
           if (typeof snapshot.dockPeekWidth === "number") {
             setDockPeekWidth(snapshot.dockPeekWidth);
           }
@@ -929,6 +958,19 @@ export function StickyNoteWindow({
             setShortcuts(snapshot.shortcuts);
           }
           if (
+            initialDockHideMode === undefined &&
+            !initialDockState?.dockHideMode &&
+            snapshot.dockHideMode
+          ) {
+            setDockHideMode(snapshot.dockHideMode);
+          }
+          if (
+            initialDockStripWidth === undefined &&
+            typeof snapshot.dockStripWidth === "number"
+          ) {
+            setDockStripWidth(snapshot.dockStripWidth);
+          }
+          if (
             initialDockPeekWidth === undefined &&
             typeof snapshot.dockPeekWidth === "number"
           ) {
@@ -951,7 +993,10 @@ export function StickyNoteWindow({
     };
   }, [
     initialDockHandleLength,
+    initialDockHideMode,
     initialDockPeekWidth,
+    initialDockState?.dockHideMode,
+    initialDockStripWidth,
     initialShortcuts,
     refreshNoteTitles,
   ]);
@@ -1528,11 +1573,17 @@ export function StickyNoteWindow({
   );
 
   const isDockedHidden = dockVisualState === "hidden" && dockEdge !== null;
+  const showStripDockOverlay = isDockedHidden && dockHideMode === "strip";
+  const stripPillThickness = Math.max(
+    2,
+    Math.min(4, Math.round(dockStripWidth * 0.36))
+  );
   const isWindowsNativeDockHandle =
     isTauriRuntime() &&
     typeof navigator !== "undefined" &&
     /Win/i.test(navigator.userAgent);
-  const showWebDockHandleOverlay = isDockedHidden && !isWindowsNativeDockHandle;
+  const showWebDockHandleOverlay =
+    isDockedHidden && dockHideMode === "tag" && !isWindowsNativeDockHandle;
   const tagThickness = dockHandleMetrics?.thickness ?? dockPeekWidth;
   const tagLength = dockHandleMetrics?.length ?? dockHandleLength;
   const tagOffset = dockHandleMetrics?.offset;
@@ -1621,7 +1672,9 @@ export function StickyNoteWindow({
       ref={windowRootRef}
       data-window-label={effectiveWindowLabel}
       data-group-id={groupId ?? undefined}
-      className="group/win relative flex h-screen w-screen flex-col overflow-hidden select-none"
+      className={`group/win relative flex h-screen w-screen flex-col overflow-hidden select-none ${
+        win10Frame ? "rounded-[10px]" : ""
+      }`}
       style={themeVars}
     >
       <style>{`@keyframes daynote-title-error-in {
@@ -1655,7 +1708,7 @@ export function StickyNoteWindow({
             data-tauri-drag-region
             role="tablist"
             aria-label="便签标签页"
-            className="flex min-w-0 flex-1 items-end gap-1 self-stretch overflow-x-clip pl-1.5 pr-1 pt-[7px]"
+            className="flex min-w-0 flex-1 items-end gap-1 self-stretch overflow-x-clip pl-1.5 pr-1"
           >
             {topTabs.map((tab) => {
               const isActive = tab.id === note.meta.id;
@@ -1681,7 +1734,7 @@ export function StickyNoteWindow({
                       beginTitleEdit();
                     }
                   }}
-                  className={`group/tab relative flex h-[33px] cursor-default items-center gap-[5px] pl-[9px] pr-[5px] text-xs transition-colors ${
+                  className={`group/tab relative mt-[5px] flex h-[35px] cursor-default items-center gap-[5px] self-end pl-[9px] pr-[5px] pb-[2px] text-xs transition-colors ${
                     isActive
                       ? "dn-tab-active min-w-[56px] flex-[1.35_1_0px] max-w-[144px] font-semibold"
                       : `min-w-[36px] flex-[1_1_0px] max-w-[116px] rounded-t-[7px] font-normal ${
@@ -1789,7 +1842,7 @@ export function StickyNoteWindow({
                     resetDeleteConfirm();
                     setOverflowOpen((prev) => !prev);
                   }}
-                  className={`mb-1 inline-flex h-6 shrink-0 items-center gap-[3px] self-end rounded-[7px] pl-[7px] pr-[6px] font-mono text-[11px] font-semibold transition-colors ${
+                  className={`inline-flex h-6 shrink-0 items-center gap-[3px] self-center rounded-[7px] pl-[7px] pr-[6px] font-mono text-[11px] font-semibold transition-colors ${
                     overflowOpen
                       ? ""
                       : theme.isDark
@@ -1815,7 +1868,7 @@ export function StickyNoteWindow({
                   onPointerDown={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                   onClick={() => void handleCreateTab()}
-                  className={`mb-1 flex h-6 w-6 shrink-0 items-center justify-center self-end rounded-[7px] opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center self-center rounded-[7px] opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -2541,6 +2594,61 @@ export function StickyNoteWindow({
           onFoldedHeadingsChange={handleFoldedHeadingsChange}
         />
       </main>
+
+      {/* Classic full-edge peek strip overlay when docked and hidden in strip mode */}
+      {showStripDockOverlay && (
+        <div
+          aria-hidden="true"
+          data-dock-handle="strip"
+          className="pointer-events-none absolute inset-0 z-40"
+          style={{
+            backgroundColor: theme.headerBg,
+          }}
+        >
+          {dockEdge === "left" && (
+            <div
+              className="absolute inset-y-0 right-0 flex items-center justify-center"
+              style={{ width: `${dockStripWidth}px` }}
+            >
+              <div
+                className="h-14 rounded-full opacity-85"
+                style={{
+                  width: `${stripPillThickness}px`,
+                  backgroundColor: theme.accent,
+                }}
+              />
+            </div>
+          )}
+          {dockEdge === "right" && (
+            <div
+              className="absolute inset-y-0 left-0 flex items-center justify-center"
+              style={{ width: `${dockStripWidth}px` }}
+            >
+              <div
+                className="h-14 rounded-full opacity-85"
+                style={{
+                  width: `${stripPillThickness}px`,
+                  backgroundColor: theme.accent,
+                }}
+              />
+            </div>
+          )}
+          {dockEdge === "top" && (
+            <div
+              className="absolute inset-x-0 bottom-0 flex items-center justify-center"
+              style={{ height: `${dockStripWidth}px` }}
+            >
+              <div
+                className="w-16 rounded-full opacity-85"
+                style={{
+                  height: `${stripPillThickness}px`,
+                  backgroundColor: theme.accent,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bookmark-tag overlay for non-Windows / browser preview when docked and hidden (Windows uses a native layered popup handle) */}
       {showWebDockHandleOverlay && (

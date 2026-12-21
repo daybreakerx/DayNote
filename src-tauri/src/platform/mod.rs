@@ -12,6 +12,8 @@ mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
 
+pub const WIN10_POPUP_SHADOW_PAD: f64 = 8.0;
+
 /// Visual specification for a native docked-edge bookmark handle window in physical pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockHandleVisual {
@@ -23,6 +25,34 @@ pub struct DockHandleVisual {
     pub corner_radius_px: i32,
     pub colors_rgb: Vec<(u8, u8, u8)>,
     pub border_rgb: (u8, u8, u8),
+}
+
+/// Returns true when the current OS requires transparent CSS rounded corners (Windows 10)
+/// instead of native DWM window corner rounding (Windows 11+).
+pub fn uses_css_rounded_frame() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::uses_css_rounded_frame();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::uses_css_rounded_frame();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::uses_css_rounded_frame();
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Logical outer padding reserved around popup/panel cards for CSS drop-shadows on Windows 10.
+pub fn popup_shadow_pad_logical() -> f64 {
+    if uses_css_rounded_frame() {
+        WIN10_POPUP_SHADOW_PAD
+    } else {
+        0.0
+    }
 }
 
 /// Applies native rounded window corners on platforms that support it (e.g. Windows 11 DWM).
@@ -276,6 +306,18 @@ pub fn show_window_no_activate(window: &WebviewWindow) {
 
     #[cfg(target_os = "linux")]
     linux::show_window_no_activate(window);
+}
+
+/// Hides a window reliably across platforms, syncing framework state and native visibility.
+pub fn hide_window(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    windows::hide_window(window);
+
+    #[cfg(target_os = "macos")]
+    macos::hide_window(window);
+
+    #[cfg(target_os = "linux")]
+    linux::hide_window(window);
 }
 
 /// Returns true if the primary mouse button is currently held down (used to avoid

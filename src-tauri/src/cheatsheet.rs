@@ -250,26 +250,45 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
         .and_then(|note_win| read_window_and_work_area(&note_win))
         .map(|(_win_rect, work_rect, scale)| (work_rect, scale));
 
-    let window = webview_window_builder(
-        app,
-        CHEATSHEET_WINDOW_LABEL,
-        WebviewUrl::App("index.html?view=cheatsheet".into()),
-    )
-    .title("DayNote 语法与快捷键速查")
-    .inner_size(CHEATSHEET_WIDTH, CHEATSHEET_HEIGHT)
-    .min_inner_size(CHEATSHEET_MIN_WIDTH, CHEATSHEET_MIN_HEIGHT)
-    .decorations(false)
-    .resizable(true)
-    .maximizable(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(true)
-    .center()
-    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
-    .build()
-    .map_err(|error| error.to_string())?;
+    let win10_frame = crate::platform::uses_css_rounded_frame();
+    let pad = if win10_frame {
+        crate::platform::WIN10_POPUP_SHADOW_PAD
+    } else {
+        0.0
+    };
+    let outer_w = CHEATSHEET_WIDTH + 2.0 * pad;
+    let outer_h = CHEATSHEET_HEIGHT + 2.0 * pad;
+    let url = if win10_frame {
+        "index.html?view=cheatsheet&frame=win10"
+    } else {
+        "index.html?view=cheatsheet"
+    };
 
-    crate::platform::apply_rounded_window_corners(&window);
+    let mut builder = webview_window_builder(app, CHEATSHEET_WINDOW_LABEL, WebviewUrl::App(url.into()))
+        .title("DayNote 语法与快捷键速查")
+        .inner_size(outer_w, outer_h)
+        .min_inner_size(CHEATSHEET_MIN_WIDTH + 2.0 * pad, CHEATSHEET_MIN_HEIGHT + 2.0 * pad)
+        .decorations(false)
+        .resizable(true)
+        .maximizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .center();
+    builder = if win10_frame {
+        builder
+            .transparent(true)
+            .shadow(false)
+            .background_color(Color(0, 0, 0, 0))
+    } else {
+        builder
+            .shadow(true)
+            .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    };
+    let window = builder.build().map_err(|error| error.to_string())?;
+
+    if !win10_frame {
+        crate::platform::apply_rounded_window_corners(&window);
+    }
 
     if let Some((work_rect, scale)) = active_work_area {
         let safe_scale = if scale.is_finite() && scale > 0.1 {
@@ -277,8 +296,8 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
         } else {
             1.0
         };
-        let w_px = (CHEATSHEET_WIDTH * safe_scale).round() as i32;
-        let h_px = (CHEATSHEET_HEIGHT * safe_scale).round() as i32;
+        let w_px = (outer_w * safe_scale).round() as i32;
+        let h_px = (outer_h * safe_scale).round() as i32;
         let cx = work_rect.x + ((work_rect.width - w_px) / 2).max(0);
         let cy = work_rect.y + ((work_rect.height - h_px) / 2).max(0);
         let _ = window.set_position(PhysicalPosition::new(cx, cy));

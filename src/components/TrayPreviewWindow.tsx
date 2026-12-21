@@ -1,6 +1,12 @@
 import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, trayBridge } from "../lib/bridge";
+import {
+  isWin10CssFrame,
+  useWin10TransparentDocument,
+  WIN10_FRAME_CARD_CLASSES,
+  Win10FrameWrapper,
+} from "../lib/windowFrame";
 import { NOTE_THEMES } from "../types/note";
 import type { TrayNoteSummary } from "../types/settings";
 
@@ -87,6 +93,9 @@ function fireAndForget(result: Promise<unknown> | void): void {
 }
 
 export function TrayPreviewWindow() {
+  const win10Frame = isWin10CssFrame();
+  useWin10TransparentDocument(win10Frame);
+
   const [note, setNote] = useState<TrayNoteSummary | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
@@ -163,13 +172,19 @@ export function TrayPreviewWindow() {
 
   if (!note) {
     return (
-      <div
-        className="h-screen max-h-full w-screen max-w-full rounded-[8px] border select-none"
-        style={{
-          backgroundColor: NOTE_THEMES.yellow.bg,
-          borderColor: NOTE_THEMES.yellow.border,
-        }}
-      />
+      <Win10FrameWrapper win10Frame={win10Frame}>
+        <div
+          className={`border select-none ${
+            win10Frame
+              ? `h-full w-full ${WIN10_FRAME_CARD_CLASSES}`
+              : "h-screen max-h-full w-screen max-w-full"
+          }`}
+          style={{
+            backgroundColor: NOTE_THEMES.yellow.bg,
+            borderColor: NOTE_THEMES.yellow.border,
+          }}
+        />
+      </Win10FrameWrapper>
     );
   }
 
@@ -215,16 +230,21 @@ export function TrayPreviewWindow() {
   };
 
   return (
-    <div
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-[8px] border select-none"
-      style={{
-        backgroundColor: theme.bg,
-        color: theme.text,
-        borderColor: theme.border,
-      }}
-    >
+    <Win10FrameWrapper win10Frame={win10Frame}>
+      <div
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+        className={`flex flex-col overflow-hidden border select-none ${
+          win10Frame
+            ? `h-full w-full ${WIN10_FRAME_CARD_CLASSES}`
+            : "h-screen max-h-full w-screen max-w-full"
+        }`}
+        style={{
+          backgroundColor: theme.bg,
+          color: theme.text,
+          borderColor: theme.border,
+        }}
+      >
       <header
         className="flex shrink-0 items-center gap-[7px] border-b px-[11px] py-[9px]"
         style={{
@@ -323,6 +343,7 @@ export function TrayPreviewWindow() {
           </button>
         )}
       </footer>
-    </div>
+      </div>
+    </Win10FrameWrapper>
   );
 }

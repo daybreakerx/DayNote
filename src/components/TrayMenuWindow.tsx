@@ -19,6 +19,12 @@ import {
   useState,
 } from "react";
 import { isTauriRuntime, trayBridge } from "../lib/bridge";
+import {
+  isWin10CssFrame,
+  useWin10TransparentDocument,
+  WIN10_FRAME_CARD_CLASSES,
+  Win10FrameWrapper,
+} from "../lib/windowFrame";
 import { NOTE_THEMES } from "../types/note";
 import {
   DEFAULT_SHORTCUTS,
@@ -26,6 +32,7 @@ import {
   type TrayNoteStatus,
   type TraySnapshot,
 } from "../types/settings";
+import { AppIcon } from "./AppIcon";
 import { Tooltip } from "./Tooltip";
 import {
   formatTrayNoteTime,
@@ -80,35 +87,10 @@ function fireAndForget(result: Promise<unknown> | void): void {
   void Promise.resolve(result).catch(() => {});
 }
 
-function DayNoteMiniIcon() {
-  return (
-    <span
-      className="relative grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[8px]"
-      style={{
-        background: "linear-gradient(150deg, #FDF0B8, #F2D46B)",
-        boxShadow:
-          "inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(80, 62, 20, 0.25)",
-      }}
-      aria-hidden="true"
-    >
-      <span
-        className="-mt-1 h-[2px] w-3 rounded-[2px]"
-        style={{
-          backgroundColor: "rgba(35, 32, 26, 0.55)",
-          boxShadow: "0 4px 0 rgba(35, 32, 26, 0.35)",
-        }}
-      />
-      <span
-        className="pointer-events-none absolute right-0 bottom-0 h-[9px] w-[9px]"
-        style={{
-          background: "linear-gradient(135deg, transparent 50%, #E8844E 50%)",
-        }}
-      />
-    </span>
-  );
-}
-
 export function TrayMenuWindow() {
+  const win10Frame = isWin10CssFrame();
+  useWin10TransparentDocument(win10Frame);
+
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TrayFilter>("all");
@@ -258,18 +240,13 @@ export function TrayMenuWindow() {
   }, [forceHidePreview]);
 
   useEffect(() => {
-    const onBlur = () => {
-      forceHidePreview();
-    };
     const onVisibilityChange = () => {
       if (document.hidden) {
         forceHidePreview();
       }
     };
-    window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [forceHidePreview]);
@@ -328,7 +305,7 @@ export function TrayMenuWindow() {
   };
 
   const handleListMouseLeave = (event: MouseEvent<HTMLDivElement>) => {
-    const movingLeftTowardPreview = event.clientX <= 12;
+    const movingLeftTowardPreview = event.clientX <= (win10Frame ? 20 : 12);
     scheduleClosePreview(movingLeftTowardPreview ? 260 : 160);
   };
 
@@ -381,20 +358,25 @@ export function TrayMenuWindow() {
   const hideAllShortcut = formatShortcutLabel(shortcuts.hideAll) || "未设置";
 
   return (
-    <div
-      className="flex h-screen max-h-full w-screen max-w-full flex-col overflow-hidden rounded-[8px] border p-2 select-none"
-      style={{
-        backgroundColor: THEME.background,
-        color: THEME.text,
-        borderColor: THEME.border,
-      }}
-    >
-      {/* Header */}
-      <header
-        onMouseEnter={closePreviewNow}
-        className="flex shrink-0 items-center gap-2.5 px-1 pt-1 pb-2.5"
+    <Win10FrameWrapper win10Frame={win10Frame}>
+      <div
+        className={`flex flex-col overflow-hidden border p-2 select-none ${
+          win10Frame
+            ? `h-full w-full ${WIN10_FRAME_CARD_CLASSES}`
+            : "h-screen max-h-full w-screen max-w-full"
+        }`}
+        style={{
+          backgroundColor: THEME.background,
+          color: THEME.text,
+          borderColor: THEME.border,
+        }}
       >
-        <DayNoteMiniIcon />
+        {/* Header */}
+        <header
+          onMouseEnter={closePreviewNow}
+          className="flex shrink-0 items-center gap-2.5 px-1 pt-1 pb-2.5"
+        >
+          <AppIcon className="h-7 w-7 shrink-0" />
         <div className="min-w-0 flex-1">
           <div className="text-[13.5px] font-semibold leading-tight">
             DayNote
@@ -649,6 +631,7 @@ export function TrayMenuWindow() {
           <span>退出</span>
         </button>
       </footer>
-    </div>
+      </div>
+    </Win10FrameWrapper>
   );
 }

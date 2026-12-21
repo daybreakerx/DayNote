@@ -22,6 +22,10 @@ pub const UPDATE_DUPLICATE_ERROR: &str = "快捷键冲突：不同操作不能�
 pub const MSIX_AUTOSTART_NOTE: &str =
     "Microsoft Store 商店版请在 Windows「设置 → 应用 → 启动」中管理开机自启";
 
+pub const DEFAULT_DOCK_STRIP_WIDTH: u32 = 10;
+pub const MIN_DOCK_STRIP_WIDTH: u32 = 2;
+pub const MAX_DOCK_STRIP_WIDTH: u32 = 20;
+
 pub const DEFAULT_DOCK_PEEK_WIDTH: u32 = 4;
 pub const MIN_DOCK_PEEK_WIDTH: u32 = 2;
 pub const MAX_DOCK_PEEK_WIDTH: u32 = 14;
@@ -29,6 +33,10 @@ pub const MAX_DOCK_PEEK_WIDTH: u32 = 14;
 pub const DEFAULT_DOCK_HANDLE_LENGTH: u32 = 52;
 pub const MIN_DOCK_HANDLE_LENGTH: u32 = 24;
 pub const MAX_DOCK_HANDLE_LENGTH: u32 = 160;
+
+pub fn clamp_dock_strip_width(width: u32) -> u32 {
+    width.clamp(MIN_DOCK_STRIP_WIDTH, MAX_DOCK_STRIP_WIDTH)
+}
 
 pub fn clamp_dock_peek_width(width: u32) -> u32 {
     width.clamp(MIN_DOCK_PEEK_WIDTH, MAX_DOCK_PEEK_WIDTH)
@@ -125,6 +133,14 @@ pub enum AutostartMode {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockHideMode {
+    #[default]
+    Strip,
+    Tag,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NewNoteMode {
     #[default]
@@ -145,6 +161,8 @@ pub struct SettingsSnapshot {
     pub autostart_note: Option<String>,
     pub shortcuts: ShortcutConfig,
     pub shortcut_status: ShortcutRegistrationStatus,
+    pub dock_hide_mode: DockHideMode,
+    pub dock_strip_width: u32,
     pub dock_peek_width: u32,
     pub dock_handle_length: u32,
     pub default_note_color: NoteColor,
@@ -181,6 +199,10 @@ struct PersistedSettings {
     shortcuts: ShortcutConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     dev_autostart_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dock_hide_mode: Option<DockHideMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dock_strip_width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dock_peek_width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -413,6 +435,23 @@ impl SettingsManager {
             .unwrap_or_default()
     }
 
+    pub fn dock_hide_mode(&self) -> DockHideMode {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.dock_hide_mode)
+            .unwrap_or_default()
+    }
+
+    pub fn dock_strip_width(&self) -> u32 {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.dock_strip_width)
+            .map(clamp_dock_strip_width)
+            .unwrap_or(DEFAULT_DOCK_STRIP_WIDTH)
+    }
+
     pub fn dock_peek_width(&self) -> u32 {
         self.config
             .lock()
@@ -445,6 +484,51 @@ impl SettingsManager {
             .ok()
             .and_then(|guard| guard.new_note_mode)
             .unwrap_or_default()
+    }
+
+    pub fn update_dock_hide_mode(
+        &self,
+        app: &AppHandle,
+        mode: DockHideMode,
+    ) -> Result<SettingsSnapshot, String> {
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.dock_hide_mode = Some(mode);
+        self.save_config(next)?;
+
+        if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
+            dock.set_hide_mode(app, mode);
+        }
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn update_dock_strip_width(
+        &self,
+        app: &AppHandle,
+        width: u32,
+    ) -> Result<SettingsSnapshot, String> {
+        let clamped = clamp_dock_strip_width(width);
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.dock_strip_width = Some(clamped);
+        self.save_config(next)?;
+
+        if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
+            dock.set_strip_width_logical(app, clamped as f64);
+        }
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
     }
 
     pub fn update_dock_peek_width(
@@ -646,6 +730,11 @@ impl SettingsManager {
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default(),
+            dock_hide_mode: config.dock_hide_mode.unwrap_or_default(),
+            dock_strip_width: config
+                .dock_strip_width
+                .map(clamp_dock_strip_width)
+                .unwrap_or(DEFAULT_DOCK_STRIP_WIDTH),
             dock_peek_width: config
                 .dock_peek_width
                 .map(clamp_dock_peek_width)
@@ -942,6 +1031,18 @@ pub fn current_shortcuts(app: &AppHandle) -> ShortcutConfig {
         .unwrap_or_default()
 }
 
+pub fn current_dock_hide_mode(app: &AppHandle) -> DockHideMode {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.dock_hide_mode())
+        .unwrap_or_default()
+}
+
+pub fn current_dock_strip_width(app: &AppHandle) -> u32 {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.dock_strip_width())
+        .unwrap_or(DEFAULT_DOCK_STRIP_WIDTH)
+}
+
 pub fn current_dock_peek_width(app: &AppHandle) -> u32 {
     app.try_state::<SettingsManager>()
         .map(|manager| manager.dock_peek_width())
@@ -962,24 +1063,45 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let window = crate::windows::webview_window_builder(
+    let win10_frame = crate::platform::uses_css_rounded_frame();
+    let pad = if win10_frame {
+        crate::platform::WIN10_POPUP_SHADOW_PAD
+    } else {
+        0.0
+    };
+    let url = if win10_frame {
+        "index.html?view=settings&frame=win10"
+    } else {
+        "index.html?view=settings"
+    };
+
+    let mut builder = crate::windows::webview_window_builder(
         app,
         SETTINGS_WINDOW_LABEL,
-        WebviewUrl::App("index.html?view=settings".into()),
+        WebviewUrl::App(url.into()),
     )
     .title("DayNote 设置")
-    .inner_size(720.0, 560.0)
-    .min_inner_size(640.0, 480.0)
+    .inner_size(720.0 + 2.0 * pad, 560.0 + 2.0 * pad)
+    .min_inner_size(640.0 + 2.0 * pad, 480.0 + 2.0 * pad)
     .decorations(false)
     .resizable(true)
     .maximizable(false)
-    .shadow(true)
-    .center()
-    .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
-    .build()
-    .map_err(|error| error.to_string())?;
+    .center();
+    builder = if win10_frame {
+        builder
+            .transparent(true)
+            .shadow(false)
+            .background_color(Color(0, 0, 0, 0))
+    } else {
+        builder
+            .shadow(true)
+            .background_color(Color(0xFC, 0xF6, 0xCE, 0xFF))
+    };
+    let window = builder.build().map_err(|error| error.to_string())?;
 
-    crate::platform::apply_rounded_window_corners(&window);
+    if !win10_frame {
+        crate::platform::apply_rounded_window_corners(&window);
+    }
     Ok(())
 }
 
@@ -1037,6 +1159,8 @@ mod tests {
                 hide_all_conflict: None,
                 cheat_sheet_conflict: None,
             },
+            dock_hide_mode: DockHideMode::Strip,
+            dock_strip_width: DEFAULT_DOCK_STRIP_WIDTH,
             dock_peek_width: DEFAULT_DOCK_PEEK_WIDTH,
             dock_handle_length: DEFAULT_DOCK_HANDLE_LENGTH,
             default_note_color: NoteColor::Mint,
@@ -1055,6 +1179,8 @@ mod tests {
         assert!(value["shortcutStatus"].get("showAllConflict").is_some());
         assert!(value["shortcutStatus"].get("hideAllConflict").is_some());
         assert!(value["shortcutStatus"].get("cheatSheetConflict").is_some());
+        assert_eq!(value["dockHideMode"], "strip");
+        assert_eq!(value["dockStripWidth"], DEFAULT_DOCK_STRIP_WIDTH);
         assert_eq!(value["dockPeekWidth"], DEFAULT_DOCK_PEEK_WIDTH);
         assert_eq!(value["dockHandleLength"], DEFAULT_DOCK_HANDLE_LENGTH);
         assert_eq!(value["defaultNoteColor"], "mint");
@@ -1151,6 +1277,8 @@ mod tests {
                 cheat_sheet: Some("Ctrl+Alt+Slash".to_string()),
             },
             dev_autostart_enabled: None,
+            dock_hide_mode: Some(DockHideMode::Tag),
+            dock_strip_width: Some(14),
             dock_peek_width: Some(12),
             dock_handle_length: Some(80),
             default_note_color: Some(NoteColor::Sky),
@@ -1162,15 +1290,40 @@ mod tests {
         let loaded = load_persisted_settings(&path);
         assert_eq!(loaded.notes_dir.as_deref(), Some("/custom/notes"));
         assert_eq!(loaded.shortcuts, persisted.shortcuts);
+        assert_eq!(loaded.dock_hide_mode, Some(DockHideMode::Tag));
+        assert_eq!(loaded.dock_strip_width, Some(14));
         assert_eq!(loaded.dock_peek_width, Some(12));
         assert_eq!(loaded.dock_handle_length, Some(80));
         assert_eq!(loaded.default_note_color, Some(NoteColor::Sky));
         assert_eq!(loaded.new_note_mode, Some(NewNoteMode::Tab));
+        assert_eq!(clamp_dock_strip_width(0), MIN_DOCK_STRIP_WIDTH);
+        assert_eq!(clamp_dock_strip_width(99), MAX_DOCK_STRIP_WIDTH);
         assert_eq!(clamp_dock_peek_width(1), MIN_DOCK_PEEK_WIDTH);
         assert_eq!(clamp_dock_peek_width(20), MAX_DOCK_PEEK_WIDTH);
         assert_eq!(clamp_dock_handle_length(10), MIN_DOCK_HANDLE_LENGTH);
         assert_eq!(clamp_dock_handle_length(999), MAX_DOCK_HANDLE_LENGTH);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dock_hide_mode_defaults_to_strip_and_serializes_lowercase() {
+        assert_eq!(DockHideMode::default(), DockHideMode::Strip);
+        assert_eq!(
+            serde_json::to_value(DockHideMode::Strip).unwrap(),
+            serde_json::json!("strip")
+        );
+        assert_eq!(
+            serde_json::to_value(DockHideMode::Tag).unwrap(),
+            serde_json::json!("tag")
+        );
+        assert_eq!(
+            serde_json::from_str::<DockHideMode>(r#""strip""#).unwrap(),
+            DockHideMode::Strip
+        );
+        assert_eq!(
+            serde_json::from_str::<DockHideMode>(r#""tag""#).unwrap(),
+            DockHideMode::Tag
+        );
     }
 
     #[test]
@@ -1181,6 +1334,8 @@ mod tests {
             loaded.dock_peek_width.map(clamp_dock_peek_width),
             Some(MAX_DOCK_PEEK_WIDTH)
         );
+        assert_eq!(loaded.dock_hide_mode, None);
+        assert_eq!(loaded.dock_strip_width, None);
         assert_eq!(loaded.dock_handle_length, None);
         assert_eq!(loaded.default_note_color, None);
         assert_eq!(loaded.new_note_mode, None);

@@ -5,6 +5,7 @@ import {
   NOTE_COLORS,
   type CreateNoteInput,
   type DockEdge,
+  type DockHideMode,
   type DockStatePayload,
   type MergePreviewPayload,
   type Note,
@@ -16,12 +17,16 @@ import {
 } from "../../types/note";
 import {
   DEFAULT_DOCK_HANDLE_LENGTH,
+  DEFAULT_DOCK_HIDE_MODE,
   DEFAULT_DOCK_PEEK_WIDTH,
+  DEFAULT_DOCK_STRIP_WIDTH,
   DEFAULT_SHORTCUTS,
   MAX_DOCK_HANDLE_LENGTH,
   MAX_DOCK_PEEK_WIDTH,
+  MAX_DOCK_STRIP_WIDTH,
   MIN_DOCK_HANDLE_LENGTH,
   MIN_DOCK_PEEK_WIDTH,
+  MIN_DOCK_STRIP_WIDTH,
   type DirectorySwitchMode,
   type NewNoteMode,
   type SettingsSnapshot,
@@ -34,6 +39,8 @@ import {
 } from "../../types/settings";
 import type { UpdateStatusPayload } from "../../types/updater";
 
+export { isWin10CssFrame } from "../windowFrame";
+
 export interface WindowBootstrapPayload {
   windowLabel: string;
   groupId: string | null;
@@ -44,6 +51,8 @@ export interface WindowBootstrapPayload {
   dockState: DockStatePayload;
   autoFocusTitle?: boolean;
   shortcuts?: ShortcutConfig;
+  dockHideMode?: DockHideMode;
+  dockStripWidth?: number;
   dockPeekWidth?: number;
   dockHandleLength?: number;
 }
@@ -170,6 +179,8 @@ interface MockSettingsState {
   notesDir: string;
   autostartEnabled: boolean;
   shortcuts: ShortcutConfig;
+  dockHideMode: DockHideMode;
+  dockStripWidth: number;
   dockPeekWidth: number;
   dockHandleLength: number;
   defaultNoteColor: NoteColor;
@@ -183,6 +194,8 @@ function defaultMockSettings(): MockSettingsState {
     notesDir: DEFAULT_MOCK_DIR,
     autostartEnabled: false,
     shortcuts: { ...DEFAULT_SHORTCUTS },
+    dockHideMode: DEFAULT_DOCK_HIDE_MODE,
+    dockStripWidth: DEFAULT_DOCK_STRIP_WIDTH,
     dockPeekWidth: DEFAULT_DOCK_PEEK_WIDTH,
     dockHandleLength: DEFAULT_DOCK_HANDLE_LENGTH,
     defaultNoteColor: "yellow",
@@ -200,6 +213,13 @@ function loadMockSettings(): MockSettingsState {
       return defaultMockSettings();
     }
     const parsed = JSON.parse(raw) as Partial<MockSettingsState>;
+    const dockHideMode: DockHideMode =
+      parsed.dockHideMode === "tag" ? "tag" : "strip";
+    const rawStrip =
+      typeof parsed.dockStripWidth === "number" &&
+      Number.isFinite(parsed.dockStripWidth)
+        ? Math.round(parsed.dockStripWidth)
+        : DEFAULT_DOCK_STRIP_WIDTH;
     const rawPeek =
       typeof parsed.dockPeekWidth === "number" && Number.isFinite(parsed.dockPeekWidth)
         ? Math.round(parsed.dockPeekWidth)
@@ -236,6 +256,11 @@ function loadMockSettings(): MockSettingsState {
             ? parsed.shortcuts.cheatSheet
             : DEFAULT_SHORTCUTS.cheatSheet,
       },
+      dockHideMode,
+      dockStripWidth: Math.min(
+        MAX_DOCK_STRIP_WIDTH,
+        Math.max(MIN_DOCK_STRIP_WIDTH, rawStrip)
+      ),
       dockPeekWidth: Math.min(
         MAX_DOCK_PEEK_WIDTH,
         Math.max(MIN_DOCK_PEEK_WIDTH, rawPeek)
@@ -278,6 +303,8 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
       hideAllConflict: null,
       cheatSheetConflict: null,
     },
+    dockHideMode: state.dockHideMode,
+    dockStripWidth: state.dockStripWidth,
     dockPeekWidth: state.dockPeekWidth,
     dockHandleLength: state.dockHandleLength,
     defaultNoteColor: state.defaultNoteColor,
@@ -604,6 +631,7 @@ export const noteBridge = {
       dockEdge: note.meta.dockEdge ?? null,
       visualState: note.meta.dockEdge ? "expanded" : "normal",
       autoHidePaused: Boolean(note.meta.dockEdge),
+      dockHideMode: loadMockSettings().dockHideMode,
     };
   },
 
@@ -635,6 +663,7 @@ export const noteBridge = {
       dockEdge: note.meta.dockEdge ?? null,
       visualState: note.meta.dockEdge ? "expanded" : "normal",
       autoHidePaused: false,
+      dockHideMode: loadMockSettings().dockHideMode,
     };
   },
 
@@ -1086,6 +1115,28 @@ export const settingsBridge = {
       return invoke<SettingsSnapshot>("update_shortcuts", { shortcuts });
     }
     const next = { ...loadMockSettings(), shortcuts };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateDockHideMode(mode: DockHideMode): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_dock_hide_mode", { mode });
+    }
+    const next = { ...loadMockSettings(), dockHideMode: mode };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateDockStripWidth(width: number): Promise<SettingsSnapshot> {
+    const clamped = Math.min(
+      MAX_DOCK_STRIP_WIDTH,
+      Math.max(MIN_DOCK_STRIP_WIDTH, Math.round(width))
+    );
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_dock_strip_width", { width: clamped });
+    }
+    const next = { ...loadMockSettings(), dockStripWidth: clamped };
     saveMockSettings(next);
     return toSettingsSnapshot(next);
   },

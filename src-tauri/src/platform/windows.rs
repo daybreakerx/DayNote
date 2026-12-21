@@ -22,6 +22,7 @@ type Hgdiobj = *mut core::ffi::c_void;
 type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
 const VK_LBUTTON: i32 = 0x01;
+const SW_HIDE: i32 = 0;
 const SW_SHOWNORMAL: i32 = 1;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const ERROR_SUCCESS: i32 = 0;
@@ -115,6 +116,16 @@ struct RgbQuad {
 struct BitmapInfo {
     bmi_header: BitmapInfoHeader,
     bmi_colors: [RgbQuad; 1],
+}
+
+#[repr(C)]
+struct OsVersionInfoW {
+    dw_os_version_info_size: u32,
+    dw_major_version: u32,
+    dw_minor_version: u32,
+    dw_build_number: u32,
+    dw_platform_id: u32,
+    sz_csd_version: [u16; 128],
 }
 
 #[link(name = "user32")]
@@ -212,8 +223,38 @@ extern "system" {
     ) -> i32;
 }
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetVersion(lp_version_information: *mut OsVersionInfoW) -> i32;
+}
+
 static DOCK_HANDLES: OnceLock<Mutex<HashMap<String, isize>>> = OnceLock::new();
 static DOCK_HANDLE_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
+static IS_WINDOWS_11_OR_LATER: OnceLock<bool> = OnceLock::new();
+
+pub fn is_windows_11_or_later() -> bool {
+    *IS_WINDOWS_11_OR_LATER.get_or_init(|| {
+        let mut info = OsVersionInfoW {
+            dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+            dw_major_version: 0,
+            dw_minor_version: 0,
+            dw_build_number: 0,
+            dw_platform_id: 0,
+            sz_csd_version: [0; 128],
+        };
+        let status = unsafe { RtlGetVersion(&mut info) };
+        if status == 0 {
+            info.dw_major_version > 10
+                || (info.dw_major_version == 10 && info.dw_build_number >= 22000)
+        } else {
+            true
+        }
+    })
+}
+
+pub fn uses_css_rounded_frame() -> bool {
+    !is_windows_11_or_later()
+}
 
 fn dock_handles_map() -> &'static Mutex<HashMap<String, isize>> {
     DOCK_HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
@@ -384,7 +425,9 @@ pub fn apply_rounded_window_corners(window: &WebviewWindow) {
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     // Keep sticky notes unobtrusive on the Windows taskbar; managed via system tray.
     let _ = window.set_skip_taskbar(true);
-    apply_rounded_window_corners(window);
+    if !uses_css_rounded_frame() {
+        apply_rounded_window_corners(window);
+    }
 }
 
 pub fn show_or_update_dock_handle(app: &AppHandle, key: &str, visual: DockHandleVisual) {
@@ -476,15 +519,19 @@ pub fn clear_all_dock_handles(app: &AppHandle) {
 }
 
 pub fn show_window_no_activate(window: &WebviewWindow) {
+    // Calls `window.show()` so tao updates `WindowFlags::VISIBLE` (using `SW_SHOWNOACTIVATE`
+    // automatically for `.focused(false)` windows) and subsequent `hide()` calls never no-op.
+    let _ = window.show();
     let _ = window.set_skip_taskbar(true);
+}
+
+pub fn hide_window(window: &WebviewWindow) {
+    let _ = window.hide();
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
-            ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+            ShowWindow(hwnd.0, SW_HIDE);
         }
-    } else {
-        let _ = window.show();
     }
-    let _ = window.set_skip_taskbar(true);
 }
 
 pub fn is_primary_mouse_down() -> bool {

@@ -8,6 +8,8 @@ export type NoteColor =
 
 export type DockEdge = "left" | "right" | "top";
 
+export type DockHideMode = "strip" | "tag";
+
 export type DockVisualState = "normal" | "expanded" | "hidden";
 
 export interface DockStatePayload {
@@ -16,6 +18,7 @@ export interface DockStatePayload {
   dockEdge: DockEdge | null;
   visualState: DockVisualState;
   autoHidePaused: boolean;
+  dockHideMode?: DockHideMode;
   handleOffset?: number;
   handleLength?: number;
   handleThickness?: number;
