@@ -65,7 +65,7 @@ DayNote/
 2. **平台差异隔离**：所有 Windows（Mica/Acrylic、Win32 窗口层级）、macOS（Vibrancy/NSWindowLevel）、Linux 平台代码必须放在 `src-tauri/src/platform/` 下，用 `#[cfg(target_os = "...")]` 隔离。
 3. **前端 IPC 统一走 `src/lib/bridge/`**：组件不直接散落调用 `@tauri-apps/api`，确保浏览器单测与非 Tauri 预览可用。
 4. **本地 `.md` 零损耗与离线优先**：便签正文直接以原始纯文本 Markdown 保存，不得引入会改写用户 Markdown 语法的富文本序列化层；云同步为显式可选能力，未登录时不发起任何云端网络请求。
-5. **跨端同步边界**：云端后端位于同级私有仓库 `../DayNote-Cloud`（协议契约以 `../DayNote-Cloud/packages/shared/src/schemas.ts` 为准）。仅同步便签内容、`starred`、`mcp_visible`、`color` 与 WebP 图片，窗口几何与 `pinned` 置顶状态仅保留在本地 `.daynote/meta.json`；`pnpm tauri dev` 默认隔离至 `.daynote-dev/`（配置、Keyring 命名空间与便签目录均独立），可在「设置 → 账号」中指向测试服端到端联调。
+5. **跨端同步边界**：云端后端位于同级私有仓库 `../DayNote-Cloud`（协议契约以 `../DayNote-Cloud/packages/shared/src/schemas.ts` 为准）。仅同步便签内容、`starred`、`mcp_visible`、`color` 与 WebP 图片，窗口几何与 `pinned` 置顶状态仅保留在本地 `.daynote/meta.json`；`pnpm tauri dev` 默认隔离至 `.daynote-dev/`（配置、Keyring 命名空间与便签目录均独立），可在根目录放置本地忽略的 `.env.dev`（设置 `DAYNOTE_CLOUD_CN_URL` / `DAYNOTE_CLOUD_GLOBAL_URL` 或 `DAYNOTE_CLOUD_URL`）通过 `start.cmd` 直连测试服端到端联调。
 
 ## 文档书写规范（README.md）
 

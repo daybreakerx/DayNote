@@ -43,8 +43,18 @@ if "%CLEAN_DEV%"=="1" (
   )
 )
 
+if exist ".env.dev" (
+  echo [DayNote] Loading local env overrides from .env.dev...
+  for /f "usebackq eol=# tokens=1,* delims==" %%A in (".env.dev") do (
+    if not "%%~A"=="" set "%%~A=%%~B"
+  )
+)
+
 echo [DayNote] Starting DayNote in isolated dev/test mode...
 echo [DayNote] Dev profile dir: %CD%\.daynote-dev ^(production data untouched^)
+if defined DAYNOTE_CLOUD_URL echo [DayNote] Cloud URL override: %DAYNOTE_CLOUD_URL%
+if defined DAYNOTE_CLOUD_CN_URL echo [DayNote] Cloud CN override: %DAYNOTE_CLOUD_CN_URL%
+if defined DAYNOTE_CLOUD_GLOBAL_URL echo [DayNote] Cloud Global override: %DAYNOTE_CLOUD_GLOBAL_URL%
 call pnpm tauri dev
 set EXITCODE=%ERRORLEVEL%
 
