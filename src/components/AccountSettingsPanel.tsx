@@ -9,6 +9,7 @@ import {
 import { useEffect, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import type { CloudRegion, SyncSnapshot } from "../types/sync";
+import { Tooltip } from "./Tooltip";
 
 const THEME = {
   border: "#E7DDB0",
@@ -431,15 +432,16 @@ export function AccountSettingsPanel({
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              className={SECONDARY_BUTTON_CLASS}
-              title="管理账号 / 修改头像与安全设置"
-              onClick={() => handleOpenExternal("/?tab=account")}
-            >
-              <span>管理账号</span>
-              <ExternalLink className="h-3 w-3" />
-            </button>
+            <Tooltip content="管理账号 / 修改头像与安全设置" align="end">
+              <button
+                type="button"
+                className={SECONDARY_BUTTON_CLASS}
+                onClick={() => handleOpenExternal("/?tab=account")}
+              >
+                <span>管理账号</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </Tooltip>
             <button
               type="button"
               className={SECONDARY_BUTTON_CLASS}

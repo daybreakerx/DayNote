@@ -26,7 +26,8 @@ use crate::watcher::{self, NotesWatcher};
 use crate::windows::{
     build_window_tabs_payload, close_all_note_windows, close_note_window, close_window_by_label,
     emit_window_tabs_changed, find_preferred_visible_window_label, open_note_window,
-    resolve_window_label, restore_visible_windows, reveal_window_once, WindowHost, WindowRegistry,
+    focus_or_defer_reveal, resolve_window_label, restore_visible_windows, reveal_window_once,
+    WindowHost, WindowRegistry,
     WindowTabsPayload,
 };
 
@@ -155,7 +156,7 @@ pub fn create_note_and_open_with_options(
                 let _ = emit_window_tabs_changed(app, &target_label);
                 app.state::<DockManager>()
                     .expand_window_if_hidden(app, &target_label);
-                reveal_window_once(app, &target_label, true);
+                focus_or_defer_reveal(app, &target_label);
                 tray::emit_tray_refresh(app);
                 return Ok(note);
             }
@@ -781,7 +782,7 @@ pub async fn detach_tab_to_window(
         }
 
         let detached_label = open_note_window(&app_handle, &outcome.detached_note, false)?;
-        reveal_window_once(&app_handle, &detached_label, true);
+        focus_or_defer_reveal(&app_handle, &detached_label);
 
         let payload = emit_window_tabs_changed(&app_handle, &label)?;
         tray::emit_tray_refresh(&app_handle);
