@@ -13,8 +13,8 @@ const isTauri = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const MOCK_ORIGIN: Record<CloudRegion, string> = {
-  cn: "https://cn.daynote.example",
-  global: "https://app.daynote.example",
+  cn: "https://note.daybreaker.cn",
+  global: "https://note-global.daybreaker.cn",
 };
 
 let mockSyncState: SyncSnapshot = {

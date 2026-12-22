@@ -181,7 +181,7 @@ export function AccountSettingsPanel({
                   >
                     {sync.region === "cn"
                       ? sync.cloudOrigin.replace(/^https?:\/\//, "")
-                      : "cn.daynote.example"}
+                      : "note.daybreaker.cn"}
                   </span>
                 </button>
                 <button
@@ -203,7 +203,7 @@ export function AccountSettingsPanel({
                   >
                     {sync.region === "global"
                       ? sync.cloudOrigin.replace(/^https?:\/\//, "")
-                      : "app.daynote.example"}
+                      : "note-global.daybreaker.cn"}
                   </span>
                 </button>
               </div>

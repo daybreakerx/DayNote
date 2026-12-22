@@ -10,8 +10,8 @@ pub const SYNC_STATE_VERSION: u32 = 1;
 pub const SYNC_STATE_FILE_NAME: &str = "sync-state.json";
 pub const ACCOUNT_CONFIG_FILE_NAME: &str = "cloud-account.json";
 
-pub const DEFAULT_CN_CLOUD_ORIGIN: &str = "https://cn.daynote.example";
-pub const DEFAULT_GLOBAL_CLOUD_ORIGIN: &str = "https://app.daynote.example";
+pub const DEFAULT_CN_CLOUD_ORIGIN: &str = "https://note.daybreaker.cn";
+pub const DEFAULT_GLOBAL_CLOUD_ORIGIN: &str = "https://note-global.daybreaker.cn";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
