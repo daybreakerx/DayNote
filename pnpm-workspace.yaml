@@ -1,5 +1,4 @@
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
-  - '@daybreakerx/markdown-editor@0.1.0'
-  - '@daybreakerx/markdown-editor@0.1.1'
+  - '@daybreakerx/markdown-editor'
