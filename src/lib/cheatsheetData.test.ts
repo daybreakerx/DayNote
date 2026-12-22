@@ -1,6 +1,6 @@
+import { buildInsertMarkdownTransaction } from "@daybreakerx/markdown-editor/core";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { buildInsertMarkdownTransaction } from "../editor/insertMarkdown";
 import { DEFAULT_SHORTCUTS } from "../types/settings";
 import {
   buildShortcutGroups,
@@ -9,6 +9,7 @@ import {
   SHORTCUT_GROUPS,
   SYNTAX_CATEGORIES,
 } from "./cheatsheetData";
+import { toSharedInsertPayload } from "./insertMarkdownPayload";
 
 describe("cheatsheetData", () => {
   it("defines expected syntax categories and valid insert payloads", () => {
@@ -32,7 +33,10 @@ describe("cheatsheetData", () => {
             selection: EditorSelection.cursor(0),
           });
           const tr = state.update(
-            buildInsertMarkdownTransaction(state, item.insert!)
+            buildInsertMarkdownTransaction(
+              state,
+              toSharedInsertPayload(item.insert!)
+            )
           );
           expect(tr.state.doc.toString().length).toBeGreaterThan(0);
         }

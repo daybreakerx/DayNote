@@ -2004,6 +2004,8 @@ export function StickyNoteWindow({
     border: showWebDockHandleOverlay ? "none" : `1px solid ${theme.border}`,
     "--dn-bg": theme.bg,
     "--dn-border": theme.border,
+    "--dn-text": theme.text,
+    "--dn-muted": theme.muted,
     "--dn-code-bg": theme.isDark
       ? "rgba(255, 255, 255, 0.12)"
       : "rgba(0, 0, 0, 0.08)",

@@ -72,6 +72,12 @@ pub struct PersistedAccountConfig {
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub device_id: Option<String>,
+    /// 注销冷静期的计划清除时间（ISO 8601）。
+    /// 持久化以便应用重启后、无需任何网络请求即可展示冷静期警告横幅；
+    /// 每次 `/v1/me` 成功后会被服务端最新值覆盖。
+    /// 注意：头像地址是 6 小时有效期的签名 URL，不适合落盘，故不持久化。
+    #[serde(default)]
+    pub deletion_scheduled_at: Option<String>,
     #[serde(default = "default_true")]
     pub sync_enabled: bool,
     #[serde(default)]
@@ -90,6 +96,7 @@ impl Default for PersistedAccountConfig {
             email: None,
             display_name: None,
             device_id: None,
+            deletion_scheduled_at: None,
             sync_enabled: true,
             dismissed_preflight_dir: None,
         }

@@ -3,9 +3,10 @@ import {
   Cloud,
   ExternalLink,
   RefreshCw,
+  ShieldAlert,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import type { CloudRegion, SyncSnapshot } from "../types/sync";
 
@@ -66,6 +67,17 @@ function formatSyncTime(iso: string | null): string {
   ).padStart(2, "0")}`;
 }
 
+/** 把 ISO 时间格式化为「2026-12-29 10:00」；解析失败时回退到原始字符串。 */
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
 function planLabel(planCode: string | undefined, status: string | undefined): string {
   if (status === "expired") return "订阅已到期";
   if (status === "trial") return "7 天试用";
@@ -96,6 +108,14 @@ export function AccountSettingsPanel({
 }: AccountSettingsPanelProps) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  // 头像地址是 6 小时有效期的签名 URL，重新拉取后可能变化：
+  // 地址一变就重置失败标记，让新地址有机会重新加载。
+  const avatarUrl = sync?.avatarUrl ?? null;
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [avatarUrl]);
 
   if (!sync) {
     return (
@@ -285,6 +305,11 @@ export function AccountSettingsPanel({
     .trim()
     .charAt(0)
     .toUpperCase();
+  const showAvatar = Boolean(sync.avatarUrl) && !avatarFailed;
+  const isDeletionPending =
+    sync.status === "deletion_pending" || Boolean(sync.deletionScheduledAt);
+  const deletionScheduledLabel = formatDateTime(sync.deletionScheduledAt);
+  const accountTitle = sync.displayName || sync.email || sync.accountId || "DayNote 账号";
 
   const noteCount = sync.quota?.noteCount ?? 0;
   const noteQuota = sync.quota?.noteQuotaCount ?? sync.subscription?.noteQuotaCount ?? 2000;
@@ -300,14 +325,75 @@ export function AccountSettingsPanel({
       <div className={GROUP_TITLE_CLASS}>账号与订阅</div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div className="flex flex-col gap-3 p-3.5">
-          <div className="flex items-center gap-3">
-            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-gradient-to-br from-[#FFA866] to-[#E57E46] text-[15px] font-bold text-white shadow-sm">
-              {initialLetter}
+          {isDeletionPending && (
+            <div
+              className="rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed"
+              style={{
+                backgroundColor: "rgba(220, 38, 38, 0.08)",
+                borderColor: "rgba(220, 38, 38, 0.32)",
+                color: "#991B1B",
+              }}
+            >
+              <div className="flex items-start gap-1.5">
+                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div>
+                  <strong>该账号已申请注销，正处于 7 天冷静期。</strong>{" "}
+                  云同步已暂停，本地 <code>.md</code> 文件不受影响。
+                  {deletionScheduledLabel && (
+                    <>
+                      {" "}
+                      计划清除时间：<strong>{deletionScheduledLabel}</strong>。
+                    </>
+                  )}{" "}
+                  到期后账号与云端数据将被永久删除。
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className={`${PRIMARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
+                  onClick={() => handleOpenExternal("/?tab=account")}
+                >
+                  <span>前往网页端撤销注销</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
+                  onClick={() => handleOpenExternal("/?tab=account")}
+                >
+                  <span>导出数据</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  className={`${GHOST_BUTTON_CLASS} h-6 px-2 text-[11px]`}
+                  disabled={busy || isSyncing}
+                  onClick={() => void runAction(() => syncBridge.syncNow())}
+                >
+                  已撤销？重新检查
+                </button>
+              </div>
             </div>
+          )}
+
+          <div className="flex items-center gap-3">
+            {showAvatar ? (
+              <img
+                src={sync.avatarUrl ?? undefined}
+                alt=""
+                className="h-9 w-9 shrink-0 rounded-full object-cover shadow-sm"
+                onError={() => setAvatarFailed(true)}
+              />
+            ) : (
+              <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#FFA866] to-[#E57E46] text-[15px] font-bold text-white shadow-sm">
+                {initialLetter}
+              </div>
+            )}
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="truncate text-[13px] font-semibold">
-                  {sync.email || sync.accountId}
+                  {accountTitle}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
@@ -318,6 +404,14 @@ export function AccountSettingsPanel({
                 >
                   {planLabel(sync.subscription?.planCode, sync.subscription?.status)}
                 </span>
+              </div>
+              <div
+                className="mt-0.5 truncate text-[11px]"
+                style={{ color: THEME.muted }}
+                title={sync.accountId ?? undefined}
+              >
+                {sync.email ? `${sync.email} · ` : ""}
+                Account ID：{sync.accountId ?? "—"}
               </div>
               <div
                 className="mt-0.5 text-[11px]"
@@ -334,6 +428,15 @@ export function AccountSettingsPanel({
                 )}
               </div>
             </div>
+            <button
+              type="button"
+              className={SECONDARY_BUTTON_CLASS}
+              title="管理账号 / 修改头像与安全设置"
+              onClick={() => handleOpenExternal("/?tab=account")}
+            >
+              <span>管理账号</span>
+              <ExternalLink className="h-3 w-3" />
+            </button>
             <button
               type="button"
               className={SECONDARY_BUTTON_CLASS}

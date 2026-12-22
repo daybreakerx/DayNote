@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod auth;
 pub mod engine;
+pub mod errors;
 pub mod keyring_store;
 pub mod state;
 
@@ -20,6 +21,7 @@ use self::auth::{
     fetch_me, logout_session, refresh_session, run_loopback_pkce_login, SubscriptionSummary,
 };
 use self::engine::{run_sync_cycle, validate_target_directory_account, SyncConflictItem, SyncQuota};
+use self::errors::CloudGuard;
 use self::keyring_store::{delete_refresh_token, load_refresh_token, save_refresh_token};
 use self::state::{
     run_directory_preflight, CloudRegion, PersistedAccountConfig, SyncPreflightReport,
@@ -32,6 +34,14 @@ const LOCAL_DEBOUNCE_SECS: u64 = 2;
 const POLL_INTERVAL_SECS: u64 = 30;
 const ACCESS_TOKEN_REFRESH_MARGIN_SECS: u64 = 60;
 
+/// 注销冷静期提示文案（账号处于 `ACCOUNT_DELETION_PENDING` 时使用）。
+const DELETION_PENDING_MESSAGE: &str =
+    "账号正处于注销冷静期，云同步已暂停。请在网页端撤销注销申请后点击「立即同步」恢复。";
+
+/// 会话被吊销提示文案（`SESSION_REVOKED` 时使用）。
+const SESSION_REVOKED_MESSAGE: &str =
+    "登录状态已失效（账号在其他设备退出或邮箱已更换），请重新登录 DayNote 账号。";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncStatusKind {
@@ -42,6 +52,8 @@ pub enum SyncStatusKind {
     Synced,
     Paused,
     ExpiredReadonly,
+    /// 账号处于注销冷静期：业务接口全部返回 403，同步循环必须停止。
+    DeletionPending,
     Error,
 }
 
@@ -56,6 +68,12 @@ pub struct SyncSnapshot {
     pub account_id: Option<String>,
     pub email: Option<String>,
     pub display_name: Option<String>,
+    /// 头像地址（HMAC 签名，约 6 小时有效期）；未设置头像或尚未拉取时为 null。
+    pub avatar_url: Option<String>,
+    /// 账号注册时间（ISO 8601）；尚未拉取时为 null。
+    pub created_at: Option<String>,
+    /// 注销冷静期的计划清除时间（ISO 8601）；未申请注销时为 null。
+    pub deletion_scheduled_at: Option<String>,
     pub subscription: Option<SubscriptionSummary>,
     pub quota: Option<SyncQuota>,
     pub mcp_enabled: bool,
@@ -88,6 +106,8 @@ struct RuntimeState {
     subscription: Option<SubscriptionSummary>,
     quota: Option<SyncQuota>,
     mcp_enabled: bool,
+    avatar_url: Option<String>,
+    created_at: Option<String>,
     last_synced_at: Option<String>,
     last_error: Option<String>,
     conflicts: Vec<SyncConflictItem>,
@@ -119,14 +139,15 @@ impl SyncManager {
             });
         let config = PersistedAccountConfig::load(&config_dir);
         let logged_in = config.account_id.is_some();
-        let initial_status = if logged_in {
-            if config.sync_enabled {
-                SyncStatusKind::Idle
-            } else {
-                SyncStatusKind::Paused
-            }
-        } else {
+        let initial_status = if !logged_in {
             SyncStatusKind::LoggedOut
+        } else if config.deletion_scheduled_at.is_some() {
+            // 重启后无需任何网络请求即可展示冷静期横幅，并停止同步循环。
+            SyncStatusKind::DeletionPending
+        } else if config.sync_enabled {
+            SyncStatusKind::Idle
+        } else {
+            SyncStatusKind::Paused
         };
 
         let http = reqwest::Client::builder()
@@ -146,6 +167,8 @@ impl SyncManager {
                 subscription: None,
                 quota: None,
                 mcp_enabled: false,
+                avatar_url: None,
+                created_at: None,
                 last_synced_at: None,
                 last_error: None,
                 conflicts: Vec::new(),
@@ -219,6 +242,9 @@ impl SyncManager {
         guard.config.account_id.is_some()
             && guard.config.sync_enabled
             && !guard.paused_for_dir_switch
+            // 注销冷静期：业务接口全部返回 403，必须停止后台循环，避免死循环刷接口。
+            // 恢复路径：用户在网页端撤销注销后，手动点击「立即同步」会重新拉取 /v1/me 并清除标记。
+            && guard.config.deletion_scheduled_at.is_none()
             && guard.status != SyncStatusKind::Authorizing
     }
 
@@ -252,6 +278,9 @@ impl SyncManager {
             account_id: guard.config.account_id.clone(),
             email: guard.config.email.clone(),
             display_name: guard.config.display_name.clone(),
+            avatar_url: guard.avatar_url.clone(),
+            created_at: guard.created_at.clone(),
+            deletion_scheduled_at: guard.config.deletion_scheduled_at.clone(),
             subscription: guard.subscription.clone(),
             quota: guard.quota.clone(),
             mcp_enabled: guard.mcp_enabled,
@@ -368,6 +397,8 @@ impl SyncManager {
                         guard.config.email = Some(exchanged.user.email.clone());
                         guard.config.display_name = exchanged.user.display_name.clone();
                         guard.config.device_id = Some(exchanged.device_id.clone());
+                        guard.config.deletion_scheduled_at =
+                            exchanged.user.deletion_scheduled_at.clone();
                         guard.config.sync_enabled = true;
                         let _ = guard.config.save(&config_dir);
 
@@ -377,13 +408,17 @@ impl SyncManager {
                                 + Duration::from_secs(exchanged.expires_in.max(60) as u64),
                         );
                         guard.mcp_enabled = exchanged.user.mcp_enabled;
+                        guard.avatar_url = exchanged.user.avatar_url.clone();
+                        guard.created_at = exchanged.user.created_at.clone();
                         let writable = exchanged
                             .user
                             .subscription
                             .as_ref()
                             .is_some_and(|s| s.writable);
                         guard.subscription = exchanged.user.subscription;
-                        guard.status = if writable {
+                        guard.status = if exchanged.user.deletion_scheduled_at.is_some() {
+                            SyncStatusKind::DeletionPending
+                        } else if writable {
                             SyncStatusKind::Idle
                         } else {
                             SyncStatusKind::ExpiredReadonly
@@ -437,28 +472,9 @@ impl SyncManager {
     pub async fn logout(&self, app: &AppHandle) -> Result<SyncSnapshot, String> {
         let (origin, account_id) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
-            if let Some(tx) = guard.sse_stop_tx.take() {
-                let _ = tx.send(());
-            }
-            if let Some(tx) = guard.login_cancel_tx.take() {
-                let _ = tx.send(());
-            }
             let origin = guard.config.region.resolve_origin();
-            let account_id = guard.config.account_id.take();
-            guard.config.email = None;
-            guard.config.display_name = None;
-            guard.config.device_id = None;
-            let _ = guard.config.save(&self.config_dir);
-
-            guard.access_token = None;
-            guard.access_expires_at = None;
-            guard.subscription = None;
-            guard.quota = None;
-            guard.mcp_enabled = false;
-            guard.last_synced_at = None;
+            let account_id = clear_local_session(&mut guard, &self.config_dir);
             guard.last_error = None;
-            guard.conflicts.clear();
-            guard.status = SyncStatusKind::LoggedOut;
             (origin, account_id)
         };
 
@@ -571,11 +587,24 @@ impl SyncManager {
         // Refresh user & subscription summary so expired state is accurately reflected
         let me = fetch_me(&self.http, &origin, &access_token).await?;
         let writable = me.subscription.as_ref().is_some_and(|s| s.writable);
+        let deletion_pending = me.deletion_scheduled_at.clone();
         if let Ok(mut guard) = self.inner.lock() {
             guard.mcp_enabled = me.mcp_enabled;
             guard.subscription = me.subscription.clone();
             guard.config.email = Some(me.email.clone());
             guard.config.display_name = me.display_name.clone();
+            guard.avatar_url = me.avatar_url.clone();
+            guard.created_at = me.created_at.clone();
+            if guard.config.deletion_scheduled_at != deletion_pending {
+                guard.config.deletion_scheduled_at = deletion_pending.clone();
+                let _ = guard.config.save(&self.config_dir);
+            }
+        }
+
+        // `/v1/me` 在冷静期仍放行（allowPendingDeletion），因此可以在发出任何
+        // 同步请求之前就识别冷静期并直接返回，避免后台拿 403 死循环刷接口。
+        if deletion_pending.is_some() {
+            return Err(deletion_pending_error(deletion_pending.as_deref()));
         }
 
         run_sync_cycle(
@@ -607,7 +636,11 @@ impl SyncManager {
 
         let mut result = self.run_sync_attempt(app).await;
         if let Err(ref err) = result {
-            if err.starts_with("HTTP_401:") {
+            // 会话已被吊销时重试没有意义：必须立刻清理本地会话，不能继续拿
+            // 被踢掉的 refresh token 反复重试。
+            if err.starts_with("HTTP_401:")
+                && errors::classify_error_message(err) != Some(CloudGuard::SessionRevoked)
+            {
                 if let Ok(mut guard) = self.inner.lock() {
                     guard.access_token = None;
                     guard.access_expires_at = None;
@@ -641,8 +674,32 @@ impl SyncManager {
                         guard.access_token = None;
                         guard.access_expires_at = None;
                     }
-                    guard.last_error = Some(err.clone());
-                    guard.status = SyncStatusKind::Error;
+                    // 守卫错误不能被当成普通网络错误：必须落到专用状态，
+                    // 并停止后台同步循环（`should_auto_sync` 会读取这些标记）。
+                    match errors::classify_error_message(&err) {
+                        Some(CloudGuard::DeletionPending { scheduled_at }) => {
+                            if guard.config.deletion_scheduled_at != scheduled_at {
+                                guard.config.deletion_scheduled_at = scheduled_at.clone();
+                                let _ = guard.config.save(&self.config_dir);
+                            }
+                            guard.status = SyncStatusKind::DeletionPending;
+                            guard.last_error = Some(DELETION_PENDING_MESSAGE.to_string());
+                        }
+                        Some(CloudGuard::SessionRevoked) => {
+                            // 会话已被吊销：立刻清理本地会话并提示重新登录，
+                            // 同时删除 Keyring 中被吊销的 refresh token，避免反复重试。
+                            let revoked_account_id =
+                                clear_local_session(&mut guard, &self.config_dir);
+                            if let Some(aid) = revoked_account_id {
+                                delete_refresh_token(&aid, &self.config_dir);
+                            }
+                            guard.last_error = Some(SESSION_REVOKED_MESSAGE.to_string());
+                        }
+                        None => {
+                            guard.last_error = Some(err.clone());
+                            guard.status = SyncStatusKind::Error;
+                        }
+                    }
                     Some(err)
                 }
             }
@@ -665,6 +722,7 @@ impl SyncManager {
                 || guard.config.account_id.is_none()
                 || !guard.config.sync_enabled
                 || guard.paused_for_dir_switch
+                || guard.config.deletion_scheduled_at.is_some()
             {
                 return;
             }
@@ -712,6 +770,34 @@ impl SyncManager {
                 };
 
                 if !resp.status().is_success() {
+                    // 守卫错误（注销冷静期 / 会话吊销）不能继续重试，
+                    // 否则会变成每 15 秒一次的死循环刷接口。
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    if let Some(guard_err) = errors::classify_response(status, &body) {
+                        if let Ok(mut state) = inner.lock() {
+                            match guard_err {
+                                CloudGuard::DeletionPending { scheduled_at } => {
+                                    if state.config.deletion_scheduled_at != scheduled_at {
+                                        state.config.deletion_scheduled_at = scheduled_at;
+                                        let _ = state.config.save(&mgr.config_dir);
+                                    }
+                                    state.status = SyncStatusKind::DeletionPending;
+                                    state.last_error = Some(DELETION_PENDING_MESSAGE.to_string());
+                                }
+                                CloudGuard::SessionRevoked => {
+                                    let revoked_account_id =
+                                        clear_local_session(&mut state, &mgr.config_dir);
+                                    if let Some(aid) = revoked_account_id {
+                                        delete_refresh_token(&aid, &mgr.config_dir);
+                                    }
+                                    state.last_error = Some(SESSION_REVOKED_MESSAGE.to_string());
+                                }
+                            }
+                        }
+                        mgr.emit_changed(&app);
+                        break;
+                    }
                     tokio::select! {
                         _ = &mut stop_rx => break,
                         _ = tokio::time::sleep(Duration::from_secs(15)) => continue,
@@ -827,4 +913,83 @@ fn current_notes_dir(app: &AppHandle) -> Option<PathBuf> {
     let state = app.try_state::<AppState>()?;
     let store = state.store.lock().ok()?;
     Some(store.notes_dir().to_path_buf())
+}
+
+/// 清理本地会话状态（内存 + 落盘配置），返回被清理的 `account_id`。
+///
+/// 用于主动退出登录与会话被吊销（`SESSION_REVOKED`）两条路径。
+/// 绝不删除 `.daynote/sync-state.json`，以便重新登录后无缝恢复增量同步。
+/// 调用方负责删除 Keyring 中的 refresh token，并按需设置 `last_error`。
+fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<String> {
+    if let Some(tx) = guard.sse_stop_tx.take() {
+        let _ = tx.send(());
+    }
+    if let Some(tx) = guard.login_cancel_tx.take() {
+        let _ = tx.send(());
+    }
+
+    let account_id = guard.config.account_id.take();
+    guard.config.email = None;
+    guard.config.display_name = None;
+    guard.config.device_id = None;
+    guard.config.deletion_scheduled_at = None;
+    let _ = guard.config.save(config_dir);
+
+    guard.access_token = None;
+    guard.access_expires_at = None;
+    guard.subscription = None;
+    guard.quota = None;
+    guard.mcp_enabled = false;
+    guard.avatar_url = None;
+    guard.created_at = None;
+    guard.last_synced_at = None;
+    guard.conflicts.clear();
+    guard.status = SyncStatusKind::LoggedOut;
+    account_id
+}
+
+/// 构造可被 `errors::classify_error_message` 识别的冷静期错误串。
+///
+/// `/v1/me` 在冷静期仍放行，因此这里主动短路同步流程，
+/// 不再向 `/v1/sync/*` 发出必然返回 403 的请求。
+fn deletion_pending_error(scheduled_at: Option<&str>) -> String {
+    let details = match scheduled_at {
+        Some(at) => serde_json::json!({ "deletionScheduledAt": at }),
+        None => serde_json::json!({}),
+    };
+    format!(
+        "HTTP_403:{}",
+        serde_json::json!({
+            "error": {
+                "code": errors::ACCOUNT_DELETION_PENDING,
+                "message": "Account is scheduled for deletion and cannot perform this action",
+                "details": details,
+            }
+        })
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deletion_pending_error_round_trips_through_classifier() {
+        let err = deletion_pending_error(Some("2026-12-29T10:00:00.000Z"));
+        assert_eq!(
+            errors::classify_error_message(&err),
+            Some(CloudGuard::DeletionPending {
+                scheduled_at: Some("2026-12-29T10:00:00.000Z".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn deletion_pending_error_without_schedule_still_classifies() {
+        let err = deletion_pending_error(None);
+        assert_eq!(
+            errors::classify_error_message(&err),
+            Some(CloudGuard::DeletionPending { scheduled_at: None })
+        );
+    }
 }

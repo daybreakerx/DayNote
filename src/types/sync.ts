@@ -8,6 +8,7 @@ export type SyncStatusKind =
   | "synced"
   | "paused"
   | "expired_readonly"
+  | "deletion_pending"
   | "error";
 
 export interface SubscriptionSummary {
@@ -53,6 +54,12 @@ export interface SyncSnapshot {
   accountId: string | null;
   email: string | null;
   displayName: string | null;
+  /** 头像地址（HMAC 签名，约 6 小时有效期）；未设置头像或尚未拉取时为 null。 */
+  avatarUrl: string | null;
+  /** 账号注册时间（ISO 8601）；尚未拉取时为 null。 */
+  createdAt: string | null;
+  /** 注销冷静期的计划清除时间（ISO 8601）；未申请注销时为 null。 */
+  deletionScheduledAt: string | null;
   subscription: SubscriptionSummary | null;
   quota: SyncQuota | null;
   mcpEnabled: boolean;

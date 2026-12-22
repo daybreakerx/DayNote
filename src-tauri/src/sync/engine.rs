@@ -174,16 +174,13 @@ fn color_to_str(color: NoteColor) -> &'static str {
     }
 }
 
-fn extract_error_code(body: &str) -> Option<String> {
-    let val: serde_json::Value = serde_json::from_str(body).ok()?;
-    val.get("error")
-        .and_then(|e| e.get("code"))
-        .and_then(|c| c.as_str())
-        .map(|s| s.to_string())
-}
-
 fn classify_403_error(body: &str) -> Result<(), String> {
-    match extract_error_code(body).as_deref() {
+    // 守卫错误（注销冷静期 / 会话吊销）必须原样上抛 `HTTP_403:{body}`，
+    // 由 `sync::errors` 统一识别并停止同步循环，不能被降级成普通配额错误。
+    if super::errors::classify_response(403, body).is_some() {
+        return Err(format!("HTTP_403:{body}"));
+    }
+    match super::errors::extract_error_code(body).as_deref() {
         Some("NOTE_QUOTA_EXCEEDED") => {
             Err("云端活跃便签数量已达套餐上限，请清理部分便签或升级配额后再同步".to_string())
         }

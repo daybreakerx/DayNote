@@ -30,6 +30,15 @@ pub struct UserSummary {
     pub id: String,
     pub email: String,
     pub display_name: Option<String>,
+    /// HMAC 签名的头像地址（有效期约 6 小时），未设置头像时为 null。
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    /// 账号注册时间（ISO 8601）。
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// 注销冷静期的计划清除时间（ISO 8601）；未申请注销时为 null。
+    #[serde(default)]
+    pub deletion_scheduled_at: Option<String>,
     pub sync_cursor: i64,
     pub storage_used_bytes: i64,
     pub mcp_enabled: bool,
@@ -311,6 +320,17 @@ pub async fn exchange_desktop_code(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        if let Some(super::errors::CloudGuard::DeletionPending { scheduled_at }) =
+            super::errors::classify_response(status.as_u16(), &text)
+        {
+            return Err(match scheduled_at {
+                Some(at) => format!(
+                    "该账号正处于注销冷静期（将于 {at} 清除），无法登录桌面端。请先在网页端撤销注销申请。"
+                ),
+                None => "该账号正处于注销冷静期，无法登录桌面端。请先在网页端撤销注销申请。"
+                    .to_string(),
+            });
+        }
         return Err(format!("登录授权校验失败 ({status}): {text}"));
     }
     resp.json::<DesktopExchangeResponse>()

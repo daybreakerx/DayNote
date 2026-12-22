@@ -23,6 +23,9 @@ importers:
       '@codemirror/view':
         specifier: ^6.36.5
         version: 6.44.3
+      '@daybreakerx/markdown-editor':
+        specifier: ^0.1.0
+        version: 0.1.0(@codemirror/commands@6.11.2)(@codemirror/lang-markdown@6.5.3)(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.3)(@lezer/common@1.5.7)(@lezer/markdown@1.8.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@lezer/common':
         specifier: ^1.2.3
         version: 1.5.7
@@ -187,6 +190,20 @@ packages:
 
   '@codemirror/view@6.44.3':
     resolution: {integrity: sha512-mPhbIjcKO7ZM87ewSWnpQzatJgteDP9MQ8SFUtn0rluXiCPPot18Cu1PNlcrg+Ckt0+1uO2L0/2HqTC0eboi+g==}
+
+  '@daybreakerx/markdown-editor@0.1.0':
+    resolution: {integrity: sha512-3z3oqW5qB+LjexlUR/bRB83CM/odNkeuUbEvWL2D7lKpAV6fFfDe7CfqtgpvFXN/8d531PHX8QCnwF/x9aBI+w==}
+    engines: {node: '>=22.0.0'}
+    peerDependencies:
+      '@codemirror/commands': ^6.0.0
+      '@codemirror/lang-markdown': ^6.0.0
+      '@codemirror/language': ^6.0.0
+      '@codemirror/state': ^6.0.0
+      '@codemirror/view': ^6.0.0
+      '@lezer/common': ^1.2.0
+      '@lezer/markdown': ^1.4.0
+      react: '>=19.0.0'
+      react-dom: '>=19.0.0'
 
   '@esbuild/aix-ppc64@0.25.12':
     resolution: {integrity: sha512-Hhmwd6CInZ3dwpuGTF8fJG6yoWmsToE+vYgD4nytZVxcu1ulHpUQRAB1UJ8+N1Am3Mz4+xOByoQoSZf4D+CpkA==}
@@ -1373,6 +1390,18 @@ snapshots:
       crelt: 1.0.7
       style-mod: 4.1.5
       w3c-keyname: 2.2.8
+
+  '@daybreakerx/markdown-editor@0.1.0(@codemirror/commands@6.11.2)(@codemirror/lang-markdown@6.5.3)(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.3)(@lezer/common@1.5.7)(@lezer/markdown@1.8.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@codemirror/commands': 6.11.2
+      '@codemirror/lang-markdown': 6.5.3
+      '@codemirror/language': 6.13.1
+      '@codemirror/state': 6.7.6
+      '@codemirror/view': 6.44.3
+      '@lezer/common': 1.5.7
+      '@lezer/markdown': 1.8.3
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   '@esbuild/aix-ppc64@0.25.12':
     optional: true
