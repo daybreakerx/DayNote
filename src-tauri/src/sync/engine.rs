@@ -40,6 +40,7 @@ struct PulledNote {
     id: String,
     title: String,
     content: String,
+    #[allow(dead_code)]
     content_hash: String,
     color: String,
     starred: bool,
@@ -109,6 +110,7 @@ struct ConflictLatestNote {
     id: String,
     title: String,
     content: String,
+    #[allow(dead_code)]
     content_hash: String,
     color: String,
     starred: bool,
@@ -169,6 +171,27 @@ fn color_to_str(color: NoteColor) -> &'static str {
         NoteColor::Sky => "sky",
         NoteColor::Lavender => "lavender",
         NoteColor::Graphite => "graphite",
+    }
+}
+
+fn extract_error_code(body: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    val.get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string())
+}
+
+fn classify_403_error(body: &str) -> Result<(), String> {
+    match extract_error_code(body).as_deref() {
+        Some("NOTE_QUOTA_EXCEEDED") => {
+            Err("云端活跃便签数量已达套餐上限，请清理部分便签或升级配额后再同步".to_string())
+        }
+        Some("STORAGE_QUOTA_EXCEEDED") => {
+            Err("云端图片附件空间已达套餐上限，请清理部分图片附件后再同步".to_string())
+        }
+        Some("SUBSCRIPTION_EXPIRED") | Some("SUBSCRIPTION_REQUIRED") | None => Ok(()),
+        Some(other) => Err(format!("云端拒绝写入 ({other})")),
     }
 }
 
@@ -558,6 +581,8 @@ pub async fn run_sync_cycle(
     }
 
     // Emit RemotePull UI notifications outside store lock
+    let pulled_ui_dirty =
+        !labels_to_close.is_empty() || !ui_events.is_empty() || !tabs_to_refresh.is_empty();
     for label in labels_to_close {
         close_window_by_label(app, &label);
     }
@@ -566,6 +591,9 @@ pub async fn run_sync_cycle(
     }
     for label in tabs_to_refresh {
         let _ = emit_window_tabs_changed(app, &label);
+    }
+    if pulled_ui_dirty {
+        crate::tray::emit_tray_refresh(app);
     }
 
     sync_state.last_cursor = sync_state.last_cursor.max(cursor);
@@ -650,6 +678,11 @@ pub async fn run_sync_cycle(
         {
             Ok(h) => h,
             Err(err) if err.starts_with("HTTP_403:") => {
+                let body = err.strip_prefix("HTTP_403:").unwrap_or("");
+                if let Err(quota_msg) = classify_403_error(body) {
+                    sync_state.save(&notes_dir)?;
+                    return Err(quota_msg);
+                }
                 sync_state.save(&notes_dir)?;
                 return Ok(SyncCycleOutcome {
                     quota,
@@ -705,7 +738,16 @@ pub async fn run_sync_cycle(
                 .await
                 .map_err(|e| format!("推送云端变更失败: {e}"))?;
 
+            if resp.status().as_u16() == 401 {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format!("HTTP_401:{text}"));
+            }
             if resp.status().as_u16() == 403 {
+                let text = resp.text().await.unwrap_or_default();
+                if let Err(quota_msg) = classify_403_error(&text) {
+                    sync_state.save(&notes_dir)?;
+                    return Err(quota_msg);
+                }
                 writable_blocked = true;
                 break;
             }
@@ -889,90 +931,140 @@ fn handle_push_conflicts(
     sync_state: &mut SyncStateFile,
     out_items: &mut Vec<SyncConflictItem>,
 ) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    watcher::mark_internal_write(app);
+    let mut ui_events: Vec<RemoteNoteUpdatedEvent> = Vec::new();
+    let mut tabs_to_refresh: HashSet<String> = HashSet::new();
+    let mut touched = false;
 
-    let records = store.list_records().unwrap_or_default();
-    let mut existing_lower: HashSet<String> = records
-        .iter()
-        .map(|r| r.meta.title.to_lowercase())
-        .collect();
+    {
+        let state = app.state::<AppState>();
+        let registry = app.state::<WindowRegistry>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        watcher::mark_internal_write(app);
 
-    for conflict in conflicts {
-        match conflict.reason.as_str() {
-            "TITLE_OCCUPIED" => {
-                if let Ok(local_note) = store.get_note(&conflict.local_id) {
-                    let new_title =
-                        build_conflict_title(&local_note.meta.title, "恢复冲突", &existing_lower);
-                    existing_lower.insert(new_title.to_lowercase());
-                    if store.rename_note(&conflict.local_id, &new_title).is_ok() {
-                        out_items.push(SyncConflictItem {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            title: local_note.meta.title,
-                            conflict_file_name: format!("{new_title}.md"),
-                            reason: "云端同名便签已被占用，已自动重命名本地便签".to_string(),
-                            created_at: chrono::Utc::now().to_rfc3339(),
-                        });
+        let records = store.list_records().unwrap_or_default();
+        let mut existing_lower: HashSet<String> = records
+            .iter()
+            .map(|r| r.meta.title.to_lowercase())
+            .collect();
+
+        for conflict in conflicts {
+            match conflict.reason.as_str() {
+                "TITLE_OCCUPIED" => {
+                    if let Ok(local_note) = store.get_note(&conflict.local_id) {
+                        let new_title =
+                            build_conflict_title(&local_note.meta.title, "恢复冲突", &existing_lower);
+                        existing_lower.insert(new_title.to_lowercase());
+                        if store.rename_note(&conflict.local_id, &new_title).is_ok() {
+                            touched = true;
+                            if let Some(label) =
+                                registry.find_label_for_note(&conflict.local_id, &store)
+                            {
+                                tabs_to_refresh.insert(label);
+                            }
+                            ui_events.push(RemoteNoteUpdatedEvent {
+                                note_id: conflict.local_id.clone(),
+                                title: new_title.clone(),
+                                content: None,
+                                source: "RemotePull",
+                            });
+                            out_items.push(SyncConflictItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                title: local_note.meta.title,
+                                conflict_file_name: format!("{new_title}.md"),
+                                reason: "云端同名便签已被占用，已自动重命名本地便签".to_string(),
+                                created_at: chrono::Utc::now().to_rfc3339(),
+                            });
+                        }
                     }
                 }
-            }
-            "REV_CONFLICT" => {
-                if let Some(latest) = &conflict.latest {
-                    if let Ok(local_note) = store.get_note(&conflict.local_id) {
-                        let conflict_title =
-                            build_conflict_title(&local_note.meta.title, "冲突", &existing_lower);
-                        existing_lower.insert(conflict_title.to_lowercase());
-                        let _ = store.create_note(Some(CreateNoteInput {
-                            title: Some(conflict_title.clone()),
-                            content: Some(local_note.content.clone()),
-                            color: Some(local_note.meta.color),
-                            starred: Some(local_note.meta.starred),
-                            mcp_visible: Some(local_note.meta.mcp_visible),
-                            ..Default::default()
-                        }));
-                        out_items.push(SyncConflictItem {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            title: latest.title.clone(),
-                            conflict_file_name: format!("{conflict_title}.md"),
-                            reason: "版本冲突，已将本机改动另存为冲突副本".to_string(),
-                            created_at: chrono::Utc::now().to_rfc3339(),
-                        });
+                "REV_CONFLICT" => {
+                    if let Some(latest) = &conflict.latest {
+                        if let Ok(local_note) = store.get_note(&conflict.local_id) {
+                            let conflict_title =
+                                build_conflict_title(&local_note.meta.title, "冲突", &existing_lower);
+                            existing_lower.insert(conflict_title.to_lowercase());
+                            let _ = store.create_note(Some(CreateNoteInput {
+                                title: Some(conflict_title.clone()),
+                                content: Some(local_note.content.clone()),
+                                color: Some(local_note.meta.color),
+                                starred: Some(local_note.meta.starred),
+                                mcp_visible: Some(local_note.meta.mcp_visible),
+                                ..Default::default()
+                            }));
+                            touched = true;
+                            out_items.push(SyncConflictItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                title: latest.title.clone(),
+                                conflict_file_name: format!("{conflict_title}.md"),
+                                reason: "版本冲突，已将本机改动另存为冲突副本".to_string(),
+                                created_at: chrono::Utc::now().to_rfc3339(),
+                            });
 
-                        if latest.deleted_at.is_none() {
-                            if local_note.meta.title != latest.title {
-                                let _ = store.rename_note(&conflict.local_id, &latest.title);
-                            }
-                            if let Ok(updated) = store.patch_note(
-                                &conflict.local_id,
-                                NotePatch {
-                                    content: Some(latest.content.clone()),
-                                    color: Some(parse_note_color(&latest.color)),
-                                    starred: Some(latest.starred),
-                                    mcp_visible: Some(latest.mcp_visible),
-                                    ..Default::default()
-                                },
-                            ) {
-                                sync_state.notes.insert(
-                                    conflict.local_id.clone(),
-                                    SyncedNoteEntry {
-                                        remote_id: latest.id.clone(),
-                                        last_synced_file_id: None,
-                                        last_synced_title: updated.meta.title,
-                                        last_synced_hash: latest.content_hash.clone(),
-                                        last_synced_color: latest.color.clone(),
-                                        last_synced_starred: latest.starred,
-                                        last_synced_mcp_visible: latest.mcp_visible,
-                                        last_synced_rev: latest.rev,
+                            if latest.deleted_at.is_none() {
+                                if local_note.meta.title != latest.title {
+                                    let _ = store.rename_note(&conflict.local_id, &latest.title);
+                                }
+                                if let Ok(updated) = store.patch_note(
+                                    &conflict.local_id,
+                                    NotePatch {
+                                        content: Some(latest.content.clone()),
+                                        color: Some(parse_note_color(&latest.color)),
+                                        starred: Some(latest.starred),
+                                        mcp_visible: Some(latest.mcp_visible),
+                                        ..Default::default()
                                     },
-                                );
+                                ) {
+                                    let fid = store.list_records().ok().and_then(|recs| {
+                                        recs.into_iter()
+                                            .find(|r| r.meta.id == conflict.local_id)
+                                            .and_then(|r| r.file_id)
+                                    });
+                                    sync_state.notes.insert(
+                                        conflict.local_id.clone(),
+                                        SyncedNoteEntry {
+                                            remote_id: latest.id.clone(),
+                                            last_synced_file_id: fid,
+                                            last_synced_title: updated.meta.title.clone(),
+                                            last_synced_hash: content_hash(&updated.content),
+                                            last_synced_color: color_to_str(updated.meta.color)
+                                                .to_string(),
+                                            last_synced_starred: updated.meta.starred,
+                                            last_synced_mcp_visible: updated.meta.mcp_visible,
+                                            last_synced_rev: latest.rev,
+                                        },
+                                    );
+                                    if let Some(label) =
+                                        registry.find_label_for_note(&conflict.local_id, &store)
+                                    {
+                                        tabs_to_refresh.insert(label);
+                                    }
+                                    ui_events.push(RemoteNoteUpdatedEvent {
+                                        note_id: conflict.local_id.clone(),
+                                        title: updated.meta.title,
+                                        content: Some(updated.content),
+                                        source: "RemotePull",
+                                    });
+                                }
+                            } else {
+                                // Remote was soft-deleted; detach old remote binding so local conflict copy stays independent
+                                sync_state.notes.remove(&conflict.local_id);
                             }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
+    }
+
+    for ev in ui_events {
+        let _ = app.emit(watcher::NOTE_UPDATED_EVENT, &ev);
+    }
+    for label in tabs_to_refresh {
+        let _ = emit_window_tabs_changed(app, &label);
+    }
+    if touched {
+        crate::tray::emit_tray_refresh(app);
     }
     Ok(())
 }

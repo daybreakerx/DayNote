@@ -420,6 +420,14 @@ impl SettingsManager {
         }
     }
 
+    /// Returns the configuration directory used by this profile (isolated in dev / `DAYNOTE_PROFILE_DIR`).
+    pub fn config_dir(&self) -> PathBuf {
+        self.settings_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
     pub fn env_override_dir(&self) -> Option<&Path> {
         self.env_override_dir.as_deref()
     }
@@ -1055,9 +1063,33 @@ pub fn current_dock_handle_length(app: &AppHandle) -> u32 {
         .unwrap_or(DEFAULT_DOCK_HANDLE_LENGTH)
 }
 
+fn sanitize_settings_section(section: Option<&str>) -> Option<&'static str> {
+    match section.map(str::trim) {
+        Some("account") => Some("account"),
+        Some("mcp") => Some("mcp"),
+        Some("general") => Some("general"),
+        Some("note") => Some("note"),
+        Some("dock") => Some("dock"),
+        Some("keys") => Some("keys"),
+        Some("about") => Some("about"),
+        _ => None,
+    }
+}
+
 pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
+    open_settings_window_at(app, None)
+}
+
+pub fn open_settings_window_at(
+    app: &AppHandle,
+    initial_section: Option<&str>,
+) -> Result<(), String> {
+    let section = sanitize_settings_section(initial_section);
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
         crate::utility_reveal::focus_existing_utility_window(&window);
+        if let Some(sec) = section {
+            let _ = app.emit("daynote://settings-select-section", sec);
+        }
         return Ok(());
     }
     crate::utility_reveal::clear_pending(SETTINGS_WINDOW_LABEL);
@@ -1068,11 +1100,15 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     } else {
         0.0
     };
-    let url = if win10_frame {
-        "index.html?view=settings&frame=win10"
+    let mut url = if win10_frame {
+        "index.html?view=settings&frame=win10".to_string()
     } else {
-        "index.html?view=settings"
+        "index.html?view=settings".to_string()
     };
+    if let Some(sec) = section {
+        url.push_str("&section=");
+        url.push_str(sec);
+    }
 
     let pending_gen = crate::utility_reveal::mark_pending(SETTINGS_WINDOW_LABEL);
     let mut builder = crate::windows::webview_window_builder(

@@ -271,8 +271,22 @@ export function SettingsWindow() {
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
 
-  const [activeSection, setActiveSection] =
-    useState<SettingsSectionId>("general");
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(() => {
+    if (typeof window === "undefined") return "general";
+    const param = new URLSearchParams(window.location.search).get("section");
+    if (
+      param === "account" ||
+      param === "mcp" ||
+      param === "general" ||
+      param === "note" ||
+      param === "dock" ||
+      param === "keys" ||
+      param === "about"
+    ) {
+      return param;
+    }
+    return "general";
+  });
   const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   useRevealUtilityWindow(settings !== null || loadError !== null);

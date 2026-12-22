@@ -227,8 +227,13 @@ pub async fn download_missing_assets(
             .send()
             .await
             .map_err(|e| format!("获取图片下载链接失败: {e}"))?;
-        if !resp.status().is_success() {
+        if resp.status().as_u16() == 404 {
             continue;
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("HTTP_{}:{text}", status.as_u16()));
         }
         let info: DownloadUrlResponse = resp
             .json()
@@ -240,8 +245,13 @@ pub async fn download_missing_assets(
             .send()
             .await
             .map_err(|e| format!("下载图片失败: {e}"))?;
-        if !dl_resp.status().is_success() {
+        if dl_resp.status().as_u16() == 404 {
             continue;
+        }
+        if !dl_resp.status().is_success() {
+            let status = dl_resp.status();
+            let text = dl_resp.text().await.unwrap_or_default();
+            return Err(format!("下载图片失败 ({status}): {text}"));
         }
         let bytes = dl_resp
             .bytes()
@@ -318,9 +328,10 @@ pub async fn upload_referenced_assets(
             .await
             .map_err(|e| format!("申请图片上传失败: {e}"))?;
 
-        if presign_resp.status().as_u16() == 403 {
+        if presign_resp.status().as_u16() == 401 || presign_resp.status().as_u16() == 403 {
+            let code = presign_resp.status().as_u16();
             let text = presign_resp.text().await.unwrap_or_default();
-            return Err(format!("HTTP_403:{text}"));
+            return Err(format!("HTTP_{code}:{text}"));
         }
         if !presign_resp.status().is_success() {
             let status = presign_resp.status();
@@ -360,6 +371,11 @@ pub async fn upload_referenced_assets(
                 .send()
                 .await
                 .map_err(|e| format!("确认图片上传失败: {e}"))?;
+            if confirm_resp.status().as_u16() == 401 || confirm_resp.status().as_u16() == 403 {
+                let code = confirm_resp.status().as_u16();
+                let text = confirm_resp.text().await.unwrap_or_default();
+                return Err(format!("HTTP_{code}:{text}"));
+            }
             if !confirm_resp.status().is_success() {
                 let status = confirm_resp.status();
                 let text = confirm_resp.text().await.unwrap_or_default();

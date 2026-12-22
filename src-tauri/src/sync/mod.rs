@@ -102,6 +102,7 @@ pub struct SyncManager {
     app_version: String,
     http: reqwest::Client,
     inner: Arc<Mutex<RuntimeState>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
     sync_trigger: Arc<Notify>,
     local_change_notify: Arc<Notify>,
 }
@@ -109,9 +110,13 @@ pub struct SyncManager {
 impl SyncManager {
     pub fn new(app: &AppHandle) -> Self {
         let config_dir = app
-            .path()
-            .app_config_dir()
-            .unwrap_or_else(|_| std::env::temp_dir().join("DayNote"));
+            .try_state::<crate::settings::SettingsManager>()
+            .map(|m| m.config_dir())
+            .unwrap_or_else(|| {
+                app.path()
+                    .app_config_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir().join("DayNote"))
+            });
         let config = PersistedAccountConfig::load(&config_dir);
         let logged_in = config.account_id.is_some();
         let initial_status = if logged_in {
@@ -149,6 +154,7 @@ impl SyncManager {
                 sse_stop_tx: None,
                 sync_in_flight: false,
             })),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_trigger: Arc::new(Notify::new()),
             local_change_notify: Arc::new(Notify::new()),
         }
@@ -505,7 +511,7 @@ impl SyncManager {
     }
 
     async fn ensure_valid_access_token(&self) -> Result<(String, String, String, String), String> {
-        let (origin, account_id, device_id, cached) = {
+        let read_cached = || -> Result<(String, String, String, Option<String>), String> {
             let guard = self.inner.lock().map_err(|e| e.to_string())?;
             let Some(account_id) = guard.config.account_id.clone() else {
                 return Err("尚未登录 DayNote 账号".to_string());
@@ -521,10 +527,20 @@ impl SyncManager {
                     exp > Instant::now() + Duration::from_secs(ACCESS_TOKEN_REFRESH_MARGIN_SECS)
                 })
             });
-            (origin, account_id, device_id, valid_token)
+            Ok((origin, account_id, device_id, valid_token))
         };
 
+        let (origin, account_id, device_id, cached) = read_cached()?;
         if let Some(token) = cached {
+            return Ok((origin, account_id, device_id, token));
+        }
+
+        // Serialize refresh_token rotation across SSE and Sync worker so concurrent
+        // refreshes never reuse an already-rotated token and trigger server family revocation.
+        let _refresh_guard = self.refresh_lock.lock().await;
+
+        let (origin, account_id, device_id, cached_after_lock) = read_cached()?;
+        if let Some(token) = cached_after_lock {
             return Ok((origin, account_id, device_id, token));
         }
 
@@ -548,6 +564,32 @@ impl SyncManager {
         Ok(self.snapshot(app))
     }
 
+    async fn run_sync_attempt(&self, app: &AppHandle) -> Result<engine::SyncCycleOutcome, String> {
+        let (origin, account_id, device_id, access_token) =
+            self.ensure_valid_access_token().await?;
+
+        // Refresh user & subscription summary so expired state is accurately reflected
+        let me = fetch_me(&self.http, &origin, &access_token).await?;
+        let writable = me.subscription.as_ref().is_some_and(|s| s.writable);
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.mcp_enabled = me.mcp_enabled;
+            guard.subscription = me.subscription.clone();
+            guard.config.email = Some(me.email.clone());
+            guard.config.display_name = me.display_name.clone();
+        }
+
+        run_sync_cycle(
+            app,
+            &self.http,
+            &origin,
+            &access_token,
+            &account_id,
+            &device_id,
+            writable,
+        )
+        .await
+    }
+
     async fn sync_now_internal(&self, app: &AppHandle) -> Result<(), String> {
         {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
@@ -563,34 +605,18 @@ impl SyncManager {
         }
         self.emit_changed(app);
 
-        let result = async {
-            let (origin, account_id, device_id, access_token) =
-                self.ensure_valid_access_token().await?;
-
-            // Refresh user & subscription summary so expired state is accurately reflected
-            let me = fetch_me(&self.http, &origin, &access_token).await?;
-            let writable = me.subscription.as_ref().is_some_and(|s| s.writable);
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.mcp_enabled = me.mcp_enabled;
-                guard.subscription = me.subscription.clone();
-                guard.config.email = Some(me.email.clone());
-                guard.config.display_name = me.display_name.clone();
+        let mut result = self.run_sync_attempt(app).await;
+        if let Err(ref err) = result {
+            if err.starts_with("HTTP_401:") {
+                if let Ok(mut guard) = self.inner.lock() {
+                    guard.access_token = None;
+                    guard.access_expires_at = None;
+                }
+                result = self.run_sync_attempt(app).await;
             }
-
-            run_sync_cycle(
-                app,
-                &self.http,
-                &origin,
-                &access_token,
-                &account_id,
-                &device_id,
-                writable,
-            )
-            .await
         }
-        .await;
 
-        {
+        let err_to_return = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             guard.sync_in_flight = false;
             match result {
@@ -608,6 +634,7 @@ impl SyncManager {
                     } else {
                         SyncStatusKind::Synced
                     };
+                    None
                 }
                 Err(err) => {
                     if err.starts_with("HTTP_401:") {
@@ -616,12 +643,16 @@ impl SyncManager {
                     }
                     guard.last_error = Some(err.clone());
                     guard.status = SyncStatusKind::Error;
-                    self.emit_changed(app);
-                    return Err(err);
+                    Some(err)
                 }
             }
-        }
+        };
+
+        // Emit OUTSIDE self.inner mutex lock to avoid non-reentrant deadlock via snapshot().
         self.emit_changed(app);
+        if let Some(err) = err_to_return {
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -731,7 +762,7 @@ impl SyncManager {
 
     pub async fn get_mcp_overview(&self) -> Result<McpOverviewResponse, String> {
         let (origin, _, _, access_token) = self.ensure_valid_access_token().await?;
-        let url = format!("{}/v1/mcp/overview", origin.trim_end_matches('/'));
+        let url = format!("{}/v1/mcp/status", origin.trim_end_matches('/'));
         let resp = self
             .http
             .get(&url)

@@ -10,7 +10,9 @@ const KEYRING_SERVICE: &str = "DayNote";
 /// - Dev:  `DayNote:dev:<profile_hash>`
 /// - Prod: `DayNote:prod:<account_id>`
 pub fn build_keyring_username(account_id: &str, config_dir: &Path) -> String {
-    let is_dev = cfg!(debug_assertions) || std::env::var_os("DAYNOTE_DIR").is_some();
+    let is_dev = cfg!(debug_assertions)
+        || std::env::var_os("DAYNOTE_DIR").is_some()
+        || std::env::var_os("DAYNOTE_PROFILE_DIR").is_some();
     if is_dev {
         let seed = format!("{}:{}", config_dir.to_string_lossy(), account_id);
         let hash = sha256_hex(seed.as_bytes());

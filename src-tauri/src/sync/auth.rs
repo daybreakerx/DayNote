@@ -87,7 +87,7 @@ pub fn build_desktop_auth_url(
     let mut url = Url::parse(&format!("{}/auth/desktop", origin.trim_end_matches('/')))
         .map_err(|e| format!("构造登录地址失败: {e}"))?;
     url.query_pairs_mut()
-        .append_pair("code_challenge", challenge)
+        .append_pair("challenge", challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", state)
         .append_pair("redirect_uri", redirect_uri);

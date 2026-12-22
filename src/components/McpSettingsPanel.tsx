@@ -330,7 +330,7 @@ export function McpSettingsPanel({
                     className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
                     onClick={() =>
                       void noteBridge
-                        .openExternalUrl(`${baseOrigin}/settings/mcp`)
+                        .openExternalUrl(`${baseOrigin}/?tab=mcp`)
                         .catch(() => {})
                     }
                   >

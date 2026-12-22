@@ -368,7 +368,7 @@ export function AccountSettingsPanel({
               <button
                 type="button"
                 className={`${PRIMARY_BUTTON_CLASS} mt-2 h-6 px-2.5 text-[11px]`}
-                onClick={() => handleOpenExternal("/billing")}
+                onClick={() => handleOpenExternal("/?tab=billing")}
               >
                 <span>前往网页端续费</span>
                 <ExternalLink className="h-3 w-3" />

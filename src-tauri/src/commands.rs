@@ -203,6 +203,7 @@ pub fn create_note_and_open_with_options(
             .map_err(|e| e.to_string())?
     };
     watcher::mark_internal_write(app);
+    notify_sync_local_change(app);
     let _ = open_note_window(app, &note, auto_focus_title)?;
     tray::emit_tray_refresh(app);
     Ok(note)
@@ -678,6 +679,7 @@ pub async fn create_tab_in_window(
         };
 
         watcher::mark_internal_write(&app_handle);
+        notify_sync_local_change(&app_handle);
         registry.set_host(&label, WindowHost::Group(group.id.clone()));
         registry.set_group_members(&group.id, group.note_ids.clone());
         let payload = emit_window_tabs_changed(&app_handle, &label)?;
@@ -1598,10 +1600,11 @@ fn notify_sync_local_change(app: &AppHandle) {
 pub async fn open_settings_section(app: AppHandle, section: String) -> Result<(), String> {
     tray::hide_tray_menu(&app);
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || settings::open_settings_window(&app_handle))
-        .await
-        .map_err(|e| e.to_string())??;
-    let _ = app.emit("daynote://settings-select-section", section);
+    tauri::async_runtime::spawn_blocking(move || {
+        settings::open_settings_window_at(&app_handle, Some(section.as_str()))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(())
 }
 
