@@ -184,7 +184,6 @@ export function McpSettingsPanel({
     (sync.subscription !== null && !sync.subscription.writable);
   const baseOrigin = sync.cloudOrigin.replace(/\/+$/, "");
   const stdUrl = endpoints?.standard ?? `${baseOrigin}/mcp`;
-  const geminiUrl = endpoints?.gemini ?? `${baseOrigin}/mcp/gemini`;
 
   return (
     <div>
@@ -263,7 +262,7 @@ export function McpSettingsPanel({
               <div className="h-px" style={{ backgroundColor: THEME.border }} />
               <div className="flex flex-col gap-2">
                 <div className="text-[11.5px] font-semibold">
-                  标准端点（Claude / Cursor / ChatGPT）
+                  MCP 接入端点（Gemini / Claude / Cursor / ChatGPT）
                 </div>
                 <div
                   className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
@@ -287,34 +286,6 @@ export function McpSettingsPanel({
                       <Copy className="h-3 w-3" />
                     )}
                     <span>{copiedKey === "standard" ? "已复制" : "复制"}</span>
-                  </button>
-                </div>
-
-                <div className="mt-0.5 text-[11.5px] font-semibold">
-                  Gemini 专用端点（手动凭据模式）
-                </div>
-                <div
-                  className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
-                  style={{
-                    backgroundColor: "rgba(255, 255, 255, 0.62)",
-                    borderColor: THEME.border,
-                    color: "#4B4535",
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate select-text">
-                    {geminiUrl}
-                  </span>
-                  <button
-                    type="button"
-                    className={GHOST_BUTTON_CLASS}
-                    onClick={() => handleCopy("gemini", geminiUrl)}
-                  >
-                    {copiedKey === "gemini" ? (
-                      <Check className="h-3 w-3 text-emerald-700" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    <span>{copiedKey === "gemini" ? "已复制" : "复制"}</span>
                   </button>
                 </div>
 
