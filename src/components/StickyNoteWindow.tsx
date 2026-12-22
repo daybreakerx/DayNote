@@ -34,6 +34,7 @@ import {
   isTauriRuntime,
   noteBridge,
   settingsBridge,
+  syncBridge,
   trayBridge,
 } from "../lib/bridge";
 import { isWin10CssFrame } from "../lib/windowFrame";
@@ -1932,7 +1933,10 @@ export function StickyNoteWindow({
           prepared.bytes
         );
         if (prepared.exceedsCloudLimit) {
-          showTitleError("图片超过 5 MB，已仅本地保存，不参与云同步");
+          const syncSnap = await syncBridge.getSnapshot().catch(() => null);
+          if (syncSnap?.loggedIn && syncSnap.syncEnabled) {
+            showTitleError("图片超过 5 MB，已仅本地保存，不参与云同步");
+          }
         }
         return result.relPath;
       } catch (error) {
