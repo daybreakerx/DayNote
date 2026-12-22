@@ -29,6 +29,7 @@ let mockSyncState: SyncSnapshot = {
   avatarUrl: null,
   createdAt: null,
   deletionScheduledAt: null,
+  deletionPending: false,
   subscription: null,
   quota: null,
   mcpEnabled: false,
@@ -91,6 +92,7 @@ export const syncBridge = {
       avatarUrl: null,
       createdAt: "2026-01-01T00:00:00Z",
       deletionScheduledAt: null,
+      deletionPending: false,
       syncEnabled: true,
       mcpEnabled: true,
       subscription: {
@@ -141,6 +143,7 @@ export const syncBridge = {
       avatarUrl: null,
       createdAt: null,
       deletionScheduledAt: null,
+      deletionPending: false,
       subscription: null,
       quota: null,
       mcpEnabled: false,

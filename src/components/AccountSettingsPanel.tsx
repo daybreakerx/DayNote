@@ -306,8 +306,11 @@ export function AccountSettingsPanel({
     .charAt(0)
     .toUpperCase();
   const showAvatar = Boolean(sync.avatarUrl) && !avatarFailed;
+  // 是否处于注销冷静期：以后端独立标记为准。
+  // 不能只看「有没有计划清除时间」——云端返回 ACCOUNT_DELETION_PENDING 时
+  // deletionScheduledAt 是可选的，缺少时间不代表不在冷静期。
   const isDeletionPending =
-    sync.status === "deletion_pending" || Boolean(sync.deletionScheduledAt);
+    sync.deletionPending || sync.status === "deletion_pending";
   const deletionScheduledLabel = formatDateTime(sync.deletionScheduledAt);
   const accountTitle = sync.displayName || sync.email || sync.accountId || "DayNote 账号";
 
@@ -488,7 +491,11 @@ export function AccountSettingsPanel({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[13px] font-semibold">自动云同步</span>
-                {isExpired ? (
+                {isDeletionPending ? (
+                  <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
+                    已暂停（注销冷静期）
+                  </span>
+                ) : isExpired ? (
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
                     已暂停（本地离线）
                   </span>
@@ -531,15 +538,23 @@ export function AccountSettingsPanel({
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
                   />
-                  <span>{isSyncing ? "同步中…" : "立即同步"}</span>
+                  <span>
+                    {isSyncing
+                      ? "同步中…"
+                      : isDeletionPending
+                        ? "重新检查"
+                        : "立即同步"}
+                  </span>
                 </button>
               )}
               <button
                 type="button"
                 role="switch"
-                aria-checked={sync.syncEnabled && !isExpired}
+                aria-checked={
+                  sync.syncEnabled && !isExpired && !isDeletionPending
+                }
                 aria-label="自动云同步"
-                disabled={busy || isExpired}
+                disabled={busy || isExpired || isDeletionPending}
                 onClick={() =>
                   void runAction(() =>
                     syncBridge.setSyncEnabled(!sync.syncEnabled)
@@ -548,7 +563,7 @@ export function AccountSettingsPanel({
                 className="relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
                 style={{
                   backgroundColor:
-                    sync.syncEnabled && !isExpired
+                    sync.syncEnabled && !isExpired && !isDeletionPending
                       ? THEME.accent
                       : "rgba(80, 62, 20, 0.16)",
                 }}
@@ -557,7 +572,7 @@ export function AccountSettingsPanel({
                   className="h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
                   style={{
                     transform:
-                      sync.syncEnabled && !isExpired
+                      sync.syncEnabled && !isExpired && !isDeletionPending
                         ? "translateX(16px)"
                         : "translateX(2px)",
                   }}

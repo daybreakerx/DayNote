@@ -58,8 +58,14 @@ export interface SyncSnapshot {
   avatarUrl: string | null;
   /** 账号注册时间（ISO 8601）；尚未拉取时为 null。 */
   createdAt: string | null;
-  /** 注销冷静期的计划清除时间（ISO 8601）；未申请注销时为 null。 */
+  /** 注销冷静期的计划清除时间（ISO 8601）；未申请注销或云端未返回时为 null。 */
   deletionScheduledAt: string | null;
+  /**
+   * 账号是否处于注销冷静期。
+   * 与 `deletionScheduledAt` 分开：云端返回 `ACCOUNT_DELETION_PENDING` 时
+   * 计划清除时间是可选的，缺少时间不代表不在冷静期。
+   */
+  deletionPending: boolean;
   subscription: SubscriptionSummary | null;
   quota: SyncQuota | null;
   mcpEnabled: boolean;
