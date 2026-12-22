@@ -925,6 +925,10 @@ export function SettingsWindow() {
     [dockHandleLengthDraft]
   );
   const previewCornerRadius = Math.min(6, Math.max(2, dockPeekDraft));
+  const previewStripCornerRadius = Math.min(
+    8,
+    Math.max(2, dockStripWidthDraft)
+  );
 
   return (
     <Win10FrameWrapper win10Frame={win10Frame}>
@@ -1576,6 +1580,7 @@ export function SettingsWindow() {
                               borderStyle: "solid",
                               borderWidth: "1px 0 1px 1px",
                               borderColor: NOTE_THEMES.yellow.border,
+                              borderRadius: `${previewStripCornerRadius}px 0 0 ${previewStripCornerRadius}px`,
                               boxShadow: "0 2px 7px -1px rgba(60, 45, 10, 0.18)",
                             }}
                           />

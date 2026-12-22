@@ -37,6 +37,7 @@ pub enum WindowHost {
 struct WindowRegistryInner {
     hosts: HashMap<String, WindowHost>,
     group_members: HashMap<String, Vec<String>>,
+    pending_focus_on_reveal: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -63,7 +64,22 @@ impl WindowRegistry {
 
     pub fn remove(&self, label: &str) -> Option<WindowHost> {
         let mut guard = self.inner.lock().ok()?;
+        guard.pending_focus_on_reveal.remove(label);
         guard.hosts.remove(label)
+    }
+
+    pub fn mark_focus_on_reveal(&self, label: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending_focus_on_reveal.insert(label.to_string());
+        }
+    }
+
+    pub fn take_focus_on_reveal(&self, label: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .map(|mut guard| guard.pending_focus_on_reveal.remove(label))
+            .unwrap_or(false)
     }
 
     pub fn host_for_label(&self, label: &str) -> Option<WindowHost> {
@@ -139,6 +155,7 @@ impl WindowRegistry {
         if let Ok(mut guard) = self.inner.lock() {
             guard.hosts.clear();
             guard.group_members.clear();
+            guard.pending_focus_on_reveal.clear();
         }
     }
 }
@@ -441,14 +458,19 @@ pub fn reveal_window_once(app: &AppHandle, label_or_note_id: &str, focus: bool) 
     };
     let dock_manager = app.state::<DockManager>();
     let already_revealed = dock_manager.is_revealed(&label);
+    let pending_focus = app
+        .try_state::<WindowRegistry>()
+        .map(|registry| registry.take_focus_on_reveal(&label))
+        .unwrap_or(false);
+    let should_focus = focus || pending_focus;
 
-    if focus && dock_manager.is_docked_hidden(&label) {
+    if should_focus && dock_manager.is_docked_hidden(&label) {
         dock_manager.expand_window_if_hidden(app, &label);
     }
 
-    if !already_revealed || focus {
+    if !already_revealed || should_focus {
         let _ = win.show();
-        if focus {
+        if should_focus {
             let _ = win.unminimize();
             let _ = win.set_focus();
         }
@@ -458,6 +480,19 @@ pub fn reveal_window_once(app: &AppHandle, label_or_note_id: &str, focus: bool) 
     let rect = read_window_rect(&win);
     let scale = win.scale_factor().ok().unwrap_or(1.0).max(0.5);
     dock_manager.mark_revealed(&label, rect, scale);
+}
+
+/// Focuses an already-revealed window immediately, or defers focus until the frontend
+/// finishes its first paint and invokes `reveal_note_window` so newly created hidden
+/// WebView2 windows never flash an unrendered surface.
+pub fn focus_or_defer_reveal(app: &AppHandle, label_or_note_id: &str) {
+    let label = resolve_window_label(app, label_or_note_id)
+        .unwrap_or_else(|| label_or_note_id.to_string());
+    if app.state::<DockManager>().is_revealed(&label) {
+        reveal_window_once(app, &label, true);
+    } else if let Some(registry) = app.try_state::<WindowRegistry>() {
+        registry.mark_focus_on_reveal(&label);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -631,8 +666,9 @@ fn open_host_window(
     });
 
     if auto_focus_title {
-        // Newly created notes appear immediately at the front with keyboard focus.
-        reveal_window_once(app, &label, true);
+        // Defer focus until the frontend completes its first paint and invokes
+        // `reveal_note_window`, preventing a brief unrendered WebView2 flash.
+        focus_or_defer_reveal(app, &label);
     }
 
     // Safety fallback: guarantee the window becomes visible even if frontend reveal never fires.
@@ -661,7 +697,7 @@ pub fn open_note_window(
 
     if let Some(existing_label) = registry.label_for_single_note(&note.meta.id) {
         if app.get_webview_window(&existing_label).is_some() {
-            reveal_window_once(app, &existing_label, true);
+            focus_or_defer_reveal(app, &existing_label);
             return Ok(existing_label);
         }
         registry.remove(&existing_label);
@@ -706,7 +742,7 @@ pub fn open_group_window(
 
     if let Some(existing_label) = registry.label_for_group(&group.id) {
         if app.get_webview_window(&existing_label).is_some() {
-            reveal_window_once(app, &existing_label, true);
+            focus_or_defer_reveal(app, &existing_label);
             let _ = emit_window_tabs_changed(app, &existing_label);
             return Ok(existing_label);
         }
@@ -963,8 +999,14 @@ mod tests {
         );
         assert_eq!(registry.label_for_group("grp-1"), None);
 
+        registry.mark_focus_on_reveal("note-win-1");
+        assert!(registry.take_focus_on_reveal("note-win-1"));
+        assert!(!registry.take_focus_on_reveal("note-win-1"));
+
+        registry.mark_focus_on_reveal("note-win-1");
         registry.clear();
         assert!(registry.all_entries().is_empty());
+        assert!(!registry.take_focus_on_reveal("note-win-1"));
     }
 
     #[test]

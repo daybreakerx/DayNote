@@ -18,7 +18,7 @@ use crate::settings::{SettingsManager, ShortcutConfig};
 use crate::updater::UpdaterManager;
 use crate::windows::{
     close_all_note_windows, close_note_window, close_window_by_label, emit_window_tabs_changed,
-    open_group_window, open_note_window, restore_visible_windows, reveal_window_once,
+    focus_or_defer_reveal, open_group_window, open_note_window, restore_visible_windows,
     webview_window_builder, WindowHost, WindowRegistry,
 };
 
@@ -905,7 +905,7 @@ pub fn show_all_notes_blocking(app: &AppHandle) {
     let _ = restore_visible_windows(app);
     app.state::<DockManager>().expand_all_docked(app);
     for (label, _) in app.state::<WindowRegistry>().all_entries() {
-        reveal_window_once(app, &label, true);
+        focus_or_defer_reveal(app, &label);
     }
     emit_tray_refresh(app);
 }
@@ -981,7 +981,7 @@ pub fn restore_note_blocking(app: &AppHandle, id: &str) -> Result<(), String> {
     };
     crate::watcher::mark_internal_write(app);
     let label = open_note_window(app, &note, false)?;
-    reveal_window_once(app, &label, true);
+    focus_or_defer_reveal(app, &label);
     if note.meta.dock_edge.is_some() {
         app.state::<DockManager>()
             .expand_window_if_hidden(app, &label);
@@ -1028,7 +1028,7 @@ pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String>
             let _ = emit_window_tabs_changed(app, &label);
             app.state::<DockManager>()
                 .expand_window_if_hidden(app, &label);
-            reveal_window_once(app, &label, true);
+            focus_or_defer_reveal(app, &label);
             emit_tray_refresh(app);
             return Ok(());
         }
@@ -1049,7 +1049,7 @@ pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String>
         };
         crate::watcher::mark_internal_write(app);
         let label = open_group_window(app, &updated_group, false)?;
-        reveal_window_once(app, &label, true);
+        focus_or_defer_reveal(app, &label);
         if updated_group.dock_edge.is_some() {
             app.state::<DockManager>()
                 .expand_window_if_hidden(app, &label);
@@ -1072,7 +1072,7 @@ pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String>
         app.state::<DockManager>()
             .expand_window_if_hidden(app, &label);
     }
-    reveal_window_once(app, &label, true);
+    focus_or_defer_reveal(app, &label);
     Ok(())
 }
 
