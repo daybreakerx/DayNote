@@ -15,13 +15,14 @@ DayNote/
 │   ├── nsis/                  # NSIS 中文安装向导品牌配图与钩子脚本
 │   └── src/
 │       ├── platform/          # windows.rs / macos.rs / linux.rs 按平台隔离窗口行为、MSIX 识别与系统入口
+│       ├── sync/              # 可选云同步客户端（PKCE 登录、OS Keyring 凭据、增量 pull/push、SSE 监听、WebP 资产同步）
 │       ├── settings.rs        # 设置持久化、数据目录切换、开机自启与动态全局快捷键冲突检测
 │       ├── tray.rs            # 自定义无边框托盘弹出面板与隐藏便签快速恢复
 │       ├── watcher.rs         # 数据目录实时监听与外部重命名同步
 │       └── updater.rs         # tauri-plugin-updater 状态机、30s 超时防重入检查、独立更新浮窗与进度事件
 ├── src/                       # React 19 + TypeScript + Tailwind + CodeMirror 6 (Obsidian Live Preview)
-│   ├── components/            # StickyNoteWindow / MarkdownEditor / SettingsWindow / TrayMenuWindow / UpdaterWindow / Tooltip
-│   ├── lib/bridge/            # Tauri IPC 抽象层（noteBridge / settingsBridge / trayBridge / updaterBridge，含浏览器 Mock 降级）
+│   ├── components/            # StickyNoteWindow / MarkdownEditor / SettingsWindow / AccountSettingsPanel / McpSettingsPanel / TrayMenuWindow / UpdaterWindow / Tooltip
+│   ├── lib/bridge/            # Tauri IPC 抽象层（noteBridge / settingsBridge / syncBridge / trayBridge / updaterBridge，含浏览器 Mock 降级）
 │   └── editor/                # CodeMirror 6 实时预览（含 YAML Frontmatter 属性卡片、Obsidian 双链与内联图片预览）
 ├── packaging/
 │   └── msix/                  # Microsoft Store MSIX 清单模板（AppxManifest.xml）与规范图标资产
@@ -63,7 +64,8 @@ DayNote/
 1. **核心逻辑下沉**：Markdown 解析、Frontmatter 序列化、原子写盘、便签索引逻辑必须放在 `crates/daynote-core`，严禁引入任何 Tauri / GTK / Win32 依赖。
 2. **平台差异隔离**：所有 Windows（Mica/Acrylic、Win32 窗口层级）、macOS（Vibrancy/NSWindowLevel）、Linux 平台代码必须放在 `src-tauri/src/platform/` 下，用 `#[cfg(target_os = "...")]` 隔离。
 3. **前端 IPC 统一走 `src/lib/bridge/`**：组件不直接散落调用 `@tauri-apps/api`，确保浏览器单测与非 Tauri 预览可用。
-4. **本地 `.md` 零损耗**：便签正文直接以原始纯文本 Markdown 保存，不得引入会改写用户 Markdown 语法的富文本序列化层。
+4. **本地 `.md` 零损耗与离线优先**：便签正文直接以原始纯文本 Markdown 保存，不得引入会改写用户 Markdown 语法的富文本序列化层；云同步为显式可选能力，未登录时不发起任何云端网络请求。
+5. **跨端同步边界**：云端后端位于同级私有仓库 `../DayNote-Cloud`（协议契约以 `../DayNote-Cloud/packages/shared/src/schemas.ts` 为准）。仅同步便签内容、`starred`、`mcp_visible`、`color` 与 WebP 图片，窗口几何与 `pinned` 置顶状态仅保留在本地 `.daynote/meta.json`；`pnpm tauri dev` 默认隔离至 `.daynote-dev/`（配置、Keyring 命名空间与便签目录均独立），可在「设置 → 账号」中指向测试服端到端联调。
 
 ## 文档书写规范（README.md）
 
