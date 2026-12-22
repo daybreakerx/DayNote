@@ -54,6 +54,8 @@ export interface NoteMeta {
   height: number;
   color: NoteColor;
   pinned: boolean;
+  starred?: boolean;
+  mcpVisible?: boolean;
   collapsed: boolean;
   visible: boolean;
   dockEdge?: DockEdge | null;
@@ -82,6 +84,8 @@ export interface CreateNoteInput {
   width?: number;
   height?: number;
   pinned?: boolean;
+  starred?: boolean;
+  mcpVisible?: boolean;
   dockEdge?: DockEdge | null;
   anchorNoteId?: string;
 }
@@ -94,6 +98,8 @@ export interface NotePatch {
   width?: number;
   height?: number;
   pinned?: boolean;
+  starred?: boolean;
+  mcpVisible?: boolean;
   collapsed?: boolean;
   visible?: boolean;
   foldedHeadings?: string[];

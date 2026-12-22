@@ -879,6 +879,8 @@ fn ui_metadata_updates_only_touch_meta_json() {
                 width: Some(333.0),
                 height: Some(444.0),
                 pinned: Some(true),
+                starred: None,
+                mcp_visible: None,
                 collapsed: Some(true),
                 visible: Some(false),
                 content: None,
@@ -1464,7 +1466,7 @@ fn find_note_by_title_and_image_assets_roundtrip() {
 
     let fake_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     let (rel_path, file_name) = store.save_image_asset("image/png", &fake_png).unwrap();
-    assert!(rel_path.starts_with("assets/pasted-"));
+    assert!(rel_path.starts_with("assets/img-"));
     assert!(rel_path.ends_with(".png"));
     assert!(dir.path().join("assets").join(&file_name).is_file());
 
@@ -2140,4 +2142,123 @@ fn migrate_to_dir_preserves_tab_groups_and_remaps_colliding_ids() {
     assert_eq!(untouched_colliding.meta.title, "目标冲突");
     assert_eq!(untouched_colliding.content, "target colliding body");
     assert!(migrated.sync_directory().unwrap().is_empty());
+}
+
+#[test]
+fn note_meta_starred_and_mcp_visible_defaults_and_patching() {
+    let dir = tempdir().unwrap();
+    let store = NoteStore::new(dir.path().to_path_buf()).unwrap();
+    let created = store
+        .create_note(Some(CreateNoteInput {
+            title: Some("云同步字段测试".into()),
+            content: Some("hello".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    assert!(!created.meta.starred);
+    assert!(created.meta.mcp_visible);
+
+    let patched = store
+        .patch_note(
+            &created.meta.id,
+            NotePatch {
+                starred: Some(true),
+                mcp_visible: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(patched.meta.starred);
+    assert!(!patched.meta.mcp_visible);
+
+    let reloaded = store.get_note(&created.meta.id).unwrap();
+    assert!(reloaded.meta.starred);
+    assert!(!reloaded.meta.mcp_visible);
+
+    // Backwards compatibility: missing fields in legacy meta.json deserialize to defaults.
+    let legacy_json = r#"{
+        "id": "legacy-1",
+        "title": "旧记录",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z"
+    }"#;
+    let parsed: NoteMeta = serde_json::from_str(legacy_json).unwrap();
+    assert!(!parsed.starred);
+    assert!(parsed.mcp_visible);
+}
+
+#[test]
+fn content_hash_normalizes_utf8_bom_and_crlf() {
+    let plain = "第一行\n第二行\n";
+    let with_bom_crlf = "\u{feff}第一行\r\n第二行\r\n";
+    assert_eq!(normalize_markdown_content(with_bom_crlf), plain);
+    assert_eq!(content_hash(with_bom_crlf), content_hash(plain));
+}
+
+#[test]
+fn validate_title_matches_cloud_rules() {
+    assert!(validate_title("正常便签 2026").is_ok());
+    assert!(validate_title("").is_err());
+    assert!(validate_title("   ").is_err());
+    assert!(validate_title(" leading").is_err());
+    assert!(validate_title("trailing ").is_err());
+    assert!(validate_title("trailing.").is_err());
+    assert!(validate_title("CON").is_err());
+    assert!(validate_title("com1.md").is_err());
+    assert!(validate_title("bad:name").is_err());
+    assert!(validate_title(&"a".repeat(121)).is_err());
+    assert!(validate_title(&"a".repeat(120)).is_ok());
+}
+
+#[test]
+fn save_image_asset_uses_content_fingerprint_and_deduplicates() {
+    let dir = tempdir().unwrap();
+    let store = NoteStore::new(dir.path().to_path_buf()).unwrap();
+    let sample = b"RIFF\x18\x00\x00\x00WEBPVP8 fake-webp-payload";
+    let expected_prefix = format!("img-{}.webp", &crate::sha256_hex(sample)[..16]);
+
+    let (rel1, name1) = store.save_image_asset("image/webp", sample).unwrap();
+    assert_eq!(name1, expected_prefix);
+    assert_eq!(rel1, format!("assets/{expected_prefix}"));
+
+    // Saving identical bytes again reuses the existing file without creating a duplicate.
+    let (rel2, name2) = store.save_image_asset("image/webp", sample).unwrap();
+    assert_eq!(rel2, rel1);
+    assert_eq!(name2, name1);
+
+    let asset_count = fs::read_dir(dir.path().join("assets")).unwrap().count();
+    assert_eq!(asset_count, 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn scan_disk_aborts_sync_on_windows_sharing_lock_without_dropping_meta() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempdir().unwrap();
+    let store = NoteStore::new(dir.path().to_path_buf()).unwrap();
+    let note = store
+        .create_note(Some(CreateNoteInput {
+            title: Some("被锁定便签".into()),
+            content: Some("locked body".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+
+    let md_path = dir.path().join("被锁定便签.md");
+    // Acquire an exclusive lock (share_mode = 0) so another reader hits ERROR_SHARING_VIOLATION.
+    let _exclusive = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&md_path)
+        .unwrap();
+
+    let result = store.sync_directory();
+    assert!(result.is_err(), "sync_directory must fail while file is exclusively locked");
+
+    // Record MUST still exist in meta.json (never dropped on lock conflict).
+    let records = load_records(dir.path());
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].meta.id, note.meta.id);
 }

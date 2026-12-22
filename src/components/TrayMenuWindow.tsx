@@ -2,10 +2,14 @@ import {
   ArrowUpCircle,
   BookOpen,
   ChevronLeft,
+  Cloud,
+  CloudAlert,
+  CloudOff,
   Eye,
   EyeOff,
   Plus,
   Power,
+  RefreshCw,
   Search,
   Settings,
   X,
@@ -18,7 +22,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { isTauriRuntime, trayBridge } from "../lib/bridge";
+import { isTauriRuntime, syncBridge, trayBridge } from "../lib/bridge";
+import type { SyncSnapshot } from "../types/sync";
 import {
   isWin10CssFrame,
   useWin10TransparentDocument,
@@ -92,6 +97,7 @@ export function TrayMenuWindow() {
   useWin10TransparentDocument(win10Frame);
 
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
+  const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TrayFilter>("all");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -348,6 +354,35 @@ export function TrayMenuWindow() {
     fireAndForget(trayBridge.checkUpdates());
   };
 
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    fireAndForget(
+      syncBridge
+        .subscribeSyncChanged((snap) => {
+          if (active && snap) setSyncSnapshot(snap);
+        })
+        .then((fn) => {
+          if (active) unlisten = fn;
+          else fn();
+        })
+    );
+    fireAndForget(
+      syncBridge.getSnapshot().then((snap) => {
+        if (active && snap) setSyncSnapshot(snap);
+      })
+    );
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleOpenAccount = () => {
+    forceHidePreview();
+    fireAndForget(syncBridge.openSettingsSection("account"));
+  };
+
   const handleQuit = () => {
     forceHidePreview();
     fireAndForget(trayBridge.quitApp());
@@ -388,16 +423,67 @@ export function TrayMenuWindow() {
             {visibleCount} 个显示中 · {hiddenCount} 个已隐藏
           </div>
         </div>
-        <Tooltip content="设置" align="end">
-          <button
-            type="button"
-            onClick={handleOpenSettings}
-            aria-label="设置"
-            className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] text-[#7A725A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-        </Tooltip>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {(() => {
+            const st = syncSnapshot?.status ?? "logged_out";
+            const hasConflict = Boolean(
+              syncSnapshot && syncSnapshot.conflicts.length > 0
+            );
+            let tooltipText = "纯本地离线 · 点击登录账号";
+            let color = "#A79E80";
+            let icon = <CloudOff className="h-[15px] w-[15px]" />;
+
+            if (st === "authorizing") {
+              tooltipText = "等待浏览器完成登录…";
+              color = THEME.accent;
+              icon = <RefreshCw className="h-[14px] w-[14px] animate-spin" />;
+            } else if (st === "syncing") {
+              tooltipText = "正在与云端同步…";
+              color = THEME.accent;
+              icon = <RefreshCw className="h-[14px] w-[14px] animate-spin" />;
+            } else if (hasConflict || st === "error") {
+              tooltipText = hasConflict
+                ? `同步完成 · 有 ${syncSnapshot!.conflicts.length} 项冲突副本待查看`
+                : `同步异常：${syncSnapshot?.lastError || "请查看账号设置"}`;
+              color = "#D9733D";
+              icon = <CloudAlert className="h-[15px] w-[15px]" />;
+            } else if (st === "expired_readonly") {
+              tooltipText = "订阅已到期 · 仅本地离线保存";
+              color = "#7A725A";
+              icon = <CloudOff className="h-[15px] w-[15px]" />;
+            } else if (syncSnapshot?.loggedIn) {
+              tooltipText = syncSnapshot.syncEnabled
+                ? "云同步正常"
+                : "云同步已暂停";
+              color = syncSnapshot.syncEnabled ? "#5F584A" : "#A79E80";
+              icon = <Cloud className="h-[15px] w-[15px]" />;
+            }
+
+            return (
+              <Tooltip content={tooltipText} align="end">
+                <button
+                  type="button"
+                  onClick={handleOpenAccount}
+                  aria-label="账号与云同步"
+                  className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] transition-colors hover:bg-[#F1E7B2]"
+                  style={{ color }}
+                >
+                  {icon}
+                </button>
+              </Tooltip>
+            );
+          })()}
+          <Tooltip content="设置" align="end">
+            <button
+              type="button"
+              onClick={handleOpenSettings}
+              aria-label="设置"
+              className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] text-[#7A725A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </Tooltip>
+        </div>
       </header>
 
       {/* 3 Big Action Tiles */}

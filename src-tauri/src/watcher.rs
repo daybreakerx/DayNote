@@ -291,6 +291,9 @@ fn reconcile(app: &AppHandle) {
     }
 
     crate::tray::emit_tray_refresh(app);
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.notify_local_change();
+    }
 }
 
 #[cfg(test)]

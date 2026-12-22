@@ -47,6 +47,10 @@ pub struct NoteMeta {
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
+    pub starred: bool,
+    #[serde(default = "default_mcp_visible")]
+    pub mcp_visible: bool,
+    #[serde(default)]
     pub collapsed: bool,
     #[serde(default = "default_visible")]
     pub visible: bool,
@@ -73,6 +77,9 @@ fn default_height() -> f64 {
 fn default_visible() -> bool {
     true
 }
+fn default_mcp_visible() -> bool {
+    true
+}
 
 impl NoteMeta {
     pub fn new(id: String) -> Self {
@@ -91,6 +98,8 @@ impl NoteMeta {
             height: default_height(),
             color: NoteColor::Yellow,
             pinned: false,
+            starred: false,
+            mcp_visible: true,
             collapsed: false,
             visible: true,
             dock_edge: None,
@@ -119,6 +128,8 @@ pub struct CreateNoteInput {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub pinned: Option<bool>,
+    pub starred: Option<bool>,
+    pub mcp_visible: Option<bool>,
     pub dock_edge: Option<DockEdge>,
     pub anchor_note_id: Option<String>,
 }
@@ -133,6 +144,8 @@ pub struct NotePatch {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub pinned: Option<bool>,
+    pub starred: Option<bool>,
+    pub mcp_visible: Option<bool>,
     pub collapsed: Option<bool>,
     pub visible: Option<bool>,
     pub folded_headings: Option<Vec<String>>,

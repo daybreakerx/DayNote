@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::error::CoreError;
 use crate::file_id::read_file_id;
-use crate::markdown::{content_hash, extract_legacy_daynote_frontmatter};
+use crate::markdown::{content_hash, extract_legacy_daynote_frontmatter, sha256_hex};
 use crate::meta_store::{atomic_write, MetaDocument, MetaStore, NoteRecord};
 use crate::model::{
     CreateNoteInput, DetachTabOutcome, DirectorySwitchMode, DockEdge, Note, NoteColor, NoteMeta,
@@ -91,12 +91,18 @@ impl NoteStore {
         self.meta_store().save_document(doc)
     }
 
+    pub fn list_records(&self) -> Result<Vec<NoteRecord>, CoreError> {
+        Ok(self.load_document()?.notes)
+    }
+
     fn scan_disk(&self) -> Result<Vec<DiskFile>, CoreError> {
         fs::create_dir_all(&self.notes_dir)?;
         let mut files = Vec::new();
         for entry in fs::read_dir(&self.notes_dir)? {
-            let Ok(entry) = entry else {
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => return Err(CoreError::Io(err)),
             };
             let file_name_os = entry.file_name();
             let Some(file_name) = file_name_os.to_str() else {
@@ -115,7 +121,7 @@ impl NoteStore {
             if !path.is_file() {
                 continue;
             }
-            let Ok(raw_content) = fs::read_to_string(&path) else {
+            let Some(raw_content) = read_string_for_scan(&path)? else {
                 continue;
             };
             let file_id = read_file_id(&path);
@@ -567,6 +573,12 @@ impl NoteStore {
         if let Some(pinned) = input.pinned {
             meta.pinned = pinned;
         }
+        if let Some(starred) = input.starred {
+            meta.starred = starred;
+        }
+        if let Some(mcp_visible) = input.mcp_visible {
+            meta.mcp_visible = mcp_visible;
+        }
         meta.dock_edge = input.dock_edge;
 
         let content = input.content.unwrap_or_default();
@@ -719,6 +731,12 @@ impl NoteStore {
             }
             if let Some(pinned) = patch.pinned {
                 meta.pinned = pinned;
+            }
+            if let Some(starred) = patch.starred {
+                meta.starred = starred;
+            }
+            if let Some(mcp_visible) = patch.mcp_visible {
+                meta.mcp_visible = mcp_visible;
             }
             if let Some(collapsed) = patch.collapsed {
                 meta.collapsed = collapsed;
@@ -1505,9 +1523,50 @@ impl NoteStore {
         let assets_dir = self.notes_dir.join("assets");
         fs::create_dir_all(&assets_dir)?;
 
-        let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-        let suffix = &Uuid::new_v4().simple().to_string()[..6];
-        let file_name = format!("pasted-{stamp}-{suffix}.{ext}");
+        let digest = sha256_hex(bytes);
+        let preferred_name = format!("img-{}.{ext}", &digest[..16]);
+        let preferred_path = assets_dir.join(&preferred_name);
+
+        // 1. Reuse preferred fingerprint file if it already exists with identical content.
+        if preferred_path.is_file() {
+            if let Ok(existing) = fs::read(&preferred_path) {
+                if sha256_hex(&existing) == digest {
+                    return Ok((format!("assets/{preferred_name}"), preferred_name));
+                }
+            }
+        }
+
+        // 2. Deduplicate against any existing asset file in `assets/` with the same SHA-256.
+        if let Ok(entries) = fs::read_dir(&assets_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                if let Ok(meta) = entry.metadata() {
+                    if meta.len() != bytes.len() as u64 {
+                        continue;
+                    }
+                }
+                if let Ok(existing) = fs::read(&path) {
+                    if sha256_hex(&existing) == digest {
+                        if let Some(existing_name) = path.file_name().and_then(|n| n.to_str()) {
+                            return Ok((
+                                format!("assets/{existing_name}"),
+                                existing_name.to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Avoid overwriting a colliding prefix (extremely unlikely) by extending hash length.
+        let file_name = if preferred_path.exists() {
+            format!("img-{}.{ext}", &digest[..32])
+        } else {
+            preferred_name
+        };
         let target_path = assets_dir.join(&file_name);
         atomic_write(&target_path, bytes)?;
 
@@ -1631,12 +1690,15 @@ fn is_reserved_device_name(title: &str) -> bool {
     false
 }
 
-/// Validates a note title against DayNote's cross-platform file-naming rules.
+/// Validates a note title against DayNote's cross-platform file-naming rules
+/// (1:1 aligned with DayNote Cloud `validateNoteTitle`).
 pub fn validate_title(title: &str) -> Result<(), CoreError> {
     let invalid = title.is_empty()
+        || title.trim().is_empty()
         || title == "."
         || title == ".."
         || title.starts_with('.')
+        || title.starts_with(' ')
         || title.ends_with(' ')
         || title.ends_with('.')
         || title.chars().count() > 120
@@ -1850,13 +1912,44 @@ fn generate_unique_id(used: &mut HashSet<String>) -> String {
     }
 }
 
-fn read_note_file(path: &Path, id: &str) -> Result<String, CoreError> {
-    match fs::read_to_string(path) {
-        Ok(content) => Ok(content),
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            Err(CoreError::NotFound(id.to_string()))
+fn is_transient_lock_error(err: &std::io::Error) -> bool {
+    if err.kind() == ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(5 | 32 | 33)) {
+        // 5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION, 33 = ERROR_LOCK_VIOLATION
+        return true;
+    }
+    false
+}
+
+/// Reads a Markdown file during `scan_disk`.
+///
+/// - `NotFound` returns `Ok(None)` so a concurrently deleted file is safely skipped.
+/// - Transient sharing/permission locks are retried up to 3 times with short backoff.
+/// - Any persistent read error returns `Err` to abort `sync_directory` without dropping
+///   records from `.daynote/meta.json`.
+fn read_string_for_scan(path: &Path) -> Result<Option<String>, CoreError> {
+    const BACKOFF_MS: [u64; 3] = [30, 80, 150];
+    let mut attempt = 0usize;
+    loop {
+        match fs::read_to_string(path) {
+            Ok(content) => return Ok(Some(content)),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) if is_transient_lock_error(&err) && attempt < BACKOFF_MS.len() => {
+                thread::sleep(Duration::from_millis(BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+            Err(err) => return Err(CoreError::Io(err)),
         }
-        Err(err) => Err(CoreError::Io(err)),
+    }
+}
+
+fn read_note_file(path: &Path, id: &str) -> Result<String, CoreError> {
+    match read_string_for_scan(path)? {
+        Some(content) => Ok(content),
+        None => Err(CoreError::NotFound(id.to_string())),
     }
 }
 

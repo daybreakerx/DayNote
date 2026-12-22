@@ -1611,3 +1611,9 @@ export const tooltipBridge = {
     }
   },
 };
+
+export {
+  SETTINGS_SELECT_SECTION_EVENT,
+  SYNC_CHANGED_EVENT,
+  syncBridge,
+} from "./syncBridge";

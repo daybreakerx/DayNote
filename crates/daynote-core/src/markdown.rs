@@ -231,15 +231,15 @@ pub fn serialize_note_markdown(note: &Note) -> Result<String, CoreError> {
     Ok(note.content.clone())
 }
 
-/// Normalizes Markdown line endings (`\r\n` -> `\n`) before hashing.
+/// Strips leading UTF-8 BOM (`\u{feff}`) and normalizes line endings (`\r\n` -> `\n`).
 pub fn normalize_markdown_content(content: &str) -> String {
-    content.replace("\r\n", "\n")
+    let without_bom = content.strip_prefix('\u{feff}').unwrap_or(content);
+    without_bom.replace("\r\n", "\n")
 }
 
-/// Returns the lowercase SHA-256 hex digest of the line-ending-normalized content.
-pub fn content_hash(content: &str) -> String {
-    let normalized = normalize_markdown_content(content);
-    let digest = Sha256::digest(normalized.as_bytes());
+/// Returns the lowercase SHA-256 hex digest of raw bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
@@ -247,4 +247,10 @@ pub fn content_hash(content: &str) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
+}
+
+/// Returns the lowercase SHA-256 hex digest of the BOM-stripped, LF-normalized content.
+pub fn content_hash(content: &str) -> String {
+    let normalized = normalize_markdown_content(content);
+    sha256_hex(normalized.as_bytes())
 }

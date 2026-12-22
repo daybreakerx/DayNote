@@ -149,6 +149,7 @@ pub fn create_note_and_open_with_options(
                     (note, group)
                 };
                 watcher::mark_internal_write(app);
+                notify_sync_local_change(app);
                 registry.set_host(&target_label, WindowHost::Group(group.id.clone()));
                 registry.set_group_members(&group.id, group.note_ids.clone());
                 let _ = emit_window_tabs_changed(app, &target_label);
@@ -377,6 +378,7 @@ pub async fn rename_note(
             .map_err(|e| e.to_string())?
     };
     watcher::mark_internal_write(&app);
+    notify_sync_local_change(&app);
     if let Some(label) = resolve_window_label(&app, &id) {
         let _ = emit_window_tabs_changed(&app, &label);
     }
@@ -397,6 +399,10 @@ pub async fn patch_note(
     let collapsed_changed = patch.collapsed;
     let visible_changed = patch.visible;
     let color_changed = patch.color.is_some();
+    let syncable_changed = patch.content.is_some()
+        || patch.color.is_some()
+        || patch.starred.is_some()
+        || patch.mcp_visible.is_some();
 
     let (note, hosting_group) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -444,6 +450,9 @@ pub async fn patch_note(
             tray::emit_tray_refresh(&app);
         }
     }
+    if syncable_changed {
+        notify_sync_local_change(&app);
+    }
     Ok(note)
 }
 
@@ -477,6 +486,7 @@ pub async fn delete_note(
         prev_group
     };
     watcher::mark_internal_write(&app);
+    notify_sync_local_change(&app);
 
     if let Some(group) = prev_group {
         let registry = app.state::<WindowRegistry>();
@@ -1109,12 +1119,22 @@ fn switch_notes_directory(
         );
     }
 
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.prepare_directory_switch(&target)?;
+    }
+
     let new_store = {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        store
-            .migrate_to_dir(target, mode)
-            .map_err(|e| e.to_string())?
+        match store.migrate_to_dir(target, mode) {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                    sync.finish_directory_switch(app, false);
+                }
+                return Err(e.to_string());
+            }
+        }
     };
     let new_dir = new_store.notes_dir().to_path_buf();
 
@@ -1144,6 +1164,9 @@ fn switch_notes_directory(
     let snapshot = manager.snapshot(app);
     let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
     tray::emit_tray_refresh(app);
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.finish_directory_switch(app, true);
+    }
     Ok(snapshot)
 }
 
@@ -1563,4 +1586,111 @@ fn encode_base64(input: &[u8]) -> String {
         }
     }
     out
+}
+
+fn notify_sync_local_change(app: &AppHandle) {
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.notify_local_change();
+    }
+}
+
+#[tauri::command]
+pub async fn open_settings_section(app: AppHandle, section: String) -> Result<(), String> {
+    tray::hide_tray_menu(&app);
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || settings::open_settings_window(&app_handle))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("daynote://settings-select-section", section);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_sync_snapshot(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    Ok(sync.snapshot(&app))
+}
+
+#[tauri::command]
+pub async fn set_cloud_region(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+    region: crate::sync::state::CloudRegion,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.set_region(&app, region)
+}
+
+#[tauri::command]
+pub async fn start_cloud_login(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.start_login(&app)
+}
+
+#[tauri::command]
+pub async fn cancel_cloud_login(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.cancel_login(&app)
+}
+
+#[tauri::command]
+pub async fn logout_cloud(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.logout(&app).await
+}
+
+#[tauri::command]
+pub async fn set_cloud_sync_enabled(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+    enabled: bool,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.set_sync_enabled(&app, enabled)
+}
+
+#[tauri::command]
+pub async fn sync_cloud_now(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.sync_now(&app).await
+}
+
+#[tauri::command]
+pub async fn dismiss_sync_preflight(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.dismiss_preflight(&app)
+}
+
+#[tauri::command]
+pub async fn dismiss_sync_conflicts(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.dismiss_conflicts(&app)
+}
+
+#[tauri::command]
+pub async fn get_mcp_overview(
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::McpOverviewResponse, String> {
+    sync.get_mcp_overview().await
+}
+
+#[tauri::command]
+pub async fn set_mcp_enabled(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+    enabled: bool,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.set_mcp_enabled(&app, enabled).await
 }

@@ -9,7 +9,9 @@ import {
   PanelRightClose,
   RotateCcw,
   Settings as SettingsIcon,
+  Sparkles,
   StickyNote,
+  User,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -18,8 +20,12 @@ import {
   cheatsheetBridge,
   noteBridge,
   settingsBridge,
+  syncBridge,
   trayBridge,
 } from "../lib/bridge";
+import type { SyncSnapshot } from "../types/sync";
+import { AccountSettingsPanel } from "./AccountSettingsPanel";
+import { McpSettingsPanel } from "./McpSettingsPanel";
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
 import {
   isWin10CssFrame,
@@ -63,15 +69,25 @@ const THEME = {
   accent: "#E8844E",
 } as const;
 
-type SettingsSectionId = "general" | "note" | "dock" | "keys" | "about";
+type SettingsSectionId =
+  | "account"
+  | "mcp"
+  | "general"
+  | "note"
+  | "dock"
+  | "keys"
+  | "about";
 
 interface SidebarNavItem {
   id: SettingsSectionId;
   label: string;
   icon: LucideIcon;
+  dividerAfter?: boolean;
 }
 
 const SIDEBAR_ITEMS: SidebarNavItem[] = [
+  { id: "account", label: "账号", icon: User },
+  { id: "mcp", label: "MCP", icon: Sparkles, dividerAfter: true },
   { id: "general", label: "常规", icon: SettingsIcon },
   { id: "note", label: "便签与标签页", icon: StickyNote },
   { id: "dock", label: "贴边", icon: PanelRightClose },
@@ -308,6 +324,7 @@ export function SettingsWindow() {
 
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [aboutError, setAboutError] = useState<string | null>(null);
+  const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
 
   const mountedRef = useRef(true);
   const settingsRef = useRef<SettingsSnapshot | null>(null);
@@ -385,6 +402,54 @@ export function SettingsWindow() {
         clearTimeout(dockHandleLengthTimerRef.current);
         dockHandleLengthTimerRef.current = null;
       }
+    };
+  }, []);
+
+  // Subscribe to cloud sync snapshot updates & deep-link section selection.
+  useEffect(() => {
+    let active = true;
+    let unlistenSync: (() => void) | undefined;
+    let unlistenSection: (() => void) | undefined;
+
+    fireAndForget(
+      syncBridge.subscribeSyncChanged((snap) => {
+        if (active && snap) setSyncSnapshot(snap);
+      }).then((fn) => {
+        if (active) unlistenSync = fn;
+        else fn();
+      })
+    );
+
+    fireAndForget(
+      syncBridge.subscribeSettingsSection((section) => {
+        if (!active) return;
+        if (
+          section === "account" ||
+          section === "mcp" ||
+          section === "general" ||
+          section === "note" ||
+          section === "dock" ||
+          section === "keys" ||
+          section === "about"
+        ) {
+          setActiveSection(section);
+        }
+      }).then((fn) => {
+        if (active) unlistenSection = fn;
+        else fn();
+      })
+    );
+
+    fireAndForget(
+      syncBridge.getSnapshot().then((snap) => {
+        if (active && snap) setSyncSnapshot(snap);
+      })
+    );
+
+    return () => {
+      active = false;
+      unlistenSync?.();
+      unlistenSection?.();
     };
   }, []);
 
@@ -883,34 +948,54 @@ export function SettingsWindow() {
         </div>
 
         <nav aria-label="设置分类" className="flex flex-col gap-0.5">
-          {SIDEBAR_ITEMS.map(({ id, label, icon: Icon }) => {
+          {SIDEBAR_ITEMS.map(({ id, label, icon: Icon, dividerAfter }) => {
             const isActive = activeSection === id;
+            const showAccountAlertDot =
+              id === "account" &&
+              Boolean(
+                syncSnapshot &&
+                  ((syncSnapshot.conflicts && syncSnapshot.conflicts.length > 0) ||
+                    syncSnapshot.status === "error")
+              );
             return (
-              <button
-                key={id}
-                type="button"
-                aria-current={isActive ? "page" : undefined}
-                onClick={() => handleSelectSection(id)}
-                className={`flex h-[33px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[12.5px] transition ${
-                  isActive
-                    ? "font-semibold text-[#23201A]"
-                    : "text-[#6E6754] hover:bg-white/40 hover:text-[#23201A]"
-                }`}
-                style={
-                  isActive
-                    ? {
-                        backgroundColor: "rgba(255, 253, 244, 0.85)",
-                        boxShadow: `0 1px 2px rgba(80, 62, 20, 0.10), 0 0 0 1px ${THEME.border}`,
-                      }
-                    : undefined
-                }
-              >
-                <Icon
-                  className="h-[15px] w-[15px] shrink-0"
-                  style={{ color: isActive ? THEME.accent : "currentColor" }}
-                />
-                <span className="min-w-0 truncate">{label}</span>
-              </button>
+              <div key={id}>
+                <button
+                  type="button"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => handleSelectSection(id)}
+                  className={`flex h-[33px] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[12.5px] transition ${
+                    isActive
+                      ? "font-semibold text-[#23201A]"
+                      : "text-[#6E6754] hover:bg-white/40 hover:text-[#23201A]"
+                  }`}
+                  style={
+                    isActive
+                      ? {
+                          backgroundColor: "rgba(255, 253, 244, 0.85)",
+                          boxShadow: `0 1px 2px rgba(80, 62, 20, 0.10), 0 0 0 1px ${THEME.border}`,
+                        }
+                      : undefined
+                  }
+                >
+                  <Icon
+                    className="h-[15px] w-[15px] shrink-0"
+                    style={{ color: isActive ? THEME.accent : "currentColor" }}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  {showAccountAlertDot && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: THEME.accent }}
+                    />
+                  )}
+                </button>
+                {dividerAfter && (
+                  <div
+                    className="mx-2 my-1.5 h-px opacity-75"
+                    style={{ backgroundColor: THEME.border }}
+                  />
+                )}
+              </div>
             );
           })}
         </nav>
@@ -958,6 +1043,22 @@ export function SettingsWindow() {
             </div>
           ) : (
             <>
+              {activeSection === "account" && (
+                <AccountSettingsPanel
+                  sync={syncSnapshot}
+                  onSyncChange={setSyncSnapshot}
+                  onNavigateGeneral={() => handleSelectSection("general")}
+                />
+              )}
+
+              {activeSection === "mcp" && (
+                <McpSettingsPanel
+                  sync={syncSnapshot}
+                  onSyncChange={setSyncSnapshot}
+                  onNavigateAccount={() => handleSelectSection("account")}
+                />
+              )}
+
               {activeSection === "general" && (
                 <div>
                   <div className={GROUP_TITLE_CLASS}>存储</div>

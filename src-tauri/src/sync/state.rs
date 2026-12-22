@@ -1,0 +1,290 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const SYNC_STATE_VERSION: u32 = 1;
+pub const SYNC_STATE_FILE_NAME: &str = "sync-state.json";
+pub const ACCOUNT_CONFIG_FILE_NAME: &str = "cloud-account.json";
+
+pub const DEFAULT_CN_CLOUD_ORIGIN: &str = "https://cn.daynote.example";
+pub const DEFAULT_GLOBAL_CLOUD_ORIGIN: &str = "https://app.daynote.example";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudRegion {
+    Cn,
+    Global,
+}
+
+impl CloudRegion {
+    pub fn default_for_locale() -> Self {
+        let lang = std::env::var("LANG")
+            .or_else(|_| std::env::var("LC_ALL"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if lang.starts_with("zh") {
+            return Self::Cn;
+        }
+        #[cfg(windows)]
+        {
+            // Default to CN when locale env is unset on Windows zh-CN workstations;
+            // user can always switch before logging in.
+            if lang.is_empty() {
+                return Self::Cn;
+            }
+        }
+        Self::Global
+    }
+
+    pub fn resolve_origin(self) -> String {
+        if let Ok(override_url) = std::env::var("DAYNOTE_CLOUD_URL") {
+            let trimmed = override_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        match self {
+            Self::Cn => std::env::var("DAYNOTE_CLOUD_CN_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| DEFAULT_CN_CLOUD_ORIGIN.to_string()),
+            Self::Global => std::env::var("DAYNOTE_CLOUD_GLOBAL_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| DEFAULT_GLOBAL_CLOUD_ORIGIN.to_string()),
+        }
+    }
+}
+
+/// Non-sensitive account metadata persisted in app config dir.
+/// Sensitive `refresh_token` is NEVER stored here (always stored in OS Keyring).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedAccountConfig {
+    pub region: CloudRegion,
+    pub account_id: Option<String>,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub device_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub sync_enabled: bool,
+    #[serde(default)]
+    pub dismissed_preflight_dir: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for PersistedAccountConfig {
+    fn default() -> Self {
+        Self {
+            region: CloudRegion::default_for_locale(),
+            account_id: None,
+            email: None,
+            display_name: None,
+            device_id: None,
+            sync_enabled: true,
+            dismissed_preflight_dir: None,
+        }
+    }
+}
+
+impl PersistedAccountConfig {
+    pub fn load(config_dir: &Path) -> Self {
+        let path = config_dir.join(ACCOUNT_CONFIG_FILE_NAME);
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self, config_dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(config_dir).map_err(|e| e.to_string())?;
+        let path = config_dir.join(ACCOUNT_CONFIG_FILE_NAME);
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        atomic_write_file(&path, json.as_bytes())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedNoteEntry {
+    pub remote_id: String,
+    #[serde(default)]
+    pub last_synced_file_id: Option<String>,
+    pub last_synced_title: String,
+    pub last_synced_hash: String,
+    pub last_synced_color: String,
+    #[serde(default)]
+    pub last_synced_starred: bool,
+    #[serde(default = "default_true")]
+    pub last_synced_mcp_visible: bool,
+    pub last_synced_rev: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedAssetEntry {
+    pub sha256: String,
+    pub remote_ready: bool,
+}
+
+/// Persisted in `<notes_dir>/.daynote/sync-state.json`.
+/// Never deleted on subscription expiry or logout so re-enabling sync resumes cleanly.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStateFile {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    pub account_id: String,
+    pub device_id: String,
+    #[serde(default)]
+    pub last_cursor: i64,
+    #[serde(default)]
+    pub notes: HashMap<String, SyncedNoteEntry>,
+    #[serde(default)]
+    pub assets: HashMap<String, SyncedAssetEntry>,
+}
+
+fn default_version() -> u32 {
+    SYNC_STATE_VERSION
+}
+
+impl SyncStateFile {
+    pub fn new(account_id: String, device_id: String) -> Self {
+        Self {
+            version: SYNC_STATE_VERSION,
+            account_id,
+            device_id,
+            last_cursor: 0,
+            notes: HashMap::new(),
+            assets: HashMap::new(),
+        }
+    }
+
+    pub fn path_for(notes_dir: &Path) -> PathBuf {
+        notes_dir.join(".daynote").join(SYNC_STATE_FILE_NAME)
+    }
+
+    pub fn load(notes_dir: &Path) -> Result<Option<Self>, String> {
+        let path = Self::path_for(notes_dir);
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("读取 sync-state.json 失败: {err}")),
+        };
+        if raw.trim().is_empty() {
+            return Ok(None);
+        }
+        let parsed: Self =
+            serde_json::from_str(&raw).map_err(|e| format!("解析 sync-state.json 失败: {e}"))?;
+        Ok(Some(parsed))
+    }
+
+    pub fn save(&self, notes_dir: &Path) -> Result<(), String> {
+        let path = Self::path_for(notes_dir);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        atomic_write_file(&path, json.as_bytes())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPreflightReport {
+    pub has_warnings: bool,
+    pub has_obsidian_dir: bool,
+    pub has_git_dir: bool,
+    pub extra_subdir_count: usize,
+    pub top_level_md_count: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Inspects `notes_dir` before/during sync and returns non-blocking advisory warnings
+/// when the directory looks like a large repository or Obsidian vault.
+pub fn run_directory_preflight(notes_dir: &Path) -> SyncPreflightReport {
+    let mut report = SyncPreflightReport::default();
+    let Ok(entries) = fs::read_dir(notes_dir) else {
+        return report;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name.eq_ignore_ascii_case(".obsidian") {
+                report.has_obsidian_dir = true;
+            } else if name.eq_ignore_ascii_case(".git") {
+                report.has_git_dir = true;
+            } else if !name.eq_ignore_ascii_case("assets")
+                && !name.eq_ignore_ascii_case(".daynote")
+            {
+                report.extra_subdir_count += 1;
+            }
+        } else if path.is_file()
+            && !name.starts_with('.')
+            && name.to_ascii_lowercase().ends_with(".md")
+        {
+            report.top_level_md_count += 1;
+        }
+    }
+
+    if report.has_obsidian_dir || report.has_git_dir {
+        let mut names = Vec::new();
+        if report.has_obsidian_dir {
+            names.push(".obsidian/");
+        }
+        if report.has_git_dir {
+            names.push(".git/");
+        }
+        report.warnings.push(format!(
+            "包含 {} 等隐藏目录，这些目录不会参与云同步",
+            names.join("、")
+        ));
+    }
+    if report.extra_subdir_count > 3 {
+        report.warnings.push(format!(
+            "包含 {} 个子文件夹，云同步仅同步根目录顶层 Markdown 文件",
+            report.extra_subdir_count
+        ));
+    }
+    if report.top_level_md_count > 300 {
+        report.warnings.push(format!(
+            "当前根目录有 {} 篇 Markdown（超过 300 篇建议值），请确认未超出账号配额",
+            report.top_level_md_count
+        ));
+    }
+
+    report.has_warnings = !report.warnings.is_empty();
+    report
+}
+
+pub fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "target path has no parent".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = parent.join(format!(
+        ".{name}.{}.tmp",
+        &Uuid::new_v4().simple().to_string()[..8]
+    ));
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    if let Err(err) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}

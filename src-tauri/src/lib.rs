@@ -3,6 +3,7 @@ mod commands;
 mod dock;
 mod platform;
 mod settings;
+mod sync;
 mod tray;
 mod updater;
 mod utility_reveal;
@@ -89,6 +90,9 @@ pub fn run() {
             );
             app.manage(dock_manager.clone());
             app.manage(updater::UpdaterManager::new(&handle));
+            let sync_manager = sync::SyncManager::new(&handle);
+            sync_manager.start_background_tasks(handle.clone());
+            app.manage(sync_manager);
             app.manage(tray::TrayMenuState::new());
             app.manage(cheatsheet::LastFocusedNoteState::new());
 
@@ -190,6 +194,18 @@ pub fn run() {
             commands::open_or_create_note_by_title,
             commands::save_pasted_image,
             commands::read_note_image,
+            commands::open_settings_section,
+            commands::get_sync_snapshot,
+            commands::set_cloud_region,
+            commands::start_cloud_login,
+            commands::cancel_cloud_login,
+            commands::logout_cloud,
+            commands::set_cloud_sync_enabled,
+            commands::sync_cloud_now,
+            commands::dismiss_sync_preflight,
+            commands::dismiss_sync_conflicts,
+            commands::get_mcp_overview,
+            commands::set_mcp_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DayNote");

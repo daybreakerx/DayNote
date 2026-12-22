@@ -9,7 +9,7 @@ pub use error::CoreError;
 pub use file_id::read_file_id;
 pub use markdown::{
     content_hash, extract_legacy_daynote_frontmatter, normalize_markdown_content,
-    parse_note_markdown, serialize_note_markdown, LegacyFrontmatter,
+    parse_note_markdown, serialize_note_markdown, sha256_hex, LegacyFrontmatter,
 };
 pub use meta_store::{MetaDocument, MetaStore, NoteRecord};
 pub use model::{

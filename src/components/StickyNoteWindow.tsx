@@ -37,6 +37,7 @@ import {
   trayBridge,
 } from "../lib/bridge";
 import { isWin10CssFrame } from "../lib/windowFrame";
+import { preparePastedImage } from "../lib/imagePaste";
 import {
   NOTE_COLORS,
   NOTE_THEMES,
@@ -1925,7 +1926,14 @@ export function StickyNoteWindow({
   const handlePasteImage = useCallback(
     async (mimeType: string, bytes: Uint8Array): Promise<string | null> => {
       try {
-        const result = await noteBridge.savePastedImage(mimeType, bytes);
+        const prepared = await preparePastedImage(mimeType, bytes);
+        const result = await noteBridge.savePastedImage(
+          prepared.mimeType,
+          prepared.bytes
+        );
+        if (prepared.exceedsCloudLimit) {
+          showTitleError("图片超过 5 MB，已仅本地保存，不参与云同步");
+        }
         return result.relPath;
       } catch (error) {
         showTitleError(`粘贴图片失败：${getErrorMessage(error)}`);
