@@ -218,7 +218,31 @@ pub struct SyncPreflightReport {
     pub has_git_dir: bool,
     pub extra_subdir_count: usize,
     pub top_level_md_count: usize,
+    #[serde(default)]
+    pub cloud_drive_provider: Option<String>,
     pub warnings: Vec<String>,
+}
+
+/// Heuristically detects whether `notes_dir` resides inside a third-party cloud-drive
+/// sync folder (OneDrive, Google Drive / My Drive, Dropbox, iCloud Drive).
+pub fn detect_cloud_drive_provider(path: &Path) -> Option<&'static str> {
+    let raw = path.to_string_lossy();
+    for segment in raw.split(|c| c == '/' || c == '\\') {
+        let lower = segment.trim().to_ascii_lowercase();
+        if lower == "onedrive" || lower.starts_with("onedrive -") || lower.starts_with("onedrive_") {
+            return Some("OneDrive");
+        }
+        if lower == "google drive" || lower == "googledrive" || lower == "my drive" {
+            return Some("Google Drive");
+        }
+        if lower == "dropbox" || lower.starts_with("dropbox ") {
+            return Some("Dropbox");
+        }
+        if lower == "iclouddrive" || lower == "icloud drive" || lower == "mobile documents" {
+            return Some("iCloud Drive");
+        }
+    }
+    None
 }
 
 /// Inspects `notes_dir` before/during sync and returns non-blocking advisory warnings
@@ -276,6 +300,13 @@ pub fn run_directory_preflight(notes_dir: &Path) -> SyncPreflightReport {
         ));
     }
 
+    if let Some(provider) = detect_cloud_drive_provider(notes_dir) {
+        report.cloud_drive_provider = Some(provider.to_string());
+        report.warnings.push(format!(
+            "当前便签目录位于 {provider} 同步文件夹内，同时开启 DayNote Cloud 云同步可能引发双同步冲突或产生冲突副本。建议将便签目录移至纯本地文件夹。"
+        ));
+    }
+
     report.has_warnings = !report.warnings.is_empty();
     report
 }
@@ -299,4 +330,60 @@ pub fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(err.to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_supported_cloud_drive_providers_case_insensitively() {
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new(r"C:\Users\alice\OneDrive\Notes")),
+            Some("OneDrive")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new("/home/alice/onedrive - contoso/notes")),
+            Some("OneDrive")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new("/Users/alice/Google Drive/My Drive/DayNote")),
+            Some("Google Drive")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new("G:/My Drive/便签")),
+            Some("Google Drive")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new("/Users/alice/Dropbox/notes")),
+            Some("Dropbox")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new("/Users/alice/Library/Mobile Documents/iCloudDrive/DayNote")),
+            Some("iCloud Drive")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new("/home/alice/Documents/DayNote")),
+            None
+        );
+    }
+
+    #[test]
+    fn preflight_flags_cloud_drive_warning_for_missing_or_empty_dir() {
+        let report = run_directory_preflight(Path::new("/tmp/nonexistent/Dropbox/DayNote"));
+        // Missing directory returns early without warning, matching existing behavior.
+        assert!(!report.has_warnings);
+
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-preflight-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        let nested = dir.join("OneDrive").join("Notes");
+        fs::create_dir_all(&nested).unwrap();
+        let report = run_directory_preflight(&nested);
+        assert!(report.has_warnings);
+        assert_eq!(report.cloud_drive_provider.as_deref(), Some("OneDrive"));
+        assert!(report.warnings.iter().any(|w| w.contains("OneDrive")));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

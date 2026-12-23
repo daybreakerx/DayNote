@@ -34,6 +34,7 @@ export interface SyncPreflightReport {
   hasGitDir: boolean;
   extraSubdirCount: number;
   topLevelMdCount: number;
+  cloudDriveProvider?: string | null;
   warnings: string[];
 }
 
