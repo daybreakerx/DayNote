@@ -411,14 +411,20 @@ export function AccountSettingsPanel({
                   {planLabel(sync.subscription?.planCode, sync.subscription?.status)}
                 </span>
               </div>
-              <div
-                className="mt-0.5 truncate text-[11px]"
-                style={{ color: THEME.muted }}
-                title={sync.accountId ?? undefined}
+              <Tooltip
+                content={sync.accountId ?? ""}
+                disabled={!sync.accountId}
+                align="start"
+                wrapperClassName="mt-0.5 max-w-full"
               >
-                {sync.email ? `${sync.email} · ` : ""}
-                Account ID：{sync.accountId ?? "—"}
-              </div>
+                <span
+                  className="block truncate text-[11px]"
+                  style={{ color: THEME.muted }}
+                >
+                  {sync.email ? `${sync.email} · ` : ""}
+                  Account ID：{sync.accountId ?? "—"}
+                </span>
+              </Tooltip>
               <div
                 className="mt-0.5 text-[11px]"
                 style={{ color: THEME.muted }}

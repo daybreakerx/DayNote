@@ -40,9 +40,18 @@ const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const HWND_TOPMOST: Hwnd = -1isize as Hwnd;
+const GWL_EXSTYLE: i32 = -20;
+const GW_HWNDPREV: u32 = 3;
+
+const S_OK: i32 = 0;
+const QUNS_BUSY: i32 = 2;
+const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
+const QUNS_PRESENTATION_MODE: i32 = 4;
 
 const WM_MOUSEACTIVATE: u32 = 0x0021;
 const WM_NCHITTEST: u32 = 0x0084;
@@ -208,6 +217,16 @@ extern "system" {
         u_flags: u32,
     ) -> i32;
     fn IsWindow(hwnd: Hwnd) -> i32;
+    fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    fn GetWindow(hwnd: Hwnd, u_cmd: u32) -> Hwnd;
+    #[cfg(target_pointer_width = "64")]
+    fn GetWindowLongPtrW(hwnd: Hwnd, n_index: i32) -> isize;
+    #[cfg(target_pointer_width = "64")]
+    fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+    #[cfg(not(target_pointer_width = "64"))]
+    fn GetWindowLongW(hwnd: Hwnd, n_index: i32) -> i32;
+    #[cfg(not(target_pointer_width = "64"))]
+    fn SetWindowLongW(hwnd: Hwnd, n_index: i32, dw_new_long: i32) -> i32;
     fn DrawTextW(
         hdc: Hdc,
         lpch_text: *const u16,
@@ -272,6 +291,7 @@ extern "system" {
         lp_directory: *const u16,
         n_show_cmd: i32,
     ) -> usize;
+    fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -1101,6 +1121,120 @@ pub fn destroy_native_tooltip() {
             }
         }
     }
+}
+
+#[cfg(target_pointer_width = "64")]
+unsafe fn get_window_ex_style(hwnd: Hwnd) -> isize {
+    GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+unsafe fn get_window_ex_style(hwnd: Hwnd) -> isize {
+    GetWindowLongW(hwnd, GWL_EXSTYLE) as isize
+}
+
+#[cfg(target_pointer_width = "64")]
+unsafe fn set_window_ex_style(hwnd: Hwnd, ex_style: isize) {
+    let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+unsafe fn set_window_ex_style(hwnd: Hwnd, ex_style: isize) {
+    let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style as i32);
+}
+
+/// Returns true if `hwnd` has lost `WS_EX_TOPMOST` or sits behind any visible non-topmost window.
+unsafe fn needs_topmost_reassert(hwnd: Hwnd) -> bool {
+    let ex_style = get_window_ex_style(hwnd);
+    if (ex_style & (WS_EX_TOPMOST as isize)) == 0 {
+        return true;
+    }
+
+    let mut prev = GetWindow(hwnd, GW_HWNDPREV);
+    let mut steps = 0usize;
+    while !prev.is_null() && steps < 32 {
+        steps += 1;
+        if IsWindowVisible(prev) != 0 {
+            let prev_ex = get_window_ex_style(prev);
+            if (prev_ex & (WS_EX_TOPMOST as isize)) == 0 {
+                return true;
+            }
+        }
+        prev = GetWindow(prev, GW_HWNDPREV);
+    }
+    false
+}
+
+unsafe fn ensure_hwnd_topmost_no_activate(hwnd: Hwnd) -> bool {
+    if hwnd.is_null() || IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 {
+        return false;
+    }
+    if !needs_topmost_reassert(hwnd) {
+        return false;
+    }
+    SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+    true
+}
+
+pub fn set_window_no_activate(window: &WebviewWindow, no_activate: bool) {
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    unsafe {
+        if hwnd.0.is_null() || IsWindow(hwnd.0) == 0 {
+            return;
+        }
+        let current = get_window_ex_style(hwnd.0);
+        let flag = WS_EX_NOACTIVATE as isize;
+        let desired = if no_activate {
+            current | flag
+        } else {
+            current & !flag
+        };
+        if desired != current {
+            set_window_ex_style(hwnd.0, desired);
+        }
+    }
+}
+
+pub fn is_fullscreen_app_active() -> bool {
+    let mut state: i32 = 0;
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    if hr != S_OK {
+        return false;
+    }
+    matches!(
+        state,
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+    )
+}
+
+pub fn ensure_window_topmost_no_activate(window: &WebviewWindow) -> bool {
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    unsafe { ensure_hwnd_topmost_no_activate(hwnd.0) }
+}
+
+pub fn ensure_dock_handle_topmost(app: &AppHandle, key: &str) {
+    let raw_hwnd = dock_handles_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(key).copied());
+    let Some(raw) = raw_hwnd else {
+        return;
+    };
+    let _ = app.run_on_main_thread(move || unsafe {
+        let _ = ensure_hwnd_topmost_no_activate(raw as Hwnd);
+    });
 }
 
 pub fn show_window_no_activate(window: &WebviewWindow) {
