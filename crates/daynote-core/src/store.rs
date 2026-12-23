@@ -1534,23 +1534,13 @@ impl NoteStore {
     ) -> Result<(String, String), CoreError> {
         const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
         if bytes.is_empty() {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "剪贴板图片内容为空",
-            )));
+            return Err(CoreError::EmptyImage);
         }
         if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "图片体积不能超过 20 MB",
-            )));
+            return Err(CoreError::ImageTooLarge);
         }
-        let ext = extension_for_image_mime(mime_type).ok_or_else(|| {
-            CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                format!("不支持的图片格式：{mime_type}"),
-            ))
-        })?;
+        let ext = extension_for_image_mime(mime_type)
+            .ok_or_else(|| CoreError::UnsupportedImageFormat(mime_type.to_string()))?;
         let assets_dir = self.notes_dir.join("assets");
         fs::create_dir_all(&assets_dir)?;
 
@@ -1606,12 +1596,8 @@ impl NoteStore {
 
     pub fn read_image_asset(&self, rel_path: &str) -> Result<(String, Vec<u8>), CoreError> {
         const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-        let sanitized = sanitize_relative_asset_path(rel_path).ok_or_else(|| {
-            CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "无效的图片路径",
-            ))
-        })?;
+        let sanitized = sanitize_relative_asset_path(rel_path)
+            .ok_or(CoreError::InvalidImagePath)?;
 
         let mut candidate = self.notes_dir.join(&sanitized);
         if !candidate.exists() && !sanitized.contains('/') {
@@ -1624,10 +1610,7 @@ impl NoteStore {
         let canonical_root = fs::canonicalize(&self.notes_dir)?;
         let canonical_target = fs::canonicalize(&candidate)?;
         if !canonical_target.starts_with(&canonical_root) {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::PermissionDenied,
-                "图片路径超出当前数据目录范围",
-            )));
+            return Err(CoreError::ImagePathOutOfBounds);
         }
 
         let ext = canonical_target
@@ -1635,19 +1618,12 @@ impl NoteStore {
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        let mime = mime_for_image_extension(&ext).ok_or_else(|| {
-            CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "不支持的图片文件类型",
-            ))
-        })?;
+        let mime = mime_for_image_extension(&ext)
+            .ok_or(CoreError::UnsupportedImageFileType)?;
 
         let meta = fs::metadata(&canonical_target)?;
         if meta.len() > MAX_IMAGE_BYTES {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "图片体积过大",
-            )));
+            return Err(CoreError::ImageTooLarge);
         }
 
         let bytes = fs::read(&canonical_target)?;

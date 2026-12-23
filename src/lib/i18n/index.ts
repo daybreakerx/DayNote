@@ -114,15 +114,21 @@ export function t(key: TranslationKey, params?: TranslationParams): string {
   return translate(currentLocale, key, params);
 }
 
+type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
+
+const T_BY_LOCALE: Record<ResolvedLocale, TranslateFn> = {
+  "zh-CN": (key, params) => translate("zh-CN", key, params),
+  en: (key, params) => translate("en", key, params),
+};
+
 export function useI18n(): {
   locale: ResolvedLocale;
-  t: (key: TranslationKey, params?: TranslationParams) => string;
+  t: TranslateFn;
 } {
   const locale = useSyncExternalStore(subscribe, getLocale, getLocale);
   return {
     locale,
-    t: (key: TranslationKey, params?: TranslationParams) =>
-      translate(locale, key, params),
+    t: T_BY_LOCALE[locale],
   };
 }
 

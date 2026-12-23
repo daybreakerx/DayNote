@@ -188,7 +188,7 @@ pub fn create_note_and_open_with_options(
                     let store = state.store.lock().map_err(|e| e.to_string())?;
                     let note = store
                         .create_note_with_default_prefix(Some(adjusted), crate::i18n::default_note_title_prefix())
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::i18n::format_core_error(&e))?;
                     let target_id = match &target_host {
                         WindowHost::Single(id) => id.clone(),
                         WindowHost::Group(gid) => gid.clone(),
@@ -250,7 +250,7 @@ pub fn create_note_and_open_with_options(
         let store = state.store.lock().map_err(|e| e.to_string())?;
         store
             .create_note_with_default_prefix(Some(adjusted), crate::i18n::default_note_title_prefix())
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::i18n::format_core_error(&e))?
     };
     watcher::mark_internal_write(app);
     notify_sync_local_urgent_change(app);
@@ -280,7 +280,7 @@ fn create_local_note_only(
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let created = store
             .create_note_with_default_prefix(Some(input.unwrap_or_default()), crate::i18n::default_note_title_prefix())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::i18n::format_core_error(&e))?;
         // Background backup copies start hidden so they are not auto-opened on restart.
         store
             .patch_note(
@@ -463,7 +463,7 @@ pub async fn rename_note(
         let store = state.store.lock().map_err(|e| e.to_string())?;
         store
             .rename_note(&id, trimmed)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::i18n::format_core_error(&e))?
     };
     watcher::mark_internal_write(&app);
     notify_sync_local_urgent_change(&app);
@@ -1682,7 +1682,7 @@ pub async fn save_pasted_image(
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let (rel_path, file_name) = store
         .save_image_asset(&mime_type, &bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::i18n::format_core_error(&e))?;
     Ok(SaveImageResult {
         rel_path,
         file_name,
@@ -1697,7 +1697,7 @@ pub async fn read_note_image(
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let (mime, bytes) = store
         .read_image_asset(&rel_path)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::i18n::format_core_error(&e))?;
     Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
 }
 

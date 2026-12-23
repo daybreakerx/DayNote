@@ -16,13 +16,6 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 pub const SETTINGS_CHANGED_EVENT: &str = "daynote://settings-changed";
 pub const SETTINGS_WINDOW_LABEL: &str = "settings";
 
-pub const CONFLICT_INVALID: &str = "快捷键格式无效";
-pub const CONFLICT_DUPLICATE: &str = "与另一个 DayNote 快捷键重复";
-pub const CONFLICT_OCCUPIED: &str = "该快捷键已被系统或其他程序占用，请更换";
-pub const UPDATE_DUPLICATE_ERROR: &str = "快捷键冲突：不同操作不能使用相同的快捷键";
-pub const MSIX_AUTOSTART_NOTE: &str =
-    "Microsoft Store 商店版请在 Windows「设置 → 应用 → 启动」中管理开机自启";
-
 pub const DEFAULT_DOCK_STRIP_WIDTH: u32 = 10;
 pub const MIN_DOCK_STRIP_WIDTH: u32 = 2;
 pub const MAX_DOCK_STRIP_WIDTH: u32 = 20;
@@ -121,6 +114,73 @@ impl ShortcutRegistrationStatus {
             ShortcutAction::ShowAll => self.show_all_conflict = value,
             ShortcutAction::HideAll => self.hide_all_conflict = value,
             ShortcutAction::CheatSheet => self.cheat_sheet_conflict = value,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShortcutConflictKind {
+    Invalid,
+    Duplicate,
+    Occupied,
+}
+
+impl ShortcutConflictKind {
+    fn localized_message(self, lang: ResolvedLanguage) -> String {
+        match (self, lang) {
+            (Self::Invalid, ResolvedLanguage::ZhCn) => "快捷键格式无效".to_string(),
+            (Self::Invalid, ResolvedLanguage::En) => "Invalid shortcut format".to_string(),
+            (Self::Duplicate, ResolvedLanguage::ZhCn) => "与另一个 DayNote 快捷键重复".to_string(),
+            (Self::Duplicate, ResolvedLanguage::En) => {
+                "Conflicts with another DayNote shortcut".to_string()
+            }
+            (Self::Occupied, ResolvedLanguage::ZhCn) => {
+                "该快捷键已被系统或其他程序占用，请更换".to_string()
+            }
+            (Self::Occupied, ResolvedLanguage::En) => {
+                "This shortcut is already in use by the system or another app".to_string()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ShortcutConflictState {
+    new_note: Option<ShortcutConflictKind>,
+    show_all: Option<ShortcutConflictKind>,
+    hide_all: Option<ShortcutConflictKind>,
+    cheat_sheet: Option<ShortcutConflictKind>,
+}
+
+impl ShortcutConflictState {
+    fn get(&self, action: ShortcutAction) -> Option<ShortcutConflictKind> {
+        match action {
+            ShortcutAction::NewNote => self.new_note,
+            ShortcutAction::ShowAll => self.show_all,
+            ShortcutAction::HideAll => self.hide_all,
+            ShortcutAction::CheatSheet => self.cheat_sheet,
+        }
+    }
+
+    fn set(&mut self, action: ShortcutAction, value: Option<ShortcutConflictKind>) {
+        match action {
+            ShortcutAction::NewNote => self.new_note = value,
+            ShortcutAction::ShowAll => self.show_all = value,
+            ShortcutAction::HideAll => self.hide_all = value,
+            ShortcutAction::CheatSheet => self.cheat_sheet = value,
+        }
+    }
+
+    fn to_registration_status(&self) -> ShortcutRegistrationStatus {
+        self.to_registration_status_for(crate::i18n::current_language())
+    }
+
+    fn to_registration_status_for(&self, lang: ResolvedLanguage) -> ShortcutRegistrationStatus {
+        ShortcutRegistrationStatus {
+            new_note_conflict: self.new_note.map(|k| k.localized_message(lang)),
+            show_all_conflict: self.show_all.map(|k| k.localized_message(lang)),
+            hide_all_conflict: self.hide_all.map(|k| k.localized_message(lang)),
+            cheat_sheet_conflict: self.cheat_sheet.map(|k| k.localized_message(lang)),
         }
     }
 }
@@ -402,7 +462,7 @@ pub struct SettingsManager {
     dev_isolated: bool,
     config: Mutex<PersistedSettings>,
     registered: Mutex<HashMap<Shortcut, ShortcutAction>>,
-    status: Mutex<ShortcutRegistrationStatus>,
+    status: Mutex<ShortcutConflictState>,
 }
 
 impl SettingsManager {
@@ -423,7 +483,7 @@ impl SettingsManager {
             dev_isolated,
             config: Mutex::new(config),
             registered: Mutex::new(HashMap::new()),
-            status: Mutex::new(ShortcutRegistrationStatus::default()),
+            status: Mutex::new(ShortcutConflictState::default()),
         }
     }
 
@@ -774,7 +834,7 @@ impl SettingsManager {
             shortcut_status: self
                 .status
                 .lock()
-                .map(|g| g.clone())
+                .map(|g| g.to_registration_status())
                 .unwrap_or_default(),
             dock_hide_mode: config.dock_hide_mode.unwrap_or_default(),
             dock_strip_width: config
@@ -842,7 +902,7 @@ impl SettingsManager {
         }
 
         let mut next_map: HashMap<Shortcut, ShortcutAction> = HashMap::new();
-        let mut next_status = ShortcutRegistrationStatus::default();
+        let mut next_status = ShortcutConflictState::default();
 
         for action in ShortcutAction::ALL {
             let Some(raw) = shortcuts
@@ -855,12 +915,12 @@ impl SettingsManager {
             let parsed = match raw.parse::<Shortcut>() {
                 Ok(shortcut) => shortcut,
                 Err(_) => {
-                    next_status.set(action, Some(crate::i18n::conflict_invalid().to_string()));
+                    next_status.set(action, Some(ShortcutConflictKind::Invalid));
                     continue;
                 }
             };
             if next_map.contains_key(&parsed) {
-                next_status.set(action, Some(crate::i18n::conflict_duplicate().to_string()));
+                next_status.set(action, Some(ShortcutConflictKind::Duplicate));
                 continue;
             }
             match app.global_shortcut().register(parsed) {
@@ -868,7 +928,7 @@ impl SettingsManager {
                     next_map.insert(parsed, action);
                 }
                 Err(_) => {
-                    next_status.set(action, Some(crate::i18n::conflict_occupied().to_string()));
+                    next_status.set(action, Some(ShortcutConflictKind::Occupied));
                 }
             }
         }
@@ -944,7 +1004,7 @@ impl SettingsManager {
         &self,
         app: &AppHandle,
         old_registered: &[(Shortcut, ShortcutAction)],
-        old_status: &ShortcutRegistrationStatus,
+        old_status: &ShortcutConflictState,
     ) {
         let mut restored_map: HashMap<Shortcut, ShortcutAction> = HashMap::new();
         let mut restored_status = old_status.clone();
@@ -955,7 +1015,7 @@ impl SettingsManager {
                     restored_status.set(*action, None);
                 }
                 Err(_) => {
-                    restored_status.set(*action, Some(crate::i18n::conflict_occupied().to_string()));
+                    restored_status.set(*action, Some(ShortcutConflictKind::Occupied));
                 }
             }
         }
@@ -1002,7 +1062,7 @@ impl SettingsManager {
         }
 
         let mut new_map: HashMap<Shortcut, ShortcutAction> = HashMap::new();
-        let mut new_status = ShortcutRegistrationStatus::default();
+        let mut new_status = ShortcutConflictState::default();
         let mut newly_registered: Vec<Shortcut> = Vec::new();
         let mut failure: Option<String> = None;
 
@@ -1025,7 +1085,7 @@ impl SettingsManager {
                     newly_registered.push(parsed);
                 }
                 Err(_) if unchanged_and_previously_conflicted => {
-                    new_status.set(action, Some(crate::i18n::conflict_occupied().to_string()));
+                    new_status.set(action, Some(ShortcutConflictKind::Occupied));
                 }
                 Err(_) => {
                     failure = Some(crate::i18n::shortcut_occupied_error(raw));
@@ -1249,6 +1309,8 @@ mod tests {
             dock_handle_length: DEFAULT_DOCK_HANDLE_LENGTH,
             default_note_color: NoteColor::Mint,
             new_note_mode: NewNoteMode::Tab,
+            language: AppLanguage::System,
+            resolved_language: ResolvedLanguage::En,
         };
         let value = serde_json::to_value(&snapshot).expect("serialize settings snapshot");
         assert_eq!(value["notesDir"], "C:/notes");
@@ -1269,6 +1331,8 @@ mod tests {
         assert_eq!(value["dockHandleLength"], DEFAULT_DOCK_HANDLE_LENGTH);
         assert_eq!(value["defaultNoteColor"], "mint");
         assert_eq!(value["newNoteMode"], "tab");
+        assert_eq!(value["language"], "system");
+        assert_eq!(value["resolvedLanguage"], "en");
     }
 
     #[test]
@@ -1330,13 +1394,30 @@ mod tests {
             serde_json::to_value(ShortcutAction::CheatSheet).unwrap(),
             serde_json::json!("cheatSheet")
         );
-        let result = ShortcutCheckResult::unavailable(CONFLICT_INVALID);
+        let result = ShortcutCheckResult::unavailable("invalid shortcut");
         assert_eq!(
             serde_json::to_value(&result).unwrap(),
             serde_json::json!({
                 "available": false,
-                "conflictReason": "快捷键格式无效"
+                "conflictReason": "invalid shortcut"
             })
+        );
+
+        let mut conflict_state = ShortcutConflictState::default();
+        conflict_state.set(ShortcutAction::NewNote, Some(ShortcutConflictKind::Occupied));
+        assert_eq!(
+            conflict_state
+                .to_registration_status_for(ResolvedLanguage::ZhCn)
+                .new_note_conflict
+                .as_deref(),
+            Some("该快捷键已被系统或其他程序占用，请更换")
+        );
+        assert_eq!(
+            conflict_state
+                .to_registration_status_for(ResolvedLanguage::En)
+                .new_note_conflict
+                .as_deref(),
+            Some("This shortcut is already in use by the system or another app")
         );
     }
 
@@ -1367,6 +1448,7 @@ mod tests {
             dock_handle_length: Some(80),
             default_note_color: Some(NoteColor::Sky),
             new_note_mode: Some(NewNoteMode::Tab),
+            language: Some(AppLanguage::En),
         };
         let json = serde_json::to_string_pretty(&persisted).unwrap();
         atomic_write_text(&path, &json).expect("atomic write settings");
@@ -1380,6 +1462,7 @@ mod tests {
         assert_eq!(loaded.dock_handle_length, Some(80));
         assert_eq!(loaded.default_note_color, Some(NoteColor::Sky));
         assert_eq!(loaded.new_note_mode, Some(NewNoteMode::Tab));
+        assert_eq!(loaded.language, Some(AppLanguage::En));
         assert_eq!(clamp_dock_strip_width(0), MIN_DOCK_STRIP_WIDTH);
         assert_eq!(clamp_dock_strip_width(99), MAX_DOCK_STRIP_WIDTH);
         assert_eq!(clamp_dock_peek_width(1), MIN_DOCK_PEEK_WIDTH);

@@ -162,6 +162,28 @@ pub fn is_login_cancelled_error(err: &str) -> bool {
     err == "已取消登录" || err == "Sign-in cancelled"
 }
 
+pub fn format_core_error(err: &daynote_core::CoreError) -> String {
+    format_core_error_for(err, current_language())
+}
+
+pub fn format_core_error_for(err: &daynote_core::CoreError, lang: ResolvedLanguage) -> String {
+    use daynote_core::CoreError;
+    if lang != ResolvedLanguage::En {
+        return err.to_string();
+    }
+    match err {
+        CoreError::InvalidTitle(reason) => format!("Invalid note title: {reason}"),
+        CoreError::DuplicateTitle(title) => format!("A note named \"{title}\" already exists"),
+        CoreError::EmptyImage => "Clipboard image is empty".to_string(),
+        CoreError::ImageTooLarge => "Image size cannot exceed 20 MB".to_string(),
+        CoreError::UnsupportedImageFormat(mime) => format!("Unsupported image format: {mime}"),
+        CoreError::InvalidImagePath => "Invalid image path".to_string(),
+        CoreError::ImagePathOutOfBounds => "Image path is outside the notes folder".to_string(),
+        CoreError::UnsupportedImageFileType => "Unsupported image file type".to_string(),
+        other => other.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +207,24 @@ mod tests {
         );
         assert_eq!(updater_window_title(ResolvedLanguage::En), "DayNote Update");
         assert!(tray_tooltip(ResolvedLanguage::En).starts_with("DayNote"));
+    }
+
+    #[test]
+    fn format_core_error_localizes_user_facing_variants() {
+        assert_eq!(
+            format_core_error_for(
+                &daynote_core::CoreError::DuplicateTitle("Todo".to_string()),
+                ResolvedLanguage::En,
+            ),
+            "A note named \"Todo\" already exists"
+        );
+        assert_eq!(
+            format_core_error_for(&daynote_core::CoreError::ImageTooLarge, ResolvedLanguage::En),
+            "Image size cannot exceed 20 MB"
+        );
+        assert_eq!(
+            format_core_error_for(&daynote_core::CoreError::ImageTooLarge, ResolvedLanguage::ZhCn),
+            "图片体积不能超过 20 MB"
+        );
     }
 }

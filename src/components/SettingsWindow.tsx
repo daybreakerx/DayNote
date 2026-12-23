@@ -272,6 +272,7 @@ function computePreviewHandles(handleLength: number) {
 export function SettingsWindow() {
   const { locale, t } = useI18n();
   const [languageSaving, setLanguageSaving] = useState(false);
+  const [languageError, setLanguageError] = useState<string | null>(null);
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
 
@@ -757,14 +758,20 @@ export function SettingsWindow() {
   };
 
   const handleChangeLanguage = async (nextLanguage: AppLanguage) => {
-    if (!settings || languageSaving || settings.language === nextLanguage) return;
+    const current = settingsRef.current;
+    if (!current || languageSaving || current.language === nextLanguage) return;
     setLanguageSaving(true);
+    setLanguageError(null);
     try {
       const next = await settingsBridge.setAppLanguage(nextLanguage);
-      setSettings(next);
+      if (!mountedRef.current) return;
+      updateSettings(next);
       setLocale(next.resolvedLanguage);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setLanguageError(getErrorMessage(error));
     } finally {
-      setLanguageSaving(false);
+      if (mountedRef.current) setLanguageSaving(false);
     }
   };
 
@@ -1397,6 +1404,14 @@ export function SettingsWindow() {
                         })}
                       </div>
                     </div>
+                    {languageError && (
+                      <div
+                        className="border-t px-3.5 py-2 text-[11.5px] text-red-700"
+                        style={{ borderColor: THEME.border }}
+                      >
+                        {languageError}
+                      </div>
+                    )}
                   </section>
                 </div>
               )}
