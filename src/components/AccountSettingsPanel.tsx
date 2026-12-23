@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
+import { useDelayedSyncing } from "../lib/syncHelpers";
 import type { CloudRegion, SyncSnapshot } from "../types/sync";
 import { Tooltip } from "./Tooltip";
 
@@ -110,6 +111,7 @@ export function AccountSettingsPanel({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const showSyncSpinner = useDelayedSyncing(sync?.status === "syncing");
 
   // 头像地址是 6 小时有效期的签名 URL，重新拉取后可能变化：
   // 地址一变就重置失败标记，让新地址有机会重新加载。
@@ -501,7 +503,7 @@ export function AccountSettingsPanel({
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
                     已暂停（本地离线）
                   </span>
-                ) : isSyncing ? (
+                ) : showSyncSpinner ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
                     <RefreshCw className="h-2.5 w-2.5 animate-spin" />
                     同步中
@@ -538,7 +540,7 @@ export function AccountSettingsPanel({
                   onClick={() => void runAction(() => syncBridge.syncNow())}
                 >
                   <RefreshCw
-                    className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
+                    className={`h-3.5 w-3.5 ${showSyncSpinner ? "animate-spin" : ""}`}
                   />
                   <span>
                     {isSyncing

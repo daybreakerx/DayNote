@@ -80,6 +80,7 @@ pub fn run() {
             app.manage(settings_manager);
             app.manage(AppState {
                 store: Mutex::new(store),
+                buffer_save_seqs: Mutex::new(std::collections::HashMap::new()),
             });
             app.manage(WindowRegistry::new());
             let dock_manager = DockManager::with_dock_settings(
@@ -133,6 +134,7 @@ pub fn run() {
             commands::hide_native_tooltip,
             commands::rename_note,
             commands::patch_note,
+            commands::confirm_window_close,
             commands::hide_note,
             commands::delete_note,
             commands::get_notes_dir,
@@ -202,6 +204,8 @@ pub fn run() {
             commands::logout_cloud,
             commands::set_cloud_sync_enabled,
             commands::sync_cloud_now,
+            commands::flush_cloud_sync_now,
+            commands::set_note_editing_dirty,
             commands::dismiss_sync_preflight,
             commands::dismiss_sync_conflicts,
             commands::get_mcp_overview,

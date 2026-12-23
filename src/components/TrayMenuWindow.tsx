@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import { isTauriRuntime, syncBridge, trayBridge } from "../lib/bridge";
+import { useDelayedSyncing } from "../lib/syncHelpers";
 import type { SyncSnapshot } from "../types/sync";
 import {
   isWin10CssFrame,
@@ -98,6 +99,7 @@ export function TrayMenuWindow() {
 
   const [snapshot, setSnapshot] = useState<TraySnapshot | null>(null);
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
+  const showSyncSpinner = useDelayedSyncing(syncSnapshot?.status === "syncing");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TrayFilter>("all");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -437,7 +439,7 @@ export function TrayMenuWindow() {
               tooltipText = "等待浏览器完成登录…";
               color = THEME.accent;
               icon = <RefreshCw className="h-[14px] w-[14px] animate-spin" />;
-            } else if (st === "syncing") {
+            } else if (st === "syncing" && showSyncSpinner) {
               tooltipText = "正在与云端同步…";
               color = THEME.accent;
               icon = <RefreshCw className="h-[14px] w-[14px] animate-spin" />;

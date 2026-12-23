@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -656,11 +657,25 @@ fn open_host_window(
             platform::hide_native_tooltip_for_owner(&event_label);
             dock_manager.on_window_resized(&event_label);
         }
+        WindowEvent::CloseRequested { api, .. } => {
+            // Intercept every close source (OS X / Alt+F4 / close()) so frontend buffers
+            // are flushed before destroying the WebView; timeout guarantees closure.
+            api.prevent_close();
+            request_graceful_close(&event_app, &event_label);
+        }
         WindowEvent::Destroyed => {
             platform::hide_native_tooltip_for_owner(&event_label);
             event_registry.remove(&event_label);
             dock_manager.unregister_window_and_rebalance(&event_app, &event_label);
             crate::cheatsheet::on_note_window_destroyed(&event_app, &event_label);
+            if let Some(sync) = event_app.try_state::<crate::sync::SyncManager>() {
+                sync.clear_window_editing_dirty(&event_label);
+            }
+            if let Some(state) = event_app.try_state::<AppState>() {
+                if let Ok(mut seqs) = state.buffer_save_seqs.lock() {
+                    seqs.remove(&event_label);
+                }
+            }
         }
         _ => {}
     });
@@ -895,9 +910,7 @@ pub fn merge_windows_into_target(
         dock.unregister_window_and_rebalance(app, source_label);
         dock.update_flags(app, target_label, Some(group.pinned), Some(group.collapsed));
     }
-    if let Some(src_win) = app.get_webview_window(source_label) {
-        let _ = src_win.close();
-    }
+    request_graceful_close(app, source_label);
 
     let payload = emit_window_tabs_changed(app, target_label)?;
 
@@ -910,6 +923,86 @@ pub fn merge_windows_into_target(
     Ok(payload)
 }
 
+pub const WINDOW_CLOSE_FLUSH_EVENT: &str = "daynote://window-close-flush";
+const CLOSE_FLUSH_TIMEOUT_MS: u64 = 1500;
+
+#[derive(Debug, Clone, Serialize)]
+struct WindowCloseFlushPayload {
+    token: u64,
+}
+
+static NEXT_CLOSE_TOKEN: AtomicU64 = AtomicU64::new(1);
+static PENDING_CLOSE_TOKENS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+fn pending_close_tokens() -> &'static Mutex<HashMap<String, u64>> {
+    PENDING_CLOSE_TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn request_graceful_close(app: &AppHandle, label: &str) {
+    if app.get_webview_window(label).is_none() {
+        return;
+    }
+    let token = NEXT_CLOSE_TOKEN.fetch_add(1, Ordering::Relaxed);
+    {
+        let Ok(mut map) = pending_close_tokens().lock() else {
+            return;
+        };
+        if map.contains_key(label) {
+            // A close attempt is already in flight with its own timeout fallback.
+            return;
+        }
+        map.insert(label.to_string(), token);
+    }
+
+    let _ = app.emit_to(label, WINDOW_CLOSE_FLUSH_EVENT, WindowCloseFlushPayload { token });
+
+    let app_handle = app.clone();
+    let label_owned = label.to_string();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(CLOSE_FLUSH_TIMEOUT_MS)).await;
+        close_window_immediately(&app_handle, &label_owned, Some(token));
+    });
+}
+
+pub fn confirm_window_close(app: &AppHandle, label: &str, token: u64) {
+    close_window_immediately(app, label, Some(token));
+}
+
+fn close_window_immediately(app: &AppHandle, label: &str, expected_token: Option<u64>) {
+    {
+        let Ok(mut map) = pending_close_tokens().lock() else {
+            return;
+        };
+        match map.get(label) {
+            Some(stored)
+                if expected_token.map_or(true, |expected| expected == *stored) =>
+            {
+                map.remove(label);
+            }
+            _ => return,
+        }
+    }
+
+    if let Some(registry) = app.try_state::<WindowRegistry>() {
+        registry.remove(label);
+    }
+    if let Some(dock) = app.try_state::<DockManager>() {
+        dock.unregister_window_and_rebalance(app, label);
+    }
+    platform::remove_dock_handle(app, label);
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.clear_window_editing_dirty(label);
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut seqs) = state.buffer_save_seqs.lock() {
+            seqs.remove(label);
+        }
+    }
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.destroy();
+    }
+}
+
 pub fn close_window_by_label(app: &AppHandle, label: &str) {
     if let Some(registry) = app.try_state::<WindowRegistry>() {
         registry.remove(label);
@@ -918,15 +1011,60 @@ pub fn close_window_by_label(app: &AppHandle, label: &str) {
         dock.unregister_window_and_rebalance(app, label);
     }
     platform::remove_dock_handle(app, label);
-    if let Some(window) = app.get_webview_window(label) {
-        let _ = window.close();
-    }
+    request_graceful_close(app, label);
 }
 
 pub fn close_note_window(app: &AppHandle, id_or_label: &str) {
     let label = resolve_window_label(app, id_or_label)
         .unwrap_or_else(|| window_label_for_note(id_or_label));
     close_window_by_label(app, &label);
+}
+
+/// Requests graceful close on every note window and blocks the calling (blocking)
+/// thread until all WebViews are flushed and destroyed, before store replacement.
+pub fn close_all_note_windows_and_wait(app: &AppHandle, timeout: Duration) {
+    let labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| label.starts_with("note-"))
+        .cloned()
+        .collect();
+    for label in &labels {
+        request_graceful_close(app, label);
+    }
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let remaining: Vec<String> = labels
+            .iter()
+            .filter(|label| app.get_webview_window(label.as_str()).is_some())
+            .cloned()
+            .collect();
+        if remaining.is_empty() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            for label in remaining {
+                close_window_immediately(app, &label, None);
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    if let Some(registry) = app.try_state::<WindowRegistry>() {
+        registry.clear();
+    }
+    if let Some(dock) = app.try_state::<DockManager>() {
+        dock.clear_all(app);
+    }
+    platform::clear_all_dock_handles(app);
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut seqs) = state.buffer_save_seqs.lock() {
+            seqs.clear();
+        }
+    }
+    crate::cheatsheet::on_all_note_windows_closed(app);
 }
 
 /// Closes every open `note-*` window and clears `WindowRegistry` and `DockManager` runtime state.
@@ -945,9 +1083,7 @@ pub fn close_all_note_windows(app: &AppHandle) {
         if let Some(dock) = app.try_state::<DockManager>() {
             dock.unregister_window(&label);
         }
-        if let Some(window) = app.get_webview_window(&label) {
-            let _ = window.close();
-        }
+        request_graceful_close(app, &label);
     }
     if let Some(dock) = app.try_state::<DockManager>() {
         dock.clear_all(app);

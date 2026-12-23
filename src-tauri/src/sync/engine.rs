@@ -142,6 +142,7 @@ struct PushResponse {
 struct RemoteNoteUpdatedEvent {
     note_id: String,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<String>,
     source: &'static str,
 }
@@ -150,6 +151,8 @@ pub struct SyncCycleOutcome {
     pub quota: SyncQuota,
     pub new_conflicts: Vec<SyncConflictItem>,
     pub writable_blocked: bool,
+    pub deferred_dirty_pull: bool,
+    pub latest_cursor: i64,
 }
 
 fn parse_note_color(color: &str) -> NoteColor {
@@ -232,6 +235,8 @@ pub async fn run_sync_cycle(
     account_id: &str,
     device_id: &str,
     writable: bool,
+    editing_dirty_notes: &HashSet<String>,
+    skip_push: bool,
 ) -> Result<SyncCycleOutcome, String> {
     // 1. Scan local disk first (aborts if any .md is exclusively locked on Windows)
     let (notes_dir, initial_records) = {
@@ -319,6 +324,7 @@ pub async fn run_sync_cycle(
     let mut ui_events: Vec<RemoteNoteUpdatedEvent> = Vec::new();
     let mut labels_to_close: Vec<String> = Vec::new();
     let mut tabs_to_refresh: HashSet<String> = HashSet::new();
+    let mut deferred_dirty_pull = false;
 
     // 4. Apply pulled changes under AppState.store lock + watcher internal-write suppression
     {
@@ -342,6 +348,16 @@ pub async fn run_sync_cycle(
             }
 
             let bound_local_id = remote_to_local.get(&remote.id).cloned();
+
+            // Active edit buffer guard: if the frontend currently holds unsaved edits for this
+            // note, defer applying the remote update to disk until the local buffer flushes so
+            // subsequent three-way reconciliation / conflict-copy protection runs safely.
+            if let Some(ref lid) = bound_local_id {
+                if editing_dirty_notes.contains(lid) {
+                    deferred_dirty_pull = true;
+                    continue;
+                }
+            }
 
             if remote.deleted_at.is_some() {
                 if let Some(lid) = bound_local_id {
@@ -593,7 +609,9 @@ pub async fn run_sync_cycle(
         crate::tray::emit_tray_refresh(app);
     }
 
-    sync_state.last_cursor = sync_state.last_cursor.max(cursor);
+    if !deferred_dirty_pull {
+        sync_state.last_cursor = sync_state.last_cursor.max(cursor);
+    }
 
     // If subscription is not writable (expired read-only mode), save pulled cursor and stop before Push
     if !writable {
@@ -602,6 +620,20 @@ pub async fn run_sync_cycle(
             quota,
             new_conflicts,
             writable_blocked: true,
+            deferred_dirty_pull,
+            latest_cursor: sync_state.last_cursor,
+        });
+    }
+
+    // Periodic poll during active typing skips Push while still completing Pull above
+    if skip_push {
+        sync_state.save(&notes_dir)?;
+        return Ok(SyncCycleOutcome {
+            quota,
+            new_conflicts,
+            writable_blocked: false,
+            deferred_dirty_pull,
+            latest_cursor: sync_state.last_cursor,
         });
     }
 
@@ -640,6 +672,9 @@ pub async fn run_sync_cycle(
 
     // 5b. Upserts (new local notes or locally modified notes)
     for note in &local_notes {
+        if editing_dirty_notes.contains(&note.meta.id) {
+            continue;
+        }
         if validate_title(&note.meta.title).is_err() {
             continue;
         }
@@ -685,6 +720,8 @@ pub async fn run_sync_cycle(
                     quota,
                     new_conflicts,
                     writable_blocked: true,
+                    deferred_dirty_pull,
+                    latest_cursor: sync_state.last_cursor,
                 });
             }
             Err(err) => return Err(err),
@@ -727,6 +764,7 @@ pub async fn run_sync_cycle(
             let resp = client
                 .post(&push_url)
                 .bearer_auth(access_token)
+                .header("X-Client-Id", device_id)
                 .json(&serde_json::json!({
                     "deviceId": device_id,
                     "operations": chunk,
@@ -758,7 +796,9 @@ pub async fn run_sync_cycle(
                 .json()
                 .await
                 .map_err(|e| format!("解析推送响应失败: {e}"))?;
-            sync_state.last_cursor = sync_state.last_cursor.max(push_res.next_cursor);
+            if !deferred_dirty_pull {
+                sync_state.last_cursor = sync_state.last_cursor.max(push_res.next_cursor);
+            }
 
             for applied in push_res.applied {
                 if applied.deleted_at.is_some() {
@@ -800,6 +840,8 @@ pub async fn run_sync_cycle(
         quota,
         new_conflicts,
         writable_blocked,
+        deferred_dirty_pull,
+        latest_cursor: sync_state.last_cursor,
     })
 }
 
