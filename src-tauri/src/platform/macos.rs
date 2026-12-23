@@ -33,6 +33,18 @@ pub fn hide_native_tooltip_for_owner(_owner_label: &str) {}
 
 pub fn destroy_native_tooltip() {}
 
+pub fn set_window_no_activate(_window: &WebviewWindow, _no_activate: bool) {}
+
+pub fn is_fullscreen_app_active() -> bool {
+    false
+}
+
+pub fn ensure_window_topmost_no_activate(_window: &WebviewWindow) -> bool {
+    false
+}
+
+pub fn ensure_dock_handle_topmost(_app: &AppHandle, _key: &str) {}
+
 pub fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.show();
 }

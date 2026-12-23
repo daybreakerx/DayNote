@@ -659,6 +659,70 @@ pub(crate) fn render_dock_handle_bgra(visual: &DockHandleVisual) -> Vec<u8> {
     buffer
 }
 
+/// Toggles whether a visible top-level window can receive passive OS focus/activation
+/// (used on Windows in Strip docked-hidden mode so minimizing other windows never steals
+/// activation onto the edge strip and falsely expands it).
+pub fn set_window_no_activate(window: &WebviewWindow, no_activate: bool) {
+    #[cfg(target_os = "windows")]
+    windows::set_window_no_activate(window, no_activate);
+
+    #[cfg(target_os = "macos")]
+    macos::set_window_no_activate(window, no_activate);
+
+    #[cfg(target_os = "linux")]
+    linux::set_window_no_activate(window, no_activate);
+}
+
+/// Returns true when a fullscreen application, D3D game, or presentation mode is currently active
+/// so background topmost healing avoids interrupting fullscreen playback.
+pub fn is_fullscreen_app_active() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::is_fullscreen_app_active();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::is_fullscreen_app_active();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::is_fullscreen_app_active();
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Reasserts `HWND_TOPMOST` without activating or stealing focus when a visible window has lost
+/// topmost status or drifted behind non-topmost windows. Returns true if reasserted.
+pub fn ensure_window_topmost_no_activate(window: &WebviewWindow) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::ensure_window_topmost_no_activate(window);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::ensure_window_topmost_no_activate(window);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::ensure_window_topmost_no_activate(window);
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Reasserts `HWND_TOPMOST` without activating on a native Tag-mode edge handle window if needed.
+pub fn ensure_dock_handle_topmost(app: &AppHandle, key: &str) {
+    #[cfg(target_os = "windows")]
+    windows::ensure_dock_handle_topmost(app, key);
+
+    #[cfg(target_os = "macos")]
+    macos::ensure_dock_handle_topmost(app, key);
+
+    #[cfg(target_os = "linux")]
+    linux::ensure_dock_handle_topmost(app, key);
+}
+
 /// Shows a window without activating or stealing keyboard focus where supported.
 pub fn show_window_no_activate(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
