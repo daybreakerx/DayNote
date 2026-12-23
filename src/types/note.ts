@@ -73,6 +73,7 @@ export interface NoteUpdatedPayload {
   noteId: string;
   title: string;
   content?: string;
+  source?: string;
 }
 
 export interface CreateNoteInput {

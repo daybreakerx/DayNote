@@ -37,6 +37,10 @@ import {
   syncBridge,
   trayBridge,
 } from "../lib/bridge";
+import {
+  buildLocalConflictCopyTitle,
+  shouldCreateRemotePullConflictCopy,
+} from "../lib/syncHelpers";
 import { isWin10CssFrame } from "../lib/windowFrame";
 import { preparePastedImage } from "../lib/imagePaste";
 import {
@@ -241,6 +245,9 @@ export function StickyNoteWindow({
   );
   const pendingContentRef = useRef<string | null>(null);
   const pendingContentNoteIdRef = useRef<string | null>(null);
+  const editingDirtyNoteIdRef = useRef<string | null>(null);
+  const hasUnsyncedLocalEditRef = useRef(false);
+  const urgentFlushAfterSaveRef = useRef(false);
   const deletingRef = useRef(false);
   const lastActivitySentRef = useRef(0);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -637,25 +644,18 @@ export function StickyNoteWindow({
     return () => window.cancelAnimationFrame(raf);
   }, [overflowOpen, overflowTabs.length, headerContentWidth, collapsed, topTabLayout]);
 
-  // Close hover-opened overflow and cancel pending hover intent when the window loses focus.
-  useEffect(() => {
-    const onBlur = () => {
-      hoverIntentRef.current?.cancel();
-      if (overflowModeRef.current === "hover") {
-        closeOverflow(false);
-      }
-    };
-    window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, [closeOverflow]);
-
-  // Cleanup overflow timers, safe-triangle listeners and hover sampler on unmount.
+  // Cleanup overflow timers, safe-triangle listeners, hover sampler and dirty state on unmount.
   useEffect(() => {
     return () => {
       clearOverflowCloseTimer();
       clearOverflowTriangle();
       hoverIntentRef.current?.cancel();
       hoverIntentRef.current = null;
+      if (editingDirtyNoteIdRef.current) {
+        const dirtyId = editingDirtyNoteIdRef.current;
+        editingDirtyNoteIdRef.current = null;
+        fireAndForget(syncBridge.setNoteEditingDirty(dirtyId, false));
+      }
     };
   }, [clearOverflowCloseTimer, clearOverflowTriangle]);
 
@@ -670,20 +670,73 @@ export function StickyNoteWindow({
     }, 2500);
   }, []);
 
-  const flushContentSave = useCallback(() => {
+  const flushContentSave = useCallback((flushCloudSync = false) => {
     if (deletingRef.current) return;
+    const hadPendingTimer = saveTimerRef.current !== null;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const pending = pendingContentRef.current;
     const targetNoteId = pendingContentNoteIdRef.current ?? currentNoteIdRef.current;
+    const shouldFlushCloud = flushCloudSync && (hadPendingTimer || hasUnsyncedLocalEditRef.current);
+    if (shouldFlushCloud) {
+      hasUnsyncedLocalEditRef.current = false;
+    }
     if (pending !== null) {
       pendingContentRef.current = null;
       pendingContentNoteIdRef.current = null;
-      fireAndForget(noteBridge.patchNote(targetNoteId, { content: pending }));
+      const shouldUrgent = urgentFlushAfterSaveRef.current || shouldFlushCloud;
+      urgentFlushAfterSaveRef.current = false;
+      fireAndForget(
+        noteBridge.patchNote(targetNoteId, { content: pending }).finally(() => {
+          if (editingDirtyNoteIdRef.current === targetNoteId) {
+            editingDirtyNoteIdRef.current = null;
+            fireAndForget(syncBridge.setNoteEditingDirty(targetNoteId, false));
+          }
+          if (shouldUrgent) {
+            fireAndForget(syncBridge.flushSyncNow());
+          }
+        })
+      );
+    } else if (shouldFlushCloud) {
+      fireAndForget(syncBridge.flushSyncNow());
     }
   }, []);
+
+  // Close hover-opened overflow, cancel hover intent, and flush dirty edits when losing focus.
+  useEffect(() => {
+    const onBlur = () => {
+      hoverIntentRef.current?.cancel();
+      if (overflowModeRef.current === "hover") {
+        closeOverflow(false);
+      }
+      if (saveTimerRef.current !== null || hasUnsyncedLocalEditRef.current) {
+        flushContentSave(true);
+      }
+    };
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [closeOverflow, flushContentSave]);
+
+  // Flush unsaved local buffer immediately when the tray Quit action requests pre-exit flush.
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+    fireAndForget(
+      syncBridge.subscribeFlushBeforeExit(() => {
+        if (!active) return;
+        flushContentSave(false);
+      }).then((fn) => {
+        if (active) unsub = fn;
+        else fn();
+      })
+    );
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [flushContentSave]);
 
   const scheduleContentSave = useCallback(
     (nextContent: string) => {
@@ -702,6 +755,17 @@ export function StickyNoteWindow({
         void noteBridge.notifyNoteActivity(effectiveWindowLabel, true);
       }
 
+      hasUnsyncedLocalEditRef.current = true;
+      if (editingDirtyNoteIdRef.current !== targetNoteId) {
+        if (editingDirtyNoteIdRef.current) {
+          fireAndForget(
+            syncBridge.setNoteEditingDirty(editingDirtyNoteIdRef.current, false)
+          );
+        }
+        editingDirtyNoteIdRef.current = targetNoteId;
+        fireAndForget(syncBridge.setNoteEditingDirty(targetNoteId, true));
+      }
+
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
@@ -711,7 +775,23 @@ export function StickyNoteWindow({
         pendingContentRef.current = null;
         pendingContentNoteIdRef.current = null;
         if (payload !== null) {
-          fireAndForget(noteBridge.patchNote(saveId, { content: payload }));
+          const shouldUrgent = urgentFlushAfterSaveRef.current;
+          urgentFlushAfterSaveRef.current = false;
+          fireAndForget(
+            noteBridge.patchNote(saveId, { content: payload }).finally(() => {
+              if (
+                editingDirtyNoteIdRef.current === saveId &&
+                saveTimerRef.current === null
+              ) {
+                editingDirtyNoteIdRef.current = null;
+                fireAndForget(syncBridge.setNoteEditingDirty(saveId, false));
+              }
+              if (shouldUrgent) {
+                hasUnsyncedLocalEditRef.current = false;
+                fireAndForget(syncBridge.flushSyncNow());
+              }
+            })
+          );
         }
       }, 300);
     },
@@ -785,7 +865,7 @@ export function StickyNoteWindow({
       setMenuOpen(false);
       resetDeleteConfirm();
       if (targetNoteId === currentNoteIdRef.current) return;
-      flushContentSave();
+      flushContentSave(true);
       try {
         const payload = await noteBridge.switchWindowTab(
           effectiveWindowLabel,
@@ -1255,6 +1335,43 @@ export function StickyNoteWindow({
       Promise.resolve(
         noteBridge.subscribeNoteUpdated(note.meta.id, (payload) => {
           if (!mounted) return;
+          if (
+            shouldCreateRemotePullConflictCopy(
+              payload.source,
+              saveTimerRef.current !== null,
+              pendingContentNoteIdRef.current,
+              payload.noteId
+            )
+          ) {
+            // Fallback guard: preserve unsaved local buffer as a conflict copy instead of
+            // overwriting the remote file or silently discarding user input.
+            if (saveTimerRef.current) {
+              clearTimeout(saveTimerRef.current);
+              saveTimerRef.current = null;
+            }
+            const unsavedContent = pendingContentRef.current;
+            pendingContentRef.current = null;
+            pendingContentNoteIdRef.current = null;
+            hasUnsyncedLocalEditRef.current = false;
+            if (editingDirtyNoteIdRef.current === payload.noteId) {
+              editingDirtyNoteIdRef.current = null;
+              fireAndForget(syncBridge.setNoteEditingDirty(payload.noteId, false));
+            }
+            if (unsavedContent !== null) {
+              fireAndForget(
+                noteBridge
+                  .createNote({
+                    title: buildLocalConflictCopyTitle(payload.title),
+                    content: unsavedContent,
+                  })
+                  .catch(() => {
+                    showTitleError("冲突副本保存失败，请及时备份当前内容");
+                  })
+              );
+              showTitleError("检测到云端更新，未保存内容已另存为冲突副本");
+            }
+          }
+
           if (!titleEditingRef.current) {
             setTitleDraft(payload.title);
           }
@@ -1932,6 +2049,7 @@ export function StickyNoteWindow({
           prepared.mimeType,
           prepared.bytes
         );
+        urgentFlushAfterSaveRef.current = true;
         if (prepared.exceedsCloudLimit) {
           const syncSnap = await syncBridge.getSnapshot().catch(() => null);
           if (syncSnap?.loggedIn && syncSnap.syncEnabled) {

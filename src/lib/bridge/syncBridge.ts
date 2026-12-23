@@ -8,6 +8,7 @@ import type {
 
 export const SYNC_CHANGED_EVENT = "daynote://sync-changed";
 export const SETTINGS_SELECT_SECTION_EVENT = "daynote://settings-select-section";
+const APP_FLUSH_BEFORE_EXIT_EVENT = "daynote://flush-before-exit";
 
 const isTauri = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -186,6 +187,18 @@ export const syncBridge = {
     return { ...mockSyncState };
   },
 
+  async flushSyncNow(): Promise<void> {
+    if (isTauri()) {
+      await invoke("flush_cloud_sync_now");
+    }
+  },
+
+  async setNoteEditingDirty(noteId: string, dirty: boolean): Promise<void> {
+    if (isTauri()) {
+      await invoke("set_note_editing_dirty", { noteId, dirty });
+    }
+  },
+
   async dismissPreflight(): Promise<SyncSnapshot> {
     if (isTauri()) {
       return invoke<SyncSnapshot>("dismiss_sync_preflight");
@@ -263,5 +276,14 @@ export const syncBridge = {
     return Promise.resolve(() => {
       mockSectionListeners.delete(callback);
     });
+  },
+
+  subscribeFlushBeforeExit(callback: () => void): Promise<() => void> {
+    if (isTauri()) {
+      return listen(APP_FLUSH_BEFORE_EXIT_EVENT, () => {
+        callback();
+      });
+    }
+    return Promise.resolve(() => {});
   },
 };

@@ -202,6 +202,8 @@ pub fn run() {
             commands::logout_cloud,
             commands::set_cloud_sync_enabled,
             commands::sync_cloud_now,
+            commands::flush_cloud_sync_now,
+            commands::set_note_editing_dirty,
             commands::dismiss_sync_preflight,
             commands::dismiss_sync_conflicts,
             commands::get_mcp_overview,

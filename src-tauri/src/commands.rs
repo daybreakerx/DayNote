@@ -150,7 +150,7 @@ pub fn create_note_and_open_with_options(
                     (note, group)
                 };
                 watcher::mark_internal_write(app);
-                notify_sync_local_change(app);
+                notify_sync_local_urgent_change(app);
                 registry.set_host(&target_label, WindowHost::Group(group.id.clone()));
                 registry.set_group_members(&group.id, group.note_ids.clone());
                 let _ = emit_window_tabs_changed(app, &target_label);
@@ -204,7 +204,7 @@ pub fn create_note_and_open_with_options(
             .map_err(|e| e.to_string())?
     };
     watcher::mark_internal_write(app);
-    notify_sync_local_change(app);
+    notify_sync_local_urgent_change(app);
     let _ = open_note_window(app, &note, auto_focus_title)?;
     tray::emit_tray_refresh(app);
     Ok(note)
@@ -380,7 +380,7 @@ pub async fn rename_note(
             .map_err(|e| e.to_string())?
     };
     watcher::mark_internal_write(&app);
-    notify_sync_local_change(&app);
+    notify_sync_local_urgent_change(&app);
     if let Some(label) = resolve_window_label(&app, &id) {
         let _ = emit_window_tabs_changed(&app, &label);
     }
@@ -401,10 +401,9 @@ pub async fn patch_note(
     let collapsed_changed = patch.collapsed;
     let visible_changed = patch.visible;
     let color_changed = patch.color.is_some();
-    let syncable_changed = patch.content.is_some()
-        || patch.color.is_some()
-        || patch.starred.is_some()
-        || patch.mcp_visible.is_some();
+    let content_changed = patch.content.is_some();
+    let urgent_sync_changed =
+        patch.color.is_some() || patch.starred.is_some() || patch.mcp_visible.is_some();
 
     let (note, hosting_group) = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -452,8 +451,10 @@ pub async fn patch_note(
             tray::emit_tray_refresh(&app);
         }
     }
-    if syncable_changed {
-        notify_sync_local_change(&app);
+    if urgent_sync_changed {
+        notify_sync_local_urgent_change(&app);
+    } else if content_changed {
+        notify_sync_local_content_change(&app);
     }
     Ok(note)
 }
@@ -488,7 +489,7 @@ pub async fn delete_note(
         prev_group
     };
     watcher::mark_internal_write(&app);
-    notify_sync_local_change(&app);
+    notify_sync_local_urgent_change(&app);
 
     if let Some(group) = prev_group {
         let registry = app.state::<WindowRegistry>();
@@ -680,7 +681,7 @@ pub async fn create_tab_in_window(
         };
 
         watcher::mark_internal_write(&app_handle);
-        notify_sync_local_change(&app_handle);
+        notify_sync_local_urgent_change(&app_handle);
         registry.set_host(&label, WindowHost::Group(group.id.clone()));
         registry.set_group_members(&group.id, group.note_ids.clone());
         let payload = emit_window_tabs_changed(&app_handle, &label)?;
@@ -1439,6 +1440,21 @@ pub async fn tray_check_updates(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn tray_quit_app(app: AppHandle) -> Result<(), String> {
     tray::hide_tray_menu(&app);
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        if !sync.begin_exit() {
+            return Ok(());
+        }
+        let _ = app.emit(crate::sync::APP_FLUSH_BEFORE_EXIT_EVENT, ());
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let sync = app_handle.state::<crate::sync::SyncManager>();
+            sync.flush_before_exit(&app_handle, std::time::Duration::from_secs(2))
+                .await;
+            app_handle.exit(0);
+        });
+        return Ok(());
+    }
     app.exit(0);
     Ok(())
 }
@@ -1591,10 +1607,34 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn notify_sync_local_change(app: &AppHandle) {
+fn notify_sync_local_content_change(app: &AppHandle) {
     if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
-        sync.notify_local_change();
+        sync.notify_local_content_change();
     }
+}
+
+fn notify_sync_local_urgent_change(app: &AppHandle) {
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.notify_local_urgent_change();
+    }
+}
+
+#[tauri::command]
+pub async fn flush_cloud_sync_now(
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<(), String> {
+    sync.flush_sync_now();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_note_editing_dirty(
+    sync: State<'_, crate::sync::SyncManager>,
+    note_id: String,
+    dirty: bool,
+) -> Result<(), String> {
+    sync.set_note_editing_dirty(note_id, dirty);
+    Ok(())
 }
 
 #[tauri::command]
