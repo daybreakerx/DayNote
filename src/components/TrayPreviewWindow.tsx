@@ -1,6 +1,7 @@
 import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, trayBridge } from "../lib/bridge";
+import { useI18n } from "../lib/i18n";
 import {
   isWin10CssFrame,
   useWin10TransparentDocument,
@@ -93,6 +94,7 @@ function fireAndForget(result: Promise<unknown> | void): void {
 }
 
 export function TrayPreviewWindow() {
+  const { t } = useI18n();
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
 
@@ -262,7 +264,7 @@ export function TrayPreviewWindow() {
           }}
         />
         <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold leading-tight">
-          {note.title || "无标题"}
+          {note.title || t("common.untitled")}
         </span>
         {timeLabel && (
           <span
@@ -293,7 +295,7 @@ export function TrayPreviewWindow() {
             className="text-[12px] italic leading-[1.6]"
             style={{ color: theme.muted }}
           >
-            （空白便签）
+            {t("preview.emptyNote")}
           </p>
         )}
         <div
@@ -322,7 +324,7 @@ export function TrayPreviewWindow() {
           ) : (
             <ArrowUpRight className="h-[13px] w-[13px] shrink-0" />
           )}
-          <span>{isHidden ? "恢复到桌面" : "置前查看"}</span>
+          <span>{isHidden ? t("preview.restoreToDesktop") : t("preview.bringToFront")}</span>
         </button>
 
         {!isHidden && (
@@ -339,7 +341,7 @@ export function TrayPreviewWindow() {
             }}
           >
             <EyeOff className="h-[13px] w-[13px] shrink-0" />
-            <span>隐藏</span>
+            <span>{t("preview.hide")}</span>
           </button>
         )}
       </footer>

@@ -1,6 +1,7 @@
 import { Check, Copy, ExternalLink, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
+import { useI18n } from "../lib/i18n";
 import { NOTE_THEMES, type Note } from "../types/note";
 import type { McpEndpoints, SyncSnapshot } from "../types/sync";
 
@@ -43,6 +44,7 @@ export function McpSettingsPanel({
   onSyncChange,
   onNavigateAccount,
 }: McpSettingsPanelProps) {
+  const { t } = useI18n();
   const [notes, setNotes] = useState<Note[]>([]);
   const [endpoints, setEndpoints] = useState<McpEndpoints | null>(null);
   const [query, setQuery] = useState("");
@@ -152,17 +154,17 @@ export function McpSettingsPanel({
   if (!sync?.loggedIn) {
     return (
       <div>
-        <div className={GROUP_TITLE_CLASS}>个人云端 MCP</div>
+        <div className={GROUP_TITLE_CLASS}>{t("mcp.cloudGroup")}</div>
         <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
           <div className="flex flex-col gap-3 p-3.5">
             <div className="text-[13px] font-semibold">
-              登录后启用 AI（MCP）接入
+              {t("mcp.signInTitle")}
             </div>
             <p
               className="text-[11.5px] leading-relaxed"
               style={{ color: THEME.muted }}
             >
-              登录 DayNote 账号并开启云同步后，可将便签安全接入 Claude、Cursor、Gemini 等支持 MCP 的 AI 客户端，并在此统一控制哪些便签对 AI 可见。
+              {t("mcp.signInDesc")}
             </p>
             <div>
               <button
@@ -170,7 +172,7 @@ export function McpSettingsPanel({
                 className={PRIMARY_BUTTON_CLASS}
                 onClick={onNavigateAccount}
               >
-                前往「账号」登录
+                {t("mcp.goToAccount")}
               </button>
             </div>
           </div>
@@ -187,26 +189,26 @@ export function McpSettingsPanel({
 
   return (
     <div>
-      <div className={GROUP_TITLE_CLASS}>MCP 接入</div>
+      <div className={GROUP_TITLE_CLASS}>{t("mcp.accessGroup")}</div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div className="flex flex-col gap-3 p-3.5">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-[13px] font-semibold">
-                  启用云端 MCP 网关
+                  {t("mcp.enableGateway")}
                 </span>
                 {isExpired ? (
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    订阅到期不可用
+                    {t("mcp.statusExpired")}
                   </span>
                 ) : sync.mcpEnabled ? (
                   <span className="rounded-full bg-emerald-600/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
-                    运行中
+                    {t("mcp.statusRunning")}
                   </span>
                 ) : (
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    已关闭
+                    {t("mcp.statusOff")}
                   </span>
                 )}
               </div>
@@ -214,14 +216,14 @@ export function McpSettingsPanel({
                 className="mt-0.5 text-[11.5px]"
                 style={{ color: THEME.muted }}
               >
-                允许已授权的 AI 客户端通过 OAuth 2.1 或个人令牌读写你的云端便签
+                {t("mcp.enableDesc")}
               </div>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={sync.mcpEnabled && !isExpired}
-              aria-label="启用云端 MCP 网关"
+              aria-label={t("mcp.enableGateway")}
               disabled={toggleBusy || isExpired}
               onClick={() => void handleToggleMcp()}
               className="relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
@@ -262,7 +264,7 @@ export function McpSettingsPanel({
               <div className="h-px" style={{ backgroundColor: THEME.border }} />
               <div className="flex flex-col gap-2">
                 <div className="text-[11.5px] font-semibold">
-                  MCP 接入端点（Gemini / Claude / Cursor / ChatGPT）
+                  {t("mcp.endpointLabel")}
                 </div>
                 <div
                   className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
@@ -285,7 +287,7 @@ export function McpSettingsPanel({
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
-                    <span>{copiedKey === "standard" ? "已复制" : "复制"}</span>
+                    <span>{copiedKey === "standard" ? t("common.copied") : t("common.copy")}</span>
                   </button>
                 </div>
 
@@ -294,7 +296,7 @@ export function McpSettingsPanel({
                     className="text-[11px] leading-snug"
                     style={{ color: THEME.muted }}
                   >
-                    个人访问令牌、已授权客户端与 AI 调用审计日志可在网页端管理
+                    {t("mcp.webManageHint")}
                   </span>
                   <button
                     type="button"
@@ -305,7 +307,7 @@ export function McpSettingsPanel({
                         .catch(() => {})
                     }
                   >
-                    <span>网页端管理</span>
+                    <span>{t("mcp.webManageBtn")}</span>
                     <ExternalLink className="h-3 w-3" />
                   </button>
                 </div>
@@ -317,9 +319,9 @@ export function McpSettingsPanel({
 
       <div className="mb-1.5 mt-4 flex items-center justify-between px-0.5 text-[11px]">
         <span className="font-semibold tracking-[0.05em] text-[#A79E80]">
-          便签 AI 可见性（允许 {visibleCount} / {notes.length} 篇）
+          {t("mcp.visibilityGroup", { visible: visibleCount, total: notes.length })}
         </span>
-        <span style={{ color: THEME.faint }}>关闭后 AI 无法搜索或读取该便签</span>
+        <span style={{ color: THEME.faint }}>{t("mcp.visibilityHint")}</span>
       </div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div
@@ -332,16 +334,16 @@ export function McpSettingsPanel({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="筛选便签标题…"
+              placeholder={t("mcp.filterPlaceholder")}
               className="min-w-0 flex-1 bg-transparent text-xs text-[#23201A] outline-none placeholder:text-[#A79E80]"
             />
           </label>
           <div className="flex shrink-0 items-center gap-1">
             {(
               [
-                ["all", "全部"],
-                ["visible", "允许"],
-                ["hidden", "隐藏"],
+                ["all", t("mcp.filterAll")],
+                ["visible", t("mcp.filterVisible")],
+                ["hidden", t("mcp.filterHidden")],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -366,7 +368,7 @@ export function McpSettingsPanel({
               className="py-5 text-center text-[11.5px]"
               style={{ color: THEME.faint }}
             >
-              {notes.length === 0 ? "暂无便签" : "没有匹配的便签"}
+              {notes.length === 0 ? t("mcp.noNotes") : t("mcp.noMatchedNotes")}
             </div>
           ) : (
             filteredNotes.map((note) => {
@@ -385,20 +387,20 @@ export function McpSettingsPanel({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[12.5px] font-medium">
-                      {note.meta.title || "无标题"}
+                      {note.meta.title || t("common.untitled")}
                     </div>
                     <div
                       className="text-[10.5px]"
                       style={{ color: THEME.faint }}
                     >
-                      {visible ? "AI 可读写" : "已对 AI 隐藏"}
+                      {visible ? t("mcp.aiReadable") : t("mcp.aiHidden")}
                     </div>
                   </div>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={visible}
-                    aria-label={`允许 AI 访问 ${note.meta.title}`}
+                    aria-label={t("mcp.allowAccessAria", { title: note.meta.title })}
                     onClick={() => void handleToggleNoteMcpVisible(note)}
                     className="relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-full transition"
                     style={{

@@ -190,13 +190,13 @@ impl SyncStateFile {
         let raw = match fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(format!("读取 sync-state.json 失败: {err}")),
+            Err(err) => return Err(format!("{}: {err}", crate::i18n::pick("读取 sync-state.json 失败", "Failed to read sync-state.json"))),
         };
         if raw.trim().is_empty() {
             return Ok(None);
         }
         let parsed: Self =
-            serde_json::from_str(&raw).map_err(|e| format!("解析 sync-state.json 失败: {e}"))?;
+            serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", crate::i18n::pick("解析 sync-state.json 失败", "Failed to parse sync-state.json")))?;
         Ok(Some(parsed))
     }
 
@@ -282,29 +282,60 @@ pub fn run_directory_preflight(notes_dir: &Path) -> SyncPreflightReport {
         if report.has_git_dir {
             names.push(".git/");
         }
-        report.warnings.push(format!(
-            "包含 {} 等隐藏目录，这些目录不会参与云同步",
-            names.join("、")
-        ));
+        let msg = if crate::i18n::is_en() {
+            format!(
+                "Contains hidden directories ({}) which will not be synced to the cloud",
+                names.join(", ")
+            )
+        } else {
+            format!(
+                "包含 {} 等隐藏目录，这些目录不会参与云同步",
+                names.join("、")
+            )
+        };
+        report.warnings.push(msg);
     }
     if report.extra_subdir_count > 3 {
-        report.warnings.push(format!(
-            "包含 {} 个子文件夹，云同步仅同步根目录顶层 Markdown 文件",
-            report.extra_subdir_count
-        ));
+        let msg = if crate::i18n::is_en() {
+            format!(
+                "Contains {} subfolders; cloud sync only syncs top-level Markdown files in the root folder",
+                report.extra_subdir_count
+            )
+        } else {
+            format!(
+                "包含 {} 个子文件夹，云同步仅同步根目录顶层 Markdown 文件",
+                report.extra_subdir_count
+            )
+        };
+        report.warnings.push(msg);
     }
     if report.top_level_md_count > 300 {
-        report.warnings.push(format!(
-            "当前根目录有 {} 篇 Markdown（超过 300 篇建议值），请确认未超出账号配额",
-            report.top_level_md_count
-        ));
+        let msg = if crate::i18n::is_en() {
+            format!(
+                "Root folder contains {} Markdown files (above the recommended 300); please verify your account quota",
+                report.top_level_md_count
+            )
+        } else {
+            format!(
+                "当前根目录有 {} 篇 Markdown（超过 300 篇建议值），请确认未超出账号配额",
+                report.top_level_md_count
+            )
+        };
+        report.warnings.push(msg);
     }
 
     if let Some(provider) = detect_cloud_drive_provider(notes_dir) {
         report.cloud_drive_provider = Some(provider.to_string());
-        report.warnings.push(format!(
-            "当前便签目录位于 {provider} 同步文件夹内，同时开启 DayNote Cloud 云同步可能引发双同步冲突或产生冲突副本。建议将便签目录移至纯本地文件夹。"
-        ));
+        let msg = if crate::i18n::is_en() {
+            format!(
+                "Your notes folder is inside a {provider} sync folder. Enabling DayNote Cloud sync at the same time may cause dual-sync conflicts or duplicate copies. Consider moving your notes to a local-only folder."
+            )
+        } else {
+            format!(
+                "当前便签目录位于 {provider} 同步文件夹内，同时开启 DayNote Cloud 云同步可能引发双同步冲突或产生冲突副本。建议将便签目录移至纯本地文件夹。"
+            )
+        };
+        report.warnings.push(msg);
     }
 
     report.has_warnings = !report.warnings.is_empty();

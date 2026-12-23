@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { noteBridge, updaterBridge } from "../lib/bridge";
+import { useI18n } from "../lib/i18n";
 import {
   isWin10CssFrame,
   useRevealUtilityWindow,
@@ -35,7 +36,7 @@ const THEME = {
 } as const;
 
 const RELEASES_URL = "https://github.com/daybreakerx/DayNote/releases";
-const DEFAULT_RELEASE_NOTES = "本次更新包含功能优化与问题修复。";
+
 
 const INITIAL_STATE: UpdateStatusPayload = {
   status: "idle",
@@ -73,6 +74,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 export function UpdaterWindow() {
+  const { t } = useI18n();
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
   useRevealUtilityWindow(true);
@@ -204,9 +206,9 @@ export function UpdaterWindow() {
             style={{ color: THEME.accent }}
           />
           <div className="space-y-1">
-            <p className="text-sm font-semibold">正在检查新版本…</p>
+            <p className="text-sm font-semibold">{t("updater.checkingTitle")}</p>
             <p className="text-xs" style={{ color: THEME.muted }}>
-              正在连接 GitHub Releases 获取版本信息
+              {t("updater.checkingDesc")}
             </p>
           </div>
         </div>
@@ -228,9 +230,9 @@ export function UpdaterWindow() {
               />
             </div>
             <div className="space-y-1">
-              <p className="text-sm font-semibold">当前已是最新版本</p>
+              <p className="text-sm font-semibold">{t("updater.upToDateTitle")}</p>
               <p className="text-xs" style={{ color: THEME.muted }}>
-                DayNote v{state.currentVersion} 已是最新
+                {t("updater.upToDateDesc", { version: state.currentVersion })}
               </p>
             </div>
           </div>
@@ -241,14 +243,14 @@ export function UpdaterWindow() {
               disabled={pendingAction !== null}
               onClick={() => void runCheck()}
             >
-              重新检查
+              {t("updater.recheck")}
             </button>
             <button
               type="button"
               className={PRIMARY_BUTTON_CLASS}
               onClick={closeWindow}
             >
-              关闭
+              {t("common.close")}
             </button>
           </div>
         </>
@@ -267,9 +269,9 @@ export function UpdaterWindow() {
               <Store className="h-6 w-6" style={{ color: THEME.accent }} />
             </div>
             <div className="space-y-1">
-              <p className="text-sm font-semibold">由 Microsoft Store 管理更新</p>
+              <p className="text-sm font-semibold">{t("updater.msixTitle")}</p>
               <p className="text-xs leading-relaxed" style={{ color: THEME.muted }}>
-                当前版本（v{state.currentVersion}）通过微软商店安装，新版本审核通过后将由系统自动更新，也可在商店页手动检查。
+                {t("updater.msixDesc", { version: state.currentVersion })}
               </p>
             </div>
           </div>
@@ -279,14 +281,14 @@ export function UpdaterWindow() {
               className={SECONDARY_BUTTON_CLASS}
               onClick={closeWindow}
             >
-              关闭
+              {t("common.close")}
             </button>
             <button
               type="button"
               className={PRIMARY_BUTTON_CLASS}
               onClick={() => void updaterBridge.openStorePage()}
             >
-              打开 Microsoft Store
+              {t("updater.openStore")}
             </button>
           </div>
         </>
@@ -299,13 +301,13 @@ export function UpdaterWindow() {
       const releaseNotes =
         state.body && state.body.trim().length > 0
           ? state.body
-          : DEFAULT_RELEASE_NOTES;
+          : t("updater.defaultNotes");
       content = (
         <>
           <div className="shrink-0 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="text-[15px] font-semibold tracking-tight">
-                发现新版本
+                {t("updater.availableTitle")}
               </h1>
               <span
                 className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
@@ -319,7 +321,7 @@ export function UpdaterWindow() {
             </div>
             {releaseDate && (
               <p className="text-[11px]" style={{ color: THEME.muted }}>
-                发布日期 {releaseDate}
+                {t("updater.releaseDate", { date: releaseDate })}
               </p>
             )}
           </div>
@@ -338,7 +340,7 @@ export function UpdaterWindow() {
               className={SECONDARY_BUTTON_CLASS}
               onClick={closeWindow}
             >
-              稍后再说
+              {t("updater.later")}
             </button>
             <button
               type="button"
@@ -346,7 +348,7 @@ export function UpdaterWindow() {
               disabled={pendingAction !== null}
               onClick={() => void handleInstall()}
             >
-              立即更新并重启
+              {t("updater.installNow")}
             </button>
           </div>
         </>
@@ -364,8 +366,8 @@ export function UpdaterWindow() {
           )
         : null;
       const progressText = hasTotal
-        ? `已下载 ${formatMegabytes(state.downloaded)} / ${formatMegabytes(total)}`
-        : `已下载 ${formatMegabytes(state.downloaded)}`;
+        ? t("updater.downloadedTotal", { downloaded: formatMegabytes(state.downloaded), total: formatMegabytes(total) })
+        : t("updater.downloadedOnly", { downloaded: formatMegabytes(state.downloaded) });
       content = (
         <div className="flex min-h-0 flex-1 flex-col justify-center gap-3">
           <div className="flex items-center gap-2">
@@ -373,7 +375,7 @@ export function UpdaterWindow() {
               className="h-4 w-4 shrink-0"
               style={{ color: THEME.accent }}
             />
-            <h1 className="text-sm font-semibold">正在下载更新…</h1>
+            <h1 className="text-sm font-semibold">{t("updater.downloadingTitle")}</h1>
           </div>
           <div className="space-y-1.5">
             <div
@@ -392,7 +394,7 @@ export function UpdaterWindow() {
             </div>
             <div
               role="progressbar"
-              aria-label="正在下载更新"
+              aria-label={t("updater.downloadingAria")}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={percent ?? undefined}
@@ -429,7 +431,7 @@ export function UpdaterWindow() {
             className="text-xs leading-relaxed"
             style={{ color: THEME.muted }}
           >
-            下载完成后将自动安装并重启，本地便签数据不会丢失
+            {t("updater.downloadingHint")}
           </p>
         </div>
       );
@@ -444,9 +446,9 @@ export function UpdaterWindow() {
             style={{ color: THEME.accent }}
           />
           <div className="space-y-1">
-            <p className="text-sm font-semibold">正在安装更新…</p>
+            <p className="text-sm font-semibold">{t("updater.installingTitle")}</p>
             <p className="text-xs" style={{ color: THEME.muted }}>
-              DayNote 将在安装完成后自动重启
+              {t("updater.installingDesc")}
             </p>
           </div>
         </div>
@@ -467,7 +469,7 @@ export function UpdaterWindow() {
                 style={{ color: THEME.accent }}
               />
             </div>
-            <p className="text-sm font-semibold">检查更新失败</p>
+            <p className="text-sm font-semibold">{t("updater.errorTitle")}</p>
             <div
               className={`max-h-20 w-full whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 text-left text-[11px] leading-relaxed ${SCROLLABLE_CLASS}`}
               style={{
@@ -485,7 +487,7 @@ export function UpdaterWindow() {
               className={SECONDARY_BUTTON_CLASS}
               onClick={() => void noteBridge.openExternalUrl(RELEASES_URL)}
             >
-              前往 Releases 页面
+              {t("updater.openReleases")}
             </button>
             <button
               type="button"
@@ -493,7 +495,7 @@ export function UpdaterWindow() {
               disabled={pendingAction !== null}
               onClick={() => void runCheck()}
             >
-              重试
+              {t("common.retry")}
             </button>
           </div>
         </>
@@ -543,7 +545,7 @@ export function UpdaterWindow() {
             data-tauri-drag-region
             className="truncate text-[13px] font-semibold tracking-tight"
           >
-            DayNote 更新
+            {t("updater.windowTitle")}
           </span>
           <span
             data-tauri-drag-region
@@ -556,10 +558,10 @@ export function UpdaterWindow() {
             v{state.currentVersion}
           </span>
         </div>
-        <Tooltip content="关闭" align="end" disabled={isLocked}>
+        <Tooltip content={t("common.close")} align="end" disabled={isLocked}>
           <button
             type="button"
-            aria-label="关闭"
+            aria-label={t("common.close")}
             disabled={isLocked}
             onClick={closeWindow}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition enabled:hover:bg-black/10 disabled:cursor-not-allowed disabled:opacity-35"

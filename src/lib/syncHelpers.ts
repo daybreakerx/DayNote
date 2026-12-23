@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getLocale, translate, type ResolvedLocale } from "./i18n";
 
 /** Minimum sync duration before rendering an active spinning indicator (ms). */
 export const SYNC_SPINNER_DELAY_MS = 700;
@@ -56,7 +57,8 @@ export function shouldCreateRemotePullConflictCopy(
 export function buildLocalConflictCopyTitle(
   baseTitle: string,
   existingTitles: Iterable<string> = [],
-  now: Date = new Date()
+  now: Date = new Date(),
+  locale: ResolvedLocale = getLocale()
 ): string {
   const existingLower = new Set(
     Array.from(existingTitles, (title) => title.toLowerCase())
@@ -65,20 +67,23 @@ export function buildLocalConflictCopyTitle(
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(
     now.getDate()
   )} ${pad(now.getHours())}${pad(now.getMinutes())}`;
-  const prefix = Array.from(baseTitle.trim() || "未命名便签")
+  const untitled = translate(locale, "sync.untitledNote");
+  const conflictLabel = translate(locale, "sync.localEditConflict");
+  const conflictPrefix = translate(locale, "sync.noteConflictPrefix");
+  const prefix = Array.from(baseTitle.trim() || untitled)
     .slice(0, 80)
     .join("");
   const isUsable = (candidate: string) =>
     Array.from(candidate).length <= 120 &&
     !existingLower.has(candidate.toLowerCase());
 
-  const baseCandidate = `${prefix} (本地编辑冲突 ${stamp})`;
+  const baseCandidate = `${prefix} (${conflictLabel} ${stamp})`;
   if (isUsable(baseCandidate)) return baseCandidate;
   for (let n = 2; n <= 99; n++) {
-    const numbered = `${prefix} (本地编辑冲突 ${stamp} ${n})`;
+    const numbered = `${prefix} (${conflictLabel} ${stamp} ${n})`;
     if (isUsable(numbered)) return numbered;
   }
-  const fallback = `便签冲突-${now.getTime().toString(36)}-${Math.random()
+  const fallback = `${conflictPrefix}-${now.getTime().toString(36)}-${Math.random()
     .toString(36)
     .slice(2, 8)}`;
   return fallback;

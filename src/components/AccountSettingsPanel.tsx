@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
+import { useI18n, type TranslationKey, type TranslationParams } from "../lib/i18n";
 import { useDelayedSyncing } from "../lib/syncHelpers";
 import type { CloudRegion, SyncSnapshot } from "../types/sync";
 import { Tooltip } from "./Tooltip";
@@ -57,13 +58,16 @@ function formatDateOnly(iso: string | undefined): string {
   ).padStart(2, "0")}`;
 }
 
-function formatSyncTime(iso: string | null): string {
+function formatSyncTime(
+  iso: string | null,
+  t: (key: TranslationKey, params?: TranslationParams) => string
+): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 60) return t("account.justNow");
+  if (diffSec < 3600) return t("account.minutesAgo", { count: Math.floor(diffSec / 60) });
   return `${String(d.getHours()).padStart(2, "0")}:${String(
     d.getMinutes()
   ).padStart(2, "0")}`;
@@ -80,18 +84,22 @@ function formatDateTime(iso: string | null | undefined): string {
   )}:${pad(d.getMinutes())}`;
 }
 
-function planLabel(planCode: string | undefined, status: string | undefined): string {
-  if (status === "expired") return "订阅已到期";
-  if (status === "trial") return "7 天试用";
-  if (status === "past_due") return "宽限期";
+function planLabel(
+  planCode: string | undefined,
+  status: string | undefined,
+  t: (key: TranslationKey, params?: TranslationParams) => string
+): string {
+  if (status === "expired") return t("account.plan.expired");
+  if (status === "trial") return t("account.plan.trial");
+  if (status === "past_due") return t("account.plan.pastDue");
   switch (planCode) {
     case "pro_monthly":
-      return "Pro 月付";
+      return t("account.plan.monthly");
     case "pro_quarterly":
-      return "Pro 季付";
+      return t("account.plan.quarterly");
     case "pro_yearly":
     case "pro_yearly_earlybird":
-      return "Pro 年付";
+      return t("account.plan.yearly");
     default:
       return "Pro";
   }
@@ -108,6 +116,7 @@ export function AccountSettingsPanel({
   onSyncChange,
   onNavigateGeneral,
 }: AccountSettingsPanelProps) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -126,7 +135,7 @@ export function AccountSettingsPanel({
         className="flex h-40 items-center justify-center text-xs"
         style={{ color: THEME.muted }}
       >
-        正在加载账号状态…
+        {t("account.loading")}
       </div>
     );
   }
@@ -158,23 +167,23 @@ export function AccountSettingsPanel({
 
     return (
       <div>
-        <div className={GROUP_TITLE_CLASS}>DayNote 账号</div>
+        <div className={GROUP_TITLE_CLASS}>{t("account.groupTitle")}</div>
         <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
           <div className="flex flex-col gap-3 p-3.5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="text-[13px] font-semibold">
-                  当前处于纯本地离线模式
+                  {t("account.offlineTitle")}
                 </div>
                 <p
                   className="mt-1 text-[11.5px] leading-relaxed"
                   style={{ color: THEME.muted }}
                 >
-                  所有便签均以纯净 Markdown 保存在本地目录，未登录时不发起任何网络请求。登录后可开启多端增量同步、Web 工作台与个人云端 MCP。
+                  {t("account.offlineDesc")}
                 </p>
               </div>
               <span className="shrink-0 rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                离线
+                {t("account.offlineBadge")}
               </span>
             </div>
 
@@ -182,7 +191,7 @@ export function AccountSettingsPanel({
 
             <div>
               <div className="mb-1.5 text-[12px] font-semibold">
-                服务区（登录前可切换）
+                {t("account.regionLabel")}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -196,7 +205,7 @@ export function AccountSettingsPanel({
                   }`}
                 >
                   <span className="text-[12px] font-semibold">
-                    中国大陆 (CN)
+                    {t("account.regionCn")}
                   </span>
                   <span
                     className="truncate font-mono text-[10.5px]"
@@ -218,7 +227,7 @@ export function AccountSettingsPanel({
                   }`}
                 >
                   <span className="text-[12px] font-semibold">
-                    海外 (Global)
+                    {t("account.regionGlobal")}
                   </span>
                   <span
                     className="truncate font-mono text-[10.5px]"
@@ -243,14 +252,14 @@ export function AccountSettingsPanel({
               >
                 <span className="flex items-center gap-2">
                   <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                  <span>已在系统浏览器打开登录页，等待授权回调…</span>
+                  <span>{t("account.waitingBrowser")}</span>
                 </span>
                 <button
                   type="button"
                   className={GHOST_BUTTON_CLASS}
                   onClick={() => void runAction(() => syncBridge.cancelLogin())}
                 >
-                  取消
+                  {t("common.cancel")}
                 </button>
               </div>
             ) : (
@@ -262,10 +271,10 @@ export function AccountSettingsPanel({
                   onClick={() => void runAction(() => syncBridge.startLogin())}
                 >
                   <Cloud className="h-3.5 w-3.5" />
-                  <span>登录 DayNote 账号</span>
+                  <span>{t("account.signIn")}</span>
                 </button>
                 <span className="text-[11px]" style={{ color: THEME.faint }}>
-                  将通过系统浏览器安全授权（PKCE）
+                  {t("account.pkceHint")}
                 </span>
               </div>
             )}
@@ -285,13 +294,13 @@ export function AccountSettingsPanel({
           </div>
         </section>
 
-        <div className={GROUP_TITLE_CLASS}>云同步</div>
+        <div className={GROUP_TITLE_CLASS}>{t("account.syncGroupTitle")}</div>
         <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
           <div
             className="p-3.5 text-[11.5px] leading-relaxed"
             style={{ color: THEME.muted }}
           >
-            登录后可开启当前目录的单目录增量云同步，支持剪贴板图片自动 WebP 压缩去重与离线冲突副本保护。
+            {t("account.syncOfflineDesc")}
           </div>
         </section>
       </div>
@@ -315,7 +324,7 @@ export function AccountSettingsPanel({
   const isDeletionPending =
     sync.deletionPending || sync.status === "deletion_pending";
   const deletionScheduledLabel = formatDateTime(sync.deletionScheduledAt);
-  const accountTitle = sync.displayName || sync.email || sync.accountId || "DayNote 账号";
+  const accountTitle = sync.displayName || sync.email || sync.accountId || t("account.defaultName");
 
   const noteCount = sync.quota?.noteCount ?? 0;
   const noteQuota = sync.quota?.noteQuotaCount ?? sync.subscription?.noteQuotaCount ?? 2000;
@@ -328,7 +337,7 @@ export function AccountSettingsPanel({
 
   return (
     <div>
-      <div className={GROUP_TITLE_CLASS}>账号与订阅</div>
+      <div className={GROUP_TITLE_CLASS}>{t("account.accountAndSub")}</div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div className="flex flex-col gap-3 p-3.5">
           {isDeletionPending && (
@@ -343,15 +352,15 @@ export function AccountSettingsPanel({
               <div className="flex items-start gap-1.5">
                 <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <div>
-                  <strong>该账号已申请注销，正处于 7 天冷静期。</strong>{" "}
-                  云同步已暂停，本地 <code>.md</code> 文件不受影响。
+                  <strong>{t("account.deletionTitle")}</strong>{" "}
+                  {t("account.deletionDesc")}
                   {deletionScheduledLabel && (
                     <>
                       {" "}
-                      计划清除时间：<strong>{deletionScheduledLabel}</strong>。
+                      {t("account.deletionScheduled")}<strong>{deletionScheduledLabel}</strong>
                     </>
                   )}{" "}
-                  到期后账号与云端数据将被永久删除。
+                  {t("account.deletionPermanent")}
                 </div>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -360,7 +369,7 @@ export function AccountSettingsPanel({
                   className={`${PRIMARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
                   onClick={() => handleOpenExternal("/?tab=account")}
                 >
-                  <span>前往网页端撤销注销</span>
+                  <span>{t("account.cancelDeletionWeb")}</span>
                   <ExternalLink className="h-3 w-3" />
                 </button>
                 <button
@@ -368,7 +377,7 @@ export function AccountSettingsPanel({
                   className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
                   onClick={() => handleOpenExternal("/?tab=account")}
                 >
-                  <span>导出数据</span>
+                  <span>{t("account.exportData")}</span>
                   <ExternalLink className="h-3 w-3" />
                 </button>
                 <button
@@ -377,7 +386,7 @@ export function AccountSettingsPanel({
                   disabled={busy || isSyncing}
                   onClick={() => void runAction(() => syncBridge.syncNow())}
                 >
-                  已撤销？重新检查
+                  {t("account.recheckAfterCancel")}
                 </button>
               </div>
             </div>
@@ -408,7 +417,7 @@ export function AccountSettingsPanel({
                       : "bg-emerald-600/10 text-emerald-700"
                   }`}
                 >
-                  {planLabel(sync.subscription?.planCode, sync.subscription?.status)}
+                  {planLabel(sync.subscription?.planCode, sync.subscription?.status, t)}
                 </span>
               </div>
               <Tooltip
@@ -429,24 +438,24 @@ export function AccountSettingsPanel({
                 className="mt-0.5 text-[11px]"
                 style={{ color: THEME.muted }}
               >
-                服务区：{sync.region === "cn" ? "中国大陆 (CN)" : "海外 (Global)"}
+                {t("account.regionPrefix", { region: sync.region === "cn" ? t("account.regionCn") : t("account.regionGlobal") })}
                 {sync.subscription?.currentPeriodEnd && (
                   <>
                     {" · "}
-                    {isExpired ? "已于 " : "有效期至 "}
-                    {formatDateOnly(sync.subscription.currentPeriodEnd)}
-                    {isExpired ? " 到期" : ""}
+                    {isExpired
+                      ? t("account.expiredAt", { date: formatDateOnly(sync.subscription.currentPeriodEnd) })
+                      : t("account.validUntil", { date: formatDateOnly(sync.subscription.currentPeriodEnd) })}
                   </>
                 )}
               </div>
             </div>
-            <Tooltip content="管理账号 / 修改头像与安全设置" align="end">
+            <Tooltip content={t("account.manageTooltip")} align="end">
               <button
                 type="button"
                 className={SECONDARY_BUTTON_CLASS}
                 onClick={() => handleOpenExternal("/?tab=account")}
               >
-                <span>管理账号</span>
+                <span>{t("account.manage")}</span>
                 <ExternalLink className="h-3 w-3" />
               </button>
             </Tooltip>
@@ -455,7 +464,7 @@ export function AccountSettingsPanel({
               className={SECONDARY_BUTTON_CLASS}
               onClick={() => handleOpenExternal("/")}
             >
-              <span>网页端</span>
+              <span>{t("account.web")}</span>
               <ExternalLink className="h-3 w-3" />
             </button>
             <button
@@ -464,7 +473,7 @@ export function AccountSettingsPanel({
               className={`${GHOST_BUTTON_CLASS} hover:!bg-red-500/10 hover:!text-red-600`}
               onClick={() => void runAction(() => syncBridge.logout())}
             >
-              退出
+              {t("account.signOut")}
             </button>
           </div>
 
@@ -478,15 +487,15 @@ export function AccountSettingsPanel({
               }}
             >
               <div>
-                <strong>订阅已到期，已自动降级为纯本地离线保存。</strong>{" "}
-                本地 <code>.md</code> 文件与同步基线均完整保留；续费后将无缝恢复增量同步。
+                <strong>{t("account.expiredBannerTitle")}</strong>{" "}
+                {t("account.expiredBannerDesc")}
               </div>
               <button
                 type="button"
                 className={`${PRIMARY_BUTTON_CLASS} mt-2 h-6 px-2.5 text-[11px]`}
                 onClick={() => handleOpenExternal("/?tab=billing")}
               >
-                <span>前往网页端续费</span>
+                <span>{t("account.renewWeb")}</span>
                 <ExternalLink className="h-3 w-3" />
               </button>
             </div>
@@ -494,38 +503,38 @@ export function AccountSettingsPanel({
         </div>
       </section>
 
-      <div className={GROUP_TITLE_CLASS}>云同步</div>
+      <div className={GROUP_TITLE_CLASS}>{t("account.syncGroupTitle")}</div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div className="flex flex-col gap-3 p-3.5">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13px] font-semibold">自动云同步</span>
+                <span className="text-[13px] font-semibold">{t("account.autoSync")}</span>
                 {isDeletionPending ? (
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    已暂停（注销冷静期）
+                    {t("account.status.pausedDeletion")}
                   </span>
                 ) : isExpired ? (
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    已暂停（本地离线）
+                    {t("account.status.pausedOffline")}
                   </span>
                 ) : showSyncSpinner ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
                     <RefreshCw className="h-2.5 w-2.5 animate-spin" />
-                    同步中
+                    {t("account.status.syncing")}
                   </span>
                 ) : sync.conflicts.length > 0 ? (
                   <span className="rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
-                    已同步 · {sync.conflicts.length} 项冲突
+                    {t("account.status.syncedWithConflicts", { count: sync.conflicts.length })}
                   </span>
                 ) : sync.syncEnabled ? (
                   <span className="rounded-full bg-emerald-600/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
-                    已同步
-                    {sync.lastSyncedAt ? ` · ${formatSyncTime(sync.lastSyncedAt)}` : ""}
+                    {t("account.status.synced")}
+                    {sync.lastSyncedAt ? ` · ${formatSyncTime(sync.lastSyncedAt, t)}` : ""}
                   </span>
                 ) : (
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    已暂停
+                    {t("account.status.paused")}
                   </span>
                 )}
               </div>
@@ -533,7 +542,7 @@ export function AccountSettingsPanel({
                 className="mt-0.5 text-[11px]"
                 style={{ color: THEME.muted }}
               >
-                仅同步当前数据目录顶层 <code>*.md</code> 与引用图片
+                {t("account.syncScopeDesc")}
               </div>
             </div>
 
@@ -550,10 +559,10 @@ export function AccountSettingsPanel({
                   />
                   <span>
                     {isSyncing
-                      ? "同步中…"
+                      ? t("account.syncingBtn")
                       : isDeletionPending
-                        ? "重新检查"
-                        : "立即同步"}
+                        ? t("account.recheckBtn")
+                        : t("account.syncNowBtn")}
                   </span>
                 </button>
               )}
@@ -563,7 +572,7 @@ export function AccountSettingsPanel({
                 aria-checked={
                   sync.syncEnabled && !isExpired && !isDeletionPending
                 }
-                aria-label="自动云同步"
+                aria-label={t("account.autoSync")}
                 disabled={busy || isExpired || isDeletionPending}
                 onClick={() =>
                   void runAction(() =>
@@ -603,11 +612,11 @@ export function AccountSettingsPanel({
               <div className="flex items-start justify-between gap-2">
                 <span className="flex items-center gap-1.5 font-semibold">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  <span>当前目录包含不会同步的内容</span>
+                  <span>{t("account.preflightTitle")}</span>
                 </span>
                 <button
                   type="button"
-                  aria-label="关闭提醒"
+                  aria-label={t("account.dismissNotice")}
                   className="grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-black/10"
                   onClick={() =>
                     void runAction(() => syncBridge.dismissPreflight())
@@ -627,7 +636,7 @@ export function AccountSettingsPanel({
                   className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
                   onClick={onNavigateGeneral}
                 >
-                  前往「常规」切换目录
+                  {t("account.goToGeneral")}
                 </button>
                 <button
                   type="button"
@@ -636,7 +645,7 @@ export function AccountSettingsPanel({
                     void runAction(() => syncBridge.dismissPreflight())
                   }
                 >
-                  知道了
+                  {t("common.gotIt")}
                 </button>
               </div>
             </div>
@@ -655,7 +664,7 @@ export function AccountSettingsPanel({
                 <span className="flex items-center gap-1.5 font-semibold">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   <span>
-                    已保留 {sync.conflicts.length} 个冲突副本，未覆盖本地内容
+                    {t("account.conflictsSummary", { count: sync.conflicts.length })}
                   </span>
                 </span>
                 <button
@@ -665,7 +674,7 @@ export function AccountSettingsPanel({
                     void runAction(() => syncBridge.dismissConflicts())
                   }
                 >
-                  知道了
+                  {t("common.gotIt")}
                 </button>
               </div>
               <div className="mt-1 space-y-0.5 font-mono text-[11px]">
@@ -696,9 +705,9 @@ export function AccountSettingsPanel({
           <div className="grid grid-cols-2 gap-3.5">
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between text-[11.5px]">
-                <span style={{ color: THEME.muted }}>纯文本便签</span>
+                <span style={{ color: THEME.muted }}>{t("account.quotaNotes")}</span>
                 <span className="font-semibold tabular-nums">
-                  {noteCount} / {noteQuota} 篇
+                  {t("account.quotaNotesValue", { used: noteCount, total: noteQuota })}
                 </span>
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-[#503E14]/10">
@@ -711,7 +720,7 @@ export function AccountSettingsPanel({
 
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between text-[11.5px]">
-                <span style={{ color: THEME.muted }}>图片附件空间</span>
+                <span style={{ color: THEME.muted }}>{t("account.quotaAssets")}</span>
                 <span className="font-semibold tabular-nums">
                   {formatBytes(storageUsed)} / {formatBytes(storageQuota)}
                 </span>
