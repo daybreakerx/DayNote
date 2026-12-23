@@ -42,8 +42,11 @@ const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
 const SWP_SHOWWINDOW: u32 = 0x0040;
+const SWP_NOOWNERZORDER: u32 = 0x0200;
 const HWND_TOPMOST: Hwnd = -1isize as Hwnd;
 const GWL_EXSTYLE: i32 = -20;
 const GW_HWNDPREV: u32 = 3;
@@ -1179,11 +1182,14 @@ unsafe fn ensure_hwnd_topmost_no_activate(hwnd: Hwnd) -> bool {
         0,
         0,
         0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
     );
     true
 }
 
+/// Toggles `WS_EX_NOACTIVATE` on a top-level window and flushes the frame cache.
+/// Callers must NOT hold `DockManager`'s mutex while calling this (cross-thread `SetWindowPos`
+/// synchronously messages the window's UI thread).
 pub fn set_window_no_activate(window: &WebviewWindow, no_activate: bool) {
     let Ok(hwnd) = window.hwnd() else {
         return;
@@ -1201,6 +1207,20 @@ pub fn set_window_no_activate(window: &WebviewWindow, no_activate: bool) {
         };
         if desired != current {
             set_window_ex_style(hwnd.0, desired);
+            SetWindowPos(
+                hwnd.0,
+                ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOZORDER
+                    | SWP_NOACTIVATE
+                    | SWP_NOOWNERZORDER
+                    | SWP_FRAMECHANGED,
+            );
         }
     }
 }
@@ -1217,6 +1237,8 @@ pub fn is_fullscreen_app_active() -> bool {
     )
 }
 
+/// Reasserts `HWND_TOPMOST` without activating. Callers must NOT hold `DockManager`'s mutex
+/// while calling this (cross-thread `SetWindowPos` synchronously messages the UI thread).
 pub fn ensure_window_topmost_no_activate(window: &WebviewWindow) -> bool {
     let Ok(hwnd) = window.hwnd() else {
         return false;

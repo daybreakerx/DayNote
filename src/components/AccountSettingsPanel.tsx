@@ -415,10 +415,10 @@ export function AccountSettingsPanel({
                 content={sync.accountId ?? ""}
                 disabled={!sync.accountId}
                 align="start"
-                wrapperClassName="mt-0.5 max-w-full"
+                wrapperClassName="mt-0.5 max-w-full min-w-0"
               >
                 <span
-                  className="block truncate text-[11px]"
+                  className="block min-w-0 max-w-full truncate text-[11px]"
                   style={{ color: THEME.muted }}
                 >
                   {sync.email ? `${sync.email} · ` : ""}
