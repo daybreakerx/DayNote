@@ -37,6 +37,11 @@ import {
   syncBridge,
   trayBridge,
 } from "../lib/bridge";
+import {
+  buildLocalConflictCopyTitle,
+  shouldCreateRemotePullConflictCopy,
+} from "../lib/syncHelpers";
+import { NoteContentSaver } from "../lib/noteContentSaver";
 import { isWin10CssFrame } from "../lib/windowFrame";
 import { preparePastedImage } from "../lib/imagePaste";
 import {
@@ -234,13 +239,29 @@ export function StickyNoteWindow({
 
   const windowRootRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
-  const pendingContentRef = useRef<string | null>(null);
-  const pendingContentNoteIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const noticeRef = useRef<(message: string) => void>(() => {});
+  const contentSaverRef = useRef<NoteContentSaver | null>(null);
+  if (!contentSaverRef.current) {
+    contentSaverRef.current = new NoteContentSaver({
+      writeContent: (noteId, content, saveSeq) =>
+        noteBridge.patchNote(noteId, { content }, saveSeq),
+      setEditingDirty: (noteId, dirty) =>
+        syncBridge.setNoteEditingDirty(noteId, dirty),
+      flushCloudSync: () => {
+        void syncBridge.flushSyncNow().catch(() => {});
+      },
+      onSaveError: (_noteId, error) => {
+        noticeRef.current(`本地保存失败：${getErrorMessage(error)}`);
+      },
+    });
+  }
+  const contentSaver = contentSaverRef.current;
+  const urgentFlushAfterSaveRef = useRef(false);
   const deletingRef = useRef(false);
   const lastActivitySentRef = useRef(0);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -637,18 +658,6 @@ export function StickyNoteWindow({
     return () => window.cancelAnimationFrame(raf);
   }, [overflowOpen, overflowTabs.length, headerContentWidth, collapsed, topTabLayout]);
 
-  // Close hover-opened overflow and cancel pending hover intent when the window loses focus.
-  useEffect(() => {
-    const onBlur = () => {
-      hoverIntentRef.current?.cancel();
-      if (overflowModeRef.current === "hover") {
-        closeOverflow(false);
-      }
-    };
-    window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, [closeOverflow]);
-
   // Cleanup overflow timers, safe-triangle listeners and hover sampler on unmount.
   useEffect(() => {
     return () => {
@@ -670,20 +679,49 @@ export function StickyNoteWindow({
     }, 2500);
   }, []);
 
-  const flushContentSave = useCallback(() => {
-    if (deletingRef.current) return;
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const pending = pendingContentRef.current;
-    const targetNoteId = pendingContentNoteIdRef.current ?? currentNoteIdRef.current;
-    if (pending !== null) {
-      pendingContentRef.current = null;
-      pendingContentNoteIdRef.current = null;
-      fireAndForget(noteBridge.patchNote(targetNoteId, { content: pending }));
-    }
-  }, []);
+  noticeRef.current = (message: string) => {
+    if (mountedRef.current) showTitleError(message);
+  };
+
+  const flushContentSave = useCallback(
+    (flushCloudSync = false): Promise<boolean> => {
+      if (deletingRef.current) return Promise.resolve(true);
+      return contentSaver.flushAll(flushCloudSync);
+    },
+    [contentSaver]
+  );
+
+  // Close hover-opened overflow, cancel hover intent, and flush dirty edits when losing focus.
+  useEffect(() => {
+    const onBlur = () => {
+      hoverIntentRef.current?.cancel();
+      if (overflowModeRef.current === "hover") {
+        closeOverflow(false);
+      }
+      void flushContentSave(true);
+    };
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [closeOverflow, flushContentSave]);
+
+  // Flush unsaved local buffer immediately when the tray Quit action requests pre-exit flush.
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+    fireAndForget(
+      syncBridge.subscribeFlushBeforeExit(() => {
+        if (!active) return;
+        void flushContentSave(true);
+      }).then((fn) => {
+        if (active) unsub = fn;
+        else fn();
+      })
+    );
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [flushContentSave]);
 
   const scheduleContentSave = useCallback(
     (nextContent: string) => {
@@ -691,8 +729,6 @@ export function StickyNoteWindow({
       setNote((prev) =>
         prev.meta.id === targetNoteId ? { ...prev, content: nextContent } : prev
       );
-      pendingContentRef.current = nextContent;
-      pendingContentNoteIdRef.current = targetNoteId;
       lastTypingAtRef.current = Date.now();
 
       // Throttle typing heartbeat to DockManager so active typing never auto-hides the window
@@ -702,20 +738,11 @@ export function StickyNoteWindow({
         void noteBridge.notifyNoteActivity(effectiveWindowLabel, true);
       }
 
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => {
-        saveTimerRef.current = null;
-        if (deletingRef.current) return;
-        const payload = pendingContentRef.current;
-        const saveId = pendingContentNoteIdRef.current ?? targetNoteId;
-        pendingContentRef.current = null;
-        pendingContentNoteIdRef.current = null;
-        if (payload !== null) {
-          fireAndForget(noteBridge.patchNote(saveId, { content: payload }));
-        }
-      }, 300);
+      const urgentCloud = urgentFlushAfterSaveRef.current;
+      urgentFlushAfterSaveRef.current = false;
+      contentSaver.schedule(targetNoteId, nextContent, { urgentCloud });
     },
-    [effectiveWindowLabel]
+    [contentSaver, effectiveWindowLabel]
   );
 
   const applyWindowTabsPayload = useCallback(
@@ -754,16 +781,14 @@ export function StickyNoteWindow({
       setNote((prev) => {
         const same = prev.meta.id === payload.activeNote.meta.id;
         const preserveLocal =
-          same &&
-          pendingContentRef.current !== null &&
-          pendingContentNoteIdRef.current === prev.meta.id;
+          same && contentSaver.isBufferProtected(prev.meta.id);
         return {
           ...payload.activeNote,
           content: preserveLocal ? prev.content : payload.activeNote.content,
         };
       });
     },
-    [effectiveWindowLabel, resetDeleteConfirm]
+    [effectiveWindowLabel, resetDeleteConfirm, contentSaver]
   );
 
   const refreshNoteTitles = useCallback(async () => {
@@ -785,7 +810,11 @@ export function StickyNoteWindow({
       setMenuOpen(false);
       resetDeleteConfirm();
       if (targetNoteId === currentNoteIdRef.current) return;
-      flushContentSave();
+      const saved = await flushContentSave(true);
+      if (!saved) {
+        showTitleError("本地内容尚未保存完成，请稍后重试");
+        return;
+      }
       try {
         const payload = await noteBridge.switchWindowTab(
           effectiveWindowLabel,
@@ -811,7 +840,11 @@ export function StickyNoteWindow({
     setMenuOpen(false);
     closeOverflow(true);
     resetDeleteConfirm();
-    flushContentSave();
+    const saved = await flushContentSave(false);
+    if (!saved) {
+      showTitleError("本地内容尚未保存完成，请稍后重试");
+      return;
+    }
     try {
       const nextVisibleSlots = computeVisibleSlotsForNewTab({
         tabs: tabsRef.current,
@@ -845,7 +878,11 @@ export function StickyNoteWindow({
       setMenuOpen(false);
       closeOverflow(true);
       resetDeleteConfirm();
-      flushContentSave();
+      const saved = await flushContentSave(true);
+      if (!saved) {
+        showTitleError("本地内容尚未保存完成，请稍后重试");
+        return;
+      }
       try {
         await noteBridge.closeTabInWindow(effectiveWindowLabel, targetNoteId);
         void refreshNoteTitles();
@@ -868,7 +905,11 @@ export function StickyNoteWindow({
       setMenuOpen(false);
       closeOverflow(true);
       resetDeleteConfirm();
-      flushContentSave();
+      const saved = await flushContentSave(false);
+      if (!saved) {
+        showTitleError("本地内容尚未保存完成，请稍后重试");
+        return;
+      }
       try {
         const payload = await noteBridge.detachTabToWindow(
           effectiveWindowLabel,
@@ -895,7 +936,11 @@ export function StickyNoteWindow({
     setMenuOpen(false);
     closeOverflow(true);
     resetDeleteConfirm();
-    flushContentSave();
+    const saved = await flushContentSave(false);
+    if (!saved) {
+      showTitleError("本地内容尚未保存完成，请稍后重试");
+      return;
+    }
     try {
       const payload = await noteBridge.mergeAllIntoWindow(effectiveWindowLabel);
       applyWindowTabsPayload(payload);
@@ -915,9 +960,23 @@ export function StickyNoteWindow({
     setMenuOpen(false);
     closeOverflow(false);
     resetDeleteConfirm();
-    flushContentSave();
-    fireAndForget(noteBridge.hideWindowNotes(effectiveWindowLabel));
-  }, [closeOverflow, effectiveWindowLabel, flushContentSave, resetDeleteConfirm]);
+    fireAndForget(
+      (async () => {
+        const saved = await flushContentSave(true);
+        if (!saved) {
+          showTitleError("本地内容尚未保存完成，请稍后重试");
+          return;
+        }
+        await noteBridge.hideWindowNotes(effectiveWindowLabel);
+      })()
+    );
+  }, [
+    closeOverflow,
+    effectiveWindowLabel,
+    flushContentSave,
+    resetDeleteConfirm,
+    showTitleError,
+  ]);
 
   const handleSwitchTabRef = useRef(handleSwitchTab);
   handleSwitchTabRef.current = handleSwitchTab;
@@ -1160,15 +1219,48 @@ export function StickyNoteWindow({
     };
   }, []);
 
+  // Graceful close handshake from Rust: flush local writes & pending backups,
+  // then acknowledge so Rust can destroy the WebView (timeout is backend-side).
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+    fireAndForget(
+      noteBridge
+        .subscribeWindowCloseFlush((token) => {
+          if (!active) return;
+          fireAndForget(
+            (async () => {
+              try {
+                await contentSaver.flushAll(true);
+              } finally {
+                await noteBridge.confirmWindowClose(token).catch(() => {});
+              }
+            })()
+          );
+        })
+        .then((fn) => {
+          if (active) unsub = fn;
+          else fn();
+        })
+    );
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [contentSaver]);
+
   // Flush unsaved content on window unload / component unmount
   useEffect(() => {
+    mountedRef.current = true;
+    contentSaver.resume();
     const onBeforeUnload = () => {
-      flushContentSave();
+      void flushContentSave(true);
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
+      mountedRef.current = false;
       window.removeEventListener("beforeunload", onBeforeUnload);
-      flushContentSave();
+      contentSaver.dispose();
       if (confirmTimerRef.current) {
         clearTimeout(confirmTimerRef.current);
         confirmTimerRef.current = null;
@@ -1182,7 +1274,7 @@ export function StickyNoteWindow({
       tabDragCleanupRef.current?.();
       tabDragCleanupRef.current = null;
     };
-  }, [flushContentSave]);
+  }, [contentSaver, flushContentSave]);
 
   // Sync dock state from Rust DockManager (single source of truth)
   useEffect(() => {
@@ -1255,23 +1347,121 @@ export function StickyNoteWindow({
       Promise.resolve(
         noteBridge.subscribeNoteUpdated(note.meta.id, (payload) => {
           if (!mounted) return;
-          if (!titleEditingRef.current) {
+          const pendingContent = contentSaver.getPendingContent(
+            payload.noteId
+          );
+          if (
+            shouldCreateRemotePullConflictCopy(
+              payload.source,
+              payload.content,
+              pendingContent
+            )
+          ) {
+            fireAndForget(
+              (async () => {
+                const result = await contentSaver.runConflictBackup(
+                  payload.noteId,
+                  async (bufferContent) => {
+                    const existingNotes = await noteBridge
+                      .listNotes()
+                      .catch(() => []);
+                    const title = buildLocalConflictCopyTitle(
+                      payload.title,
+                      existingNotes.map((n) => n.meta.title)
+                    );
+                    await noteBridge.createNote(
+                      { title, content: bufferContent },
+                      { openWindow: false }
+                    );
+                  }
+                );
+                if (!mounted) return;
+
+                if (result.backedUp) {
+                  showTitleError(
+                    "检测到云端更新，未保存内容已另存为冲突副本"
+                  );
+                  if (currentNoteIdRef.current === payload.noteId) {
+                    if (!titleEditingRef.current) {
+                      setTitleDraft(payload.title);
+                    }
+                    setTabs((prev) =>
+                      prev.some(
+                        (t) => t.id === payload.noteId && t.title !== payload.title
+                      )
+                        ? prev.map((t) =>
+                            t.id === payload.noteId
+                              ? { ...t, title: payload.title }
+                              : t
+                          )
+                        : prev
+                    );
+                    if (!result.hasNewerPending) {
+                      fireAndForget(
+                        noteBridge
+                          .getNote(payload.noteId)
+                          .then((fresh) => {
+                            if (
+                              !mounted ||
+                              currentNoteIdRef.current !== fresh.meta.id
+                            ) {
+                              return;
+                            }
+                            setNote((prev) =>
+                              prev.meta.id === fresh.meta.id &&
+                              !contentSaver.isBufferProtected(fresh.meta.id)
+                                ? fresh
+                                : prev
+                            );
+                          })
+                          .catch(() => {})
+                      );
+                    }
+                  }
+                } else {
+                  if (
+                    result.restored &&
+                    currentNoteIdRef.current === payload.noteId
+                  ) {
+                    const restoredContent = contentSaver.getPendingContent(
+                      payload.noteId
+                    );
+                    if (restoredContent !== null) {
+                      setNote((prev) =>
+                        prev.meta.id === payload.noteId
+                          ? { ...prev, content: restoredContent }
+                          : prev
+                      );
+                    }
+                  }
+                  showTitleError(
+                    "冲突副本保存失败，已保留当前编辑内容"
+                  );
+                }
+              })()
+            );
+            return;
+          }
+
+          if (currentNoteIdRef.current === payload.noteId && !titleEditingRef.current) {
             setTitleDraft(payload.title);
           }
           setTabs((prev) =>
-            prev.some((t) => t.id === note.meta.id && t.title !== payload.title)
+            prev.some((t) => t.id === payload.noteId && t.title !== payload.title)
               ? prev.map((t) =>
-                  t.id === note.meta.id ? { ...t, title: payload.title } : t
+                  t.id === payload.noteId ? { ...t, title: payload.title } : t
                 )
               : prev
           );
+          const remoteContent =
+            typeof payload.content === "string" ? payload.content : null;
           setNote((prev) => {
             const canSyncContent =
-              payload.content !== undefined &&
-              pendingContentRef.current === null &&
-              saveTimerRef.current === null;
+              remoteContent !== null &&
+              prev.meta.id === payload.noteId &&
+              !contentSaver.isBufferProtected(payload.noteId);
             const nextContent = canSyncContent
-              ? payload.content!
+              ? remoteContent
               : prev.content;
             if (
               prev.meta.title === payload.title &&
@@ -1300,7 +1490,7 @@ export function StickyNoteWindow({
       mounted = false;
       unsub?.();
     };
-  }, [note.meta.id]);
+  }, [note.meta.id, contentSaver, showTitleError]);
 
   // Sync global shortcuts, dock dimensions, and newNoteMode from settings snapshot and live changes
   useEffect(() => {
@@ -1626,7 +1816,7 @@ export function StickyNoteWindow({
               (id, idx) => id !== currentIds[idx]
             );
             if (changed) {
-              flushContentSave();
+              void flushContentSave();
               fireAndForget(
                 noteBridge
                   .reorderWindowTabs(effectiveWindowLabel, withoutDragged)
@@ -1890,12 +2080,7 @@ export function StickyNoteWindow({
       return;
     }
     deletingRef.current = true;
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    pendingContentRef.current = null;
-    pendingContentNoteIdRef.current = null;
+    contentSaver.discardNote(note.meta.id);
     resetDeleteConfirm();
     setMenuOpen(false);
     closeOverflow(false);
@@ -1932,6 +2117,7 @@ export function StickyNoteWindow({
           prepared.mimeType,
           prepared.bytes
         );
+        urgentFlushAfterSaveRef.current = true;
         if (prepared.exceedsCloudLimit) {
           const syncSnap = await syncBridge.getSnapshot().catch(() => null);
           if (syncSnap?.loggedIn && syncSnap.syncEnabled) {

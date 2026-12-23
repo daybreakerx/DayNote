@@ -88,6 +88,7 @@ export interface CheatSheetTarget {
 
 export const DOCK_STATE_EVENT = "daynote://dock-state";
 export const WINDOW_TABS_CHANGED_EVENT = "daynote://window-tabs-changed";
+export const WINDOW_CLOSE_FLUSH_EVENT = "daynote://window-close-flush";
 export const MERGE_PREVIEW_EVENT = "daynote://merge-preview";
 export const UPDATER_STATE_EVENT = "daynote://updater-state";
 export const SETTINGS_CHANGED_EVENT = "daynote://settings-changed";
@@ -493,9 +494,15 @@ export const noteBridge = {
     return notes.find((n) => n.meta.id === id) ?? notes[0];
   },
 
-  async createNote(input?: CreateNoteInput): Promise<Note> {
+  async createNote(
+    input?: CreateNoteInput,
+    options?: { openWindow?: boolean }
+  ): Promise<Note> {
     if (isTauriRuntime()) {
-      return invoke<Note>("create_note", { input: input ?? null });
+      return invoke<Note>("create_note", {
+        input: input ?? null,
+        openWindow: options?.openWindow ?? true,
+      });
     }
     const notes = loadMockNotes();
     const now = new Date().toISOString();
@@ -556,9 +563,17 @@ export const noteBridge = {
     return updated;
   },
 
-  async patchNote(id: string, patch: NotePatch): Promise<Note> {
+  async patchNote(
+    id: string,
+    patch: NotePatch,
+    saveSeq?: number
+  ): Promise<Note> {
     if (isTauriRuntime()) {
-      return invoke<Note>("patch_note", { id, patch });
+      return invoke<Note>("patch_note", {
+        id,
+        patch,
+        saveSeq: saveSeq ?? null,
+      });
     }
     const notes = loadMockNotes();
     const idx = notes.findIndex((n) => n.meta.id === id);
@@ -917,6 +932,23 @@ export const noteBridge = {
     const payload = buildMockWindowTabsPayload(windowLabel);
     notifyMockWindowTabs(payload);
     return payload;
+  },
+
+  async subscribeWindowCloseFlush(
+    cb: (token: number) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<{ token: number }>(WINDOW_CLOSE_FLUSH_EVENT, (event) =>
+        cb(event.payload.token)
+      );
+    }
+    return () => {};
+  },
+
+  async confirmWindowClose(token: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("confirm_window_close", { token });
+    }
   },
 
   async subscribeWindowTabs(
