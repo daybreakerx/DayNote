@@ -1,3 +1,5 @@
+import { setLocale } from "./i18n";
+setLocale("zh-CN");
 import { describe, expect, it } from "vitest";
 import {
   SYNC_SPINNER_DELAY_MS,

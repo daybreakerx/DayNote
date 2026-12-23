@@ -301,6 +301,7 @@ extern "system" {
 extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> Hinstance;
     fn GetLastError() -> u32;
+    fn GetUserDefaultUILanguage() -> u16;
     fn GetCurrentPackageFullName(
         package_full_name_length: *mut u32,
         package_full_name: *mut u16,
@@ -706,7 +707,12 @@ unsafe fn paint_native_tooltip(hwnd: Hwnd, visual: &NativeTooltipVisual, expecte
 
     let body_font_px = (11.0 * scale).round().max(10.0) as i32;
     let shortcut_font_px = (10.0 * scale).round().max(9.0) as i32;
-    let body_font = create_tooltip_font(-body_font_px, "Microsoft YaHei UI");
+    let body_font_name = if visual.content.is_ascii() {
+        "Segoe UI"
+    } else {
+        "Microsoft YaHei UI"
+    };
+    let body_font = create_tooltip_font(-body_font_px, body_font_name);
     let shortcut_text = visual
         .shortcut
         .as_deref()
@@ -1329,4 +1335,10 @@ pub fn open_system_startup_settings() -> Result<(), String> {
 
 pub fn open_microsoft_store_page() -> Result<(), String> {
     shell_open(&to_wide_null("ms-windows-store://pdp/?ProductId=9P3XSNWM5Q2J"))
+}
+
+pub fn detect_system_language_is_chinese() -> bool {
+    // Primary language ID for Chinese (LANG_CHINESE) is 0x04.
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    (lang_id & 0x03ff) == 0x04
 }

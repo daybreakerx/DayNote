@@ -28,6 +28,7 @@
     "windows": {
       "nsis": {
         "languages": [
+          "English",
           "SimpChinese"
         ],
         "displayLanguageSelector": false,

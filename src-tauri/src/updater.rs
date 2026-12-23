@@ -201,11 +201,11 @@ impl UpdaterManager {
         if crate::platform::is_packaged_msix() {
             let payload = UpdateStatusPayload::StoreManaged { current_version };
             self.set_and_emit(app, payload);
-            return Err("当前版本由 Microsoft Store 管理更新".to_string());
+            return Err(crate::i18n::pick("当前版本由 Microsoft Store 管理更新", "Updates for this edition are managed by Microsoft Store").to_string());
         }
         let update = self.pending_update.lock().await.take();
         let Some(update) = update else {
-            let message = "当前没有可安装的更新".to_string();
+            let message = crate::i18n::pick("当前没有可安装的更新", "No update available to install").to_string();
             self.set_and_emit(
                 app,
                 UpdateStatusPayload::Error {
@@ -295,14 +295,14 @@ impl UpdaterManager {
         let current_version = Self::current_version(app);
         let payload = UpdateStatusPayload::Error {
             current_version,
-            message: "当前平台不支持应用内更新".to_string(),
+            message: crate::i18n::pick("当前平台不支持应用内更新", "In-app updates are not supported on this platform").to_string(),
         };
         self.set_and_emit(app, payload.clone());
         payload
     }
 
     pub async fn install_available_update(&self, _app: &AppHandle) -> Result<(), String> {
-        Err("当前平台不支持应用内更新".to_string())
+        Err(crate::i18n::pick("当前平台不支持应用内更新", "In-app updates are not supported on this platform").to_string())
     }
 }
 
@@ -332,7 +332,7 @@ pub fn open_updater_window(app: &AppHandle) -> Result<(), String> {
         UPDATER_WINDOW_LABEL,
         WebviewUrl::App(url.into()),
     )
-    .title("DayNote 更新")
+    .title(crate::i18n::updater_window_title(crate::i18n::current_language()))
     .visible(false)
     .inner_size(360.0 + 2.0 * pad, 320.0 + 2.0 * pad)
     .decorations(false)
@@ -397,7 +397,7 @@ pub fn schedule_startup_check(app: AppHandle) {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn open_updater_window(_app: &AppHandle) -> Result<(), String> {
-    Err("当前平台不支持应用内更新".to_string())
+    Err(crate::i18n::pick("当前平台不支持应用内更新", "In-app updates are not supported on this platform").to_string())
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

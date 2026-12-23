@@ -17,6 +17,7 @@ import type { InsertMarkdownPayload } from "../lib/bridge";
 import { toSharedInsertPayload } from "../lib/insertMarkdownPayload";
 import { adaptResolvedImageSrc } from "../lib/resolveImageSrc";
 import { formatShortcutLabel } from "../types/settings";
+import { getEditorLabels, useI18n } from "../lib/i18n";
 import { Tooltip } from "./Tooltip";
 
 /**
@@ -141,6 +142,8 @@ export const MarkdownEditor = forwardRef<
     view.focus();
   }, []);
 
+  const { locale, t } = useI18n();
+  const editorLabels = useMemo(() => getEditorLabels(locale), [locale]);
   const todoShortcutLabel = formatShortcutLabel("CmdOrCtrl+L");
 
   return (
@@ -159,18 +162,19 @@ export const MarkdownEditor = forwardRef<
         onUploadImage={onPasteImage ? handleUploadImage : undefined}
         initialFoldedHeadings={initialFoldedHeadings}
         onFoldedHeadingsChange={onFoldedHeadingsChange}
+        labels={editorLabels}
         extraExtensions={extraExtensions}
       />
       <div className="dn-todo-fab-wrap pointer-events-none absolute bottom-2.5 right-2.5 z-20 transition-opacity duration-150">
         <Tooltip
-          content="添加/切换待办"
+          content={t("editor.todoFabTooltip")}
           shortcut={todoShortcutLabel}
           side="top"
           align="end"
         >
           <button
             type="button"
-            aria-label="添加或切换待办"
+            aria-label={t("editor.todoFabAria")}
             onMouseDown={(event) => {
               event.preventDefault();
             }}

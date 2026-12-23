@@ -226,7 +226,7 @@ pub async fn download_missing_assets(
             .bearer_auth(access_token)
             .send()
             .await
-            .map_err(|e| format!("获取图片下载链接失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("获取图片下载链接失败", "Failed to fetch image download URL")))?;
         if resp.status().as_u16() == 404 {
             continue;
         }
@@ -238,25 +238,25 @@ pub async fn download_missing_assets(
         let info: DownloadUrlResponse = resp
             .json()
             .await
-            .map_err(|e| format!("解析图片下载链接失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析图片下载链接失败", "Failed to parse image download URL")))?;
 
         let dl_resp = client
             .get(&info.download_url)
             .send()
             .await
-            .map_err(|e| format!("下载图片失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("下载图片失败", "Failed to download image")))?;
         if dl_resp.status().as_u16() == 404 {
             continue;
         }
         if !dl_resp.status().is_success() {
             let status = dl_resp.status();
             let text = dl_resp.text().await.unwrap_or_default();
-            return Err(format!("下载图片失败 ({status}): {text}"));
+            return Err(format!("{} ({status}): {text}", crate::i18n::pick("下载图片失败", "Failed to download image")));
         }
         let bytes = dl_resp
             .bytes()
             .await
-            .map_err(|e| format!("读取下载图片字节失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("读取下载图片字节失败", "Failed to read downloaded image bytes")))?;
 
         let _ = fs::create_dir_all(&assets_dir);
         atomic_write_file(&final_path, &bytes)?;
@@ -326,7 +326,7 @@ pub async fn upload_referenced_assets(
             }))
             .send()
             .await
-            .map_err(|e| format!("申请图片上传失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("申请图片上传失败", "Failed to request image upload")))?;
 
         if presign_resp.status().as_u16() == 401 || presign_resp.status().as_u16() == 403 {
             let code = presign_resp.status().as_u16();
@@ -336,17 +336,17 @@ pub async fn upload_referenced_assets(
         if !presign_resp.status().is_success() {
             let status = presign_resp.status();
             let text = presign_resp.text().await.unwrap_or_default();
-            return Err(format!("申请图片上传失败 ({status}): {text}"));
+            return Err(format!("{} ({status}): {text}", crate::i18n::pick("申请图片上传失败", "Failed to request image upload")));
         }
 
         let presign: PresignUploadResponse = presign_resp
             .json()
             .await
-            .map_err(|e| format!("解析上传响应失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析上传响应失败", "Failed to parse upload response")))?;
 
         if !presign.exists {
             let (Some(upload_id), Some(upload_url)) = (presign.upload_id, presign.upload_url) else {
-                return Err("服务端未返回上传地址".to_string());
+                return Err(crate::i18n::pick("服务端未返回上传地址", "Server did not return an upload URL").to_string());
             };
             let put_resp = client
                 .put(&upload_url)
@@ -354,11 +354,11 @@ pub async fn upload_referenced_assets(
                 .body(bytes)
                 .send()
                 .await
-                .map_err(|e| format!("上传图片到资产网关失败: {e}"))?;
+                .map_err(|e| format!("{}: {e}", crate::i18n::pick("上传图片到资产网关失败", "Failed to upload image to asset gateway")))?;
             if !put_resp.status().is_success() {
                 let status = put_resp.status();
                 let text = put_resp.text().await.unwrap_or_default();
-                return Err(format!("上传图片失败 ({status}): {text}"));
+                return Err(format!("{} ({status}): {text}", crate::i18n::pick("上传图片失败", "Failed to upload image")));
             }
 
             let confirm_url = format!(
@@ -370,7 +370,7 @@ pub async fn upload_referenced_assets(
                 .bearer_auth(access_token)
                 .send()
                 .await
-                .map_err(|e| format!("确认图片上传失败: {e}"))?;
+                .map_err(|e| format!("{}: {e}", crate::i18n::pick("确认图片上传失败", "Failed to confirm image upload")))?;
             if confirm_resp.status().as_u16() == 401 || confirm_resp.status().as_u16() == 403 {
                 let code = confirm_resp.status().as_u16();
                 let text = confirm_resp.text().await.unwrap_or_default();
@@ -379,7 +379,7 @@ pub async fn upload_referenced_assets(
             if !confirm_resp.status().is_success() {
                 let status = confirm_resp.status();
                 let text = confirm_resp.text().await.unwrap_or_default();
-                return Err(format!("确认图片上传失败 ({status}): {text}"));
+                return Err(format!("{} ({status}): {text}", crate::i18n::pick("确认图片上传失败", "Failed to confirm image upload")));
             }
         }
 

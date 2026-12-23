@@ -84,3 +84,15 @@ pub fn open_system_startup_settings() -> Result<(), String> {
 pub fn open_microsoft_store_page() -> Result<(), String> {
     Ok(())
 }
+
+pub fn detect_system_language_is_chinese() -> bool {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                return trimmed.starts_with("zh");
+            }
+        }
+    }
+    false
+}

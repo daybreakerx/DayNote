@@ -718,13 +718,18 @@ pub fn show_tray_preview_blocking(
     Ok(())
 }
 
+const TRAY_ICON_ID: &str = "daynote-tray";
+
+pub fn refresh_tray_tooltip(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id(TRAY_ICON_ID) {
+        let tooltip = crate::i18n::tray_tooltip(crate::i18n::current_language());
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let tooltip = if cfg!(debug_assertions) {
-        "DayNote 便签 (开发测试)"
-    } else {
-        "DayNote 便签"
-    };
-    TrayIconBuilder::new()
+    let tooltip = crate::i18n::tray_tooltip(crate::i18n::current_language());
+    TrayIconBuilder::with_id(TRAY_ICON_ID)
         .icon(tauri::include_image!("icons/32x32.png"))
         .tooltip(tooltip)
         .on_tray_icon_event(|tray, event| {
@@ -869,7 +874,7 @@ pub fn show_all_notes_blocking(app: &AppHandle) {
         let Ok(store) = state.store.lock() else {
             return;
         };
-        if store.ensure_welcome_note().is_err() {
+        if store.ensure_welcome_note_with_locale(crate::i18n::is_en()).is_err() {
             return;
         }
         let groups = store.list_tab_groups().unwrap_or_default();

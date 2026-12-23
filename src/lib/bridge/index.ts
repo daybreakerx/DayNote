@@ -28,7 +28,9 @@ import {
   MIN_DOCK_PEEK_WIDTH,
   MIN_DOCK_STRIP_WIDTH,
   type DirectorySwitchMode,
+  type AppLanguage,
   type NewNoteMode,
+  type ResolvedLocale,
   type SettingsSnapshot,
   type ShortcutAction,
   type ShortcutCheckResult,
@@ -211,6 +213,7 @@ interface MockSettingsState {
   dockHandleLength: number;
   defaultNoteColor: NoteColor;
   newNoteMode: NewNoteMode;
+  language: AppLanguage;
 }
 
 const DEFAULT_MOCK_DIR = "C:\\Users\\Preview\\AppData\\Roaming\\com.daybreaker.daynote\\notes";
@@ -226,6 +229,7 @@ function defaultMockSettings(): MockSettingsState {
     dockHandleLength: DEFAULT_DOCK_HANDLE_LENGTH,
     defaultNoteColor: "yellow",
     newNoteMode: "window",
+    language: "system",
   };
 }
 
@@ -261,6 +265,10 @@ function loadMockSettings(): MockSettingsState {
         : "yellow";
     const newNoteMode: NewNoteMode =
       parsed.newNoteMode === "tab" ? "tab" : "window";
+    const language: AppLanguage =
+      parsed.language === "zh-CN" || parsed.language === "en" || parsed.language === "system"
+        ? parsed.language
+        : "system";
     return {
       notesDir: parsed.notesDir || DEFAULT_MOCK_DIR,
       autostartEnabled: Boolean(parsed.autostartEnabled),
@@ -297,6 +305,7 @@ function loadMockSettings(): MockSettingsState {
       ),
       defaultNoteColor,
       newNoteMode,
+      language,
     };
   } catch {
     return defaultMockSettings();
@@ -335,7 +344,17 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
     dockHandleLength: state.dockHandleLength,
     defaultNoteColor: state.defaultNoteColor,
     newNoteMode: state.newNoteMode,
+    language: state.language,
+    resolvedLanguage: resolveMockLanguage(state.language),
   };
+}
+
+function resolveMockLanguage(language: AppLanguage): ResolvedLocale {
+  if (language === "zh-CN" || language === "en") return language;
+  if (typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")) {
+    return "zh-CN";
+  }
+  return "en";
 }
 
 function nextDefaultMockTitle(notes: Note[]): string {
@@ -1260,6 +1279,15 @@ export const settingsBridge = {
       return invoke<SettingsSnapshot>("update_new_note_mode", { mode });
     }
     const next = { ...loadMockSettings(), newNoteMode: mode };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async setAppLanguage(language: AppLanguage): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("set_app_language", { language });
+    }
+    const next = { ...loadMockSettings(), language };
     saveMockSettings(next);
     return toSettingsSnapshot(next);
   },

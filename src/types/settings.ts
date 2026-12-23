@@ -22,6 +22,10 @@ export type AutostartMode = "registry" | "msix" | "unsupported";
 
 export type NewNoteMode = "window" | "tab";
 
+export type AppLanguage = "system" | "zh-CN" | "en";
+
+export type ResolvedLocale = "zh-CN" | "en";
+
 export interface SettingsSnapshot {
   notesDir: string;
   defaultNotesDir: string;
@@ -39,6 +43,8 @@ export interface SettingsSnapshot {
   dockHandleLength: number;
   defaultNoteColor: import("./note").NoteColor;
   newNoteMode: NewNoteMode;
+  language: AppLanguage;
+  resolvedLanguage: ResolvedLocale;
 }
 
 export type DirectorySwitchMode = "migrate" | "switchOnly";

@@ -94,7 +94,7 @@ pub fn build_desktop_auth_url(
     redirect_uri: &str,
 ) -> Result<String, String> {
     let mut url = Url::parse(&format!("{}/auth/desktop", origin.trim_end_matches('/')))
-        .map_err(|e| format!("构造登录地址失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("构造登录地址失败", "Failed to build sign-in URL")))?;
     url.query_pairs_mut()
         .append_pair("challenge", challenge)
         .append_pair("code_challenge_method", "S256")
@@ -114,10 +114,10 @@ pub async fn run_loopback_pkce_login(
 ) -> Result<DesktopExchangeResponse, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
-        .map_err(|e| format!("无法监听本地回环端口: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("无法监听本地回环端口", "Failed to listen on local loopback port")))?;
     let port = listener
         .local_addr()
-        .map_err(|e| format!("获取回环端口失败: {e}"))?
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("获取回环端口失败", "Failed to get loopback port")))?
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
     let pkce = generate_pkce_challenge();
@@ -129,22 +129,22 @@ pub async fn run_loopback_pkce_login(
     let auth_code = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            return Err("登录授权已超时（5 分钟），请重试".to_string());
+            return Err(crate::i18n::pick("登录授权已超时（5 分钟），请重试", "Sign-in authorization timed out (5 minutes). Please try again.").to_string());
         }
 
         let accept_res = tokio::select! {
             _ = &mut cancel_rx => {
-                return Err("已取消登录".to_string());
+                return Err(crate::i18n::login_cancelled_error().to_string());
             }
             _ = tokio::time::sleep(remaining) => {
-                return Err("登录授权已超时（5 分钟），请重试".to_string());
+                return Err(crate::i18n::pick("登录授权已超时（5 分钟），请重试", "Sign-in authorization timed out (5 minutes). Please try again.").to_string());
             }
             accepted = listener.accept() => accepted,
         };
 
         let (mut stream, _) = match accept_res {
             Ok(pair) => pair,
-            Err(err) => return Err(format!("接收回调连接失败: {err}")),
+            Err(err) => return Err(format!("{}: {err}", crate::i18n::pick("接收回调连接失败", "Failed to accept callback connection"))),
         };
 
         let mut buf = vec![0u8; 4096];
@@ -164,7 +164,7 @@ pub async fn run_loopback_pkce_login(
                 &mut stream,
                 404,
                 "Not Found",
-                "<h3>无效路径</h3>",
+                crate::i18n::pick("<h3>无效路径</h3>", "<h3>Invalid path</h3>"),
             )
             .await;
             continue;
@@ -177,7 +177,7 @@ pub async fn run_loopback_pkce_login(
                     &mut stream,
                     400,
                     "Bad Request",
-                    "<h3>回调参数无效</h3>",
+                    crate::i18n::pick("<h3>回调参数无效</h3>", "<h3>Invalid callback parameters</h3>"),
                 )
                 .await;
                 continue;
@@ -201,10 +201,10 @@ pub async fn run_loopback_pkce_login(
                 &mut stream,
                 400,
                 "Authorization Failed",
-                "<h2>授权失败</h2><p>你可以关闭此页面并在 DayNote 中重试。</p>",
+                crate::i18n::pick("<h2>授权失败</h2><p>你可以关闭此页面并在 DayNote 中重试。</p>", "<h2>Authorization Failed</h2><p>You can close this page and try again in DayNote.</p>"),
             )
             .await;
-            return Err(format!("云端拒绝授权: {err}"));
+            return Err(format!("{}: {err}", crate::i18n::pick("云端拒绝授权", "Cloud authorization denied")));
         }
 
         if state.as_deref() != Some(pkce.state.as_str()) {
@@ -212,7 +212,7 @@ pub async fn run_loopback_pkce_login(
                 &mut stream,
                 400,
                 "State Mismatch",
-                "<h2>安全校验失败</h2><p>state 不匹配，请重新发起登录。</p>",
+                crate::i18n::pick("<h2>安全校验失败</h2><p>state 不匹配，请重新发起登录。</p>", "<h2>Security Check Failed</h2><p>State mismatch. Please start signing in again.</p>"),
             )
             .await;
             continue;
@@ -223,7 +223,7 @@ pub async fn run_loopback_pkce_login(
                 &mut stream,
                 400,
                 "Missing Code",
-                "<h2>缺少授权码</h2>",
+                crate::i18n::pick("<h2>缺少授权码</h2>", "<h2>Missing authorization code</h2>"),
             )
             .await;
             continue;
@@ -233,7 +233,7 @@ pub async fn run_loopback_pkce_login(
             &mut stream,
             200,
             "OK",
-            "<h2>登录成功</h2><p>已成功授权 DayNote 桌面端，可以安全关闭此页面。</p>",
+            crate::i18n::pick("<h2>登录成功</h2><p>已成功授权 DayNote 桌面端，可以安全关闭此页面。</p>", "<h2>Sign-In Successful</h2><p>DayNote desktop has been authorized. You can safely close this page.</p>"),
         )
         .await;
         break raw_code;
@@ -249,8 +249,10 @@ async fn write_html_response(
     reason: &str,
     inner_html: &str,
 ) -> std::io::Result<()> {
+    let html_lang = crate::i18n::pick("zh-CN", "en");
+    let page_title = crate::i18n::pick("DayNote 登录", "DayNote Sign In");
     let body = format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>DayNote 登录</title>\
+        "<!doctype html><html lang=\"{html_lang}\"><head><meta charset=\"utf-8\"><title>{page_title}</title>\
          <style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#FCF6CE;color:#23201A;\
          display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}}\
          .card{{background:#FFFDF2;border:1px solid #E7DDB0;border-radius:14px;padding:28px 34px;text-align:center;\
@@ -316,7 +318,7 @@ pub async fn exchange_desktop_code(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("连接云端换取令牌失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("连接云端换取令牌失败", "Failed to exchange sign-in token with cloud")))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -324,18 +326,19 @@ pub async fn exchange_desktop_code(
             super::errors::classify_response(status.as_u16(), &text)
         {
             return Err(match scheduled_at {
-                Some(at) => format!(
-                    "该账号正处于注销冷静期（将于 {at} 清除），无法登录桌面端。请先在网页端撤销注销申请。"
-                ),
-                None => "该账号正处于注销冷静期，无法登录桌面端。请先在网页端撤销注销申请。"
-                    .to_string(),
+                Some(at) => if crate::i18n::is_en() {
+                    format!("This account is in a deletion cooling-off period (scheduled for removal on {at}) and cannot sign in. Cancel deletion on the web first.")
+                } else {
+                    format!("该账号正处于注销冷静期（将于 {at} 清除），无法登录桌面端。请先在网页端撤销注销申请。")
+                },
+                None => crate::i18n::pick("该账号正处于注销冷静期，无法登录桌面端。请先在网页端撤销注销申请。", "This account is in a deletion cooling-off period and cannot sign in. Cancel deletion on the web first.").to_string(),
             });
         }
-        return Err(format!("登录授权校验失败 ({status}): {text}"));
+        return Err(format!("{} ({status}): {text}", crate::i18n::pick("登录授权校验失败", "Sign-in verification failed")));
     }
     resp.json::<DesktopExchangeResponse>()
         .await
-        .map_err(|e| format!("解析登录响应失败: {e}"))
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析登录响应失败", "Failed to parse sign-in response")))
 }
 
 pub async fn refresh_session(
@@ -349,7 +352,7 @@ pub async fn refresh_session(
         .json(&serde_json::json!({ "refreshToken": refresh_token }))
         .send()
         .await
-        .map_err(|e| format!("刷新令牌网络失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("刷新令牌网络失败", "Network error while refreshing token")))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -357,7 +360,7 @@ pub async fn refresh_session(
     }
     resp.json::<RefreshTokenResponse>()
         .await
-        .map_err(|e| format!("解析刷新令牌响应失败: {e}"))
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析刷新令牌响应失败", "Failed to parse token refresh response")))
 }
 
 pub async fn fetch_me(
@@ -371,7 +374,7 @@ pub async fn fetch_me(
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|e| format!("获取用户信息失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("获取用户信息失败", "Failed to fetch user profile")))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -379,7 +382,7 @@ pub async fn fetch_me(
     }
     resp.json::<UserSummary>()
         .await
-        .map_err(|e| format!("解析用户信息失败: {e}"))
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析用户信息失败", "Failed to parse user profile")))
 }
 
 pub async fn logout_session(

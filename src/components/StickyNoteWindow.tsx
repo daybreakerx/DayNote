@@ -68,6 +68,7 @@ import {
 } from "../types/settings";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 import { Tooltip } from "./Tooltip";
+import { getNoteColorLabel, t as tGlobal, useI18n } from "../lib/i18n";
 import {
   OVERFLOW_POPOVER_WIDTH_PX,
   computeCollapsedOverflowLayout,
@@ -115,11 +116,11 @@ interface StickyNoteWindowProps {
   initialDockHandleLength?: number;
 }
 
-const DOCK_EDGE_LABEL: Record<DockEdge, string> = {
-  left: "左侧",
-  right: "右侧",
-  top: "顶部",
-};
+const DOCK_EDGE_LABEL_KEY = {
+  left: "dock.edge.left",
+  right: "dock.edge.right",
+  top: "dock.edge.top",
+} as const;
 
 const TAB_DRAG_THRESHOLD_PX = 6;
 const TAB_DETACH_OUTSIDE_MARGIN_PX = 24;
@@ -156,6 +157,7 @@ export function StickyNoteWindow({
   initialDockPeekWidth,
   initialDockHandleLength,
 }: StickyNoteWindowProps) {
+  const { t, locale } = useI18n();
   const win10Frame = isWin10CssFrame();
   const effectiveWindowLabel = windowLabel || `note-${initialNote.meta.id}`;
   const initialDockEdge: DockEdge | null =
@@ -256,7 +258,7 @@ export function StickyNoteWindow({
         void syncBridge.flushSyncNow().catch(() => {});
       },
       onSaveError: (_noteId, error) => {
-        noticeRef.current(`本地保存失败：${getErrorMessage(error)}`);
+        noticeRef.current(tGlobal("note.localSaveFailed", { error: getErrorMessage(error) }));
       },
     });
   }
@@ -812,7 +814,7 @@ export function StickyNoteWindow({
       if (targetNoteId === currentNoteIdRef.current) return;
       const saved = await flushContentSave(true);
       if (!saved) {
-        showTitleError("本地内容尚未保存完成，请稍后重试");
+        showTitleError(tGlobal("note.unsavedRetry"));
         return;
       }
       try {
@@ -842,7 +844,7 @@ export function StickyNoteWindow({
     resetDeleteConfirm();
     const saved = await flushContentSave(false);
     if (!saved) {
-      showTitleError("本地内容尚未保存完成，请稍后重试");
+      showTitleError(tGlobal("note.unsavedRetry"));
       return;
     }
     try {
@@ -880,7 +882,7 @@ export function StickyNoteWindow({
       resetDeleteConfirm();
       const saved = await flushContentSave(true);
       if (!saved) {
-        showTitleError("本地内容尚未保存完成，请稍后重试");
+        showTitleError(tGlobal("note.unsavedRetry"));
         return;
       }
       try {
@@ -907,7 +909,7 @@ export function StickyNoteWindow({
       resetDeleteConfirm();
       const saved = await flushContentSave(false);
       if (!saved) {
-        showTitleError("本地内容尚未保存完成，请稍后重试");
+        showTitleError(tGlobal("note.unsavedRetry"));
         return;
       }
       try {
@@ -938,7 +940,7 @@ export function StickyNoteWindow({
     resetDeleteConfirm();
     const saved = await flushContentSave(false);
     if (!saved) {
-      showTitleError("本地内容尚未保存完成，请稍后重试");
+      showTitleError(tGlobal("note.unsavedRetry"));
       return;
     }
     try {
@@ -964,7 +966,7 @@ export function StickyNoteWindow({
       (async () => {
         const saved = await flushContentSave(true);
         if (!saved) {
-          showTitleError("本地内容尚未保存完成，请稍后重试");
+          showTitleError(tGlobal("note.unsavedRetry"));
           return;
         }
         await noteBridge.hideWindowNotes(effectiveWindowLabel);
@@ -1379,7 +1381,7 @@ export function StickyNoteWindow({
 
                 if (result.backedUp) {
                   showTitleError(
-                    "检测到云端更新，未保存内容已另存为冲突副本"
+                    tGlobal("note.remoteConflictSaved")
                   );
                   if (currentNoteIdRef.current === payload.noteId) {
                     if (!titleEditingRef.current) {
@@ -1435,7 +1437,7 @@ export function StickyNoteWindow({
                     }
                   }
                   showTitleError(
-                    "冲突副本保存失败，已保留当前编辑内容"
+                    tGlobal("note.remoteConflictSaveFailed")
                   );
                 }
               })()
@@ -2121,12 +2123,12 @@ export function StickyNoteWindow({
         if (prepared.exceedsCloudLimit) {
           const syncSnap = await syncBridge.getSnapshot().catch(() => null);
           if (syncSnap?.loggedIn && syncSnap.syncEnabled) {
-            showTitleError("图片超过 5 MB，已仅本地保存，不参与云同步");
+            showTitleError(tGlobal("note.imageTooLargeLocalOnly"));
           }
         }
         return result.relPath;
       } catch (error) {
-        showTitleError(`粘贴图片失败：${getErrorMessage(error)}`);
+        showTitleError(tGlobal("note.pasteImageFailed", { error: getErrorMessage(error) }));
         return null;
       }
     },
@@ -2215,16 +2217,16 @@ export function StickyNoteWindow({
         : PanelRightClose;
 
   const dockTooltip = dockEdge
-    ? `取消${DOCK_EDGE_LABEL[dockEdge]}贴边`
-    : "贴边隐藏（可拖至边缘吸附）";
+    ? t("note.undockEdge", { edge: t(DOCK_EDGE_LABEL_KEY[dockEdge]) })
+    : t("note.dockHint");
 
   const pauseTooltip = autoHidePaused
-    ? "恢复贴边自动隐藏"
-    : "暂时不贴边隐藏（保持当前位置）";
+    ? t("note.resumeAutoHide")
+    : t("note.pauseAutoHide");
 
   const hideTooltip = isMultiTab
-    ? `隐藏窗口（共 ${tabs.length} 个便签）`
-    : "隐藏便签";
+    ? t("note.hideWindowCount", { count: tabs.length })
+    : t("note.hideNote");
 
   const newNoteTabShortcut = formatShortcutLabel("CmdOrCtrl+T") || "Ctrl+T";
   const singlePlusIsTab = newNoteMode === "tab";
@@ -2288,7 +2290,7 @@ export function StickyNoteWindow({
           <div
             data-tauri-drag-region
             role="tablist"
-            aria-label="便签标签页"
+            aria-label={t("note.tabsAria")}
             className="flex min-w-0 flex-1 items-end gap-1 self-stretch overflow-x-clip pl-1.5 pr-1"
           >
             {topTabs.map((item) => {
@@ -2367,7 +2369,7 @@ export function StickyNoteWindow({
                         onPointerDown={(e) => e.stopPropagation()}
                         onMouseDown={(e) => e.stopPropagation()}
                         onDoubleClick={(e) => e.stopPropagation()}
-                        aria-label="便签标题"
+                        aria-label={t("note.titleAria")}
                         className="h-5 min-w-0 flex-1 rounded border px-1 text-xs font-medium outline-none"
                         style={{
                           backgroundColor: theme.isDark
@@ -2413,7 +2415,7 @@ export function StickyNoteWindow({
 
                     {!(isActive && editingTitle) && (
                       <Tooltip
-                        content="隐藏此便签"
+                        content={t("note.hideThisNote")}
                         shortcut={
                           isActive
                             ? formatShortcutLabel("CmdOrCtrl+W") || "Ctrl+W"
@@ -2422,7 +2424,7 @@ export function StickyNoteWindow({
                       >
                         <button
                           type="button"
-                          aria-label={`隐藏标签页 ${tab.title}`}
+                          aria-label={t("note.hideTabAria", { title: tab.title })}
                           data-tab-close="true"
                           onPointerDown={(e) => e.stopPropagation()}
                           onDoubleClick={(e) => e.stopPropagation()}
@@ -2447,14 +2449,14 @@ export function StickyNoteWindow({
 
             {overflowTabs.length > 0 && (
               <Tooltip
-                content={`更多标签页（共 ${tabs.length} 个）`}
+                content={t("note.moreTabsCount", { count: tabs.length })}
                 disabled={!collapsed || overflowOpen}
                 wrapperClassName="self-center"
               >
                 <button
                   ref={overflowButtonRef}
                   type="button"
-                  aria-label={`更多标签页（共 ${tabs.length} 个）`}
+                  aria-label={t("note.moreTabsCount", { count: tabs.length })}
                   aria-expanded={overflowOpen}
                   onPointerDown={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
@@ -2482,13 +2484,13 @@ export function StickyNoteWindow({
 
             {overflowTabs.length === 0 && (
               <Tooltip
-                content="新建标签页"
+                content={t("note.newTab")}
                 shortcut={newNoteTabShortcut}
                 wrapperClassName="self-center"
               >
                 <button
                   type="button"
-                  aria-label="新建标签页"
+                  aria-label={t("note.newTab")}
                   onPointerDown={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                   onClick={() => void handleCreateTab()}
@@ -2510,7 +2512,7 @@ export function StickyNoteWindow({
             className="flex min-w-0 flex-1 items-center gap-1 pr-2"
           >
             <Tooltip
-              content={singlePlusIsTab ? "新建标签页" : "新建便签"}
+              content={singlePlusIsTab ? t("note.newTab") : t("note.newNote")}
               shortcut={
                 singlePlusIsTab
                   ? newNoteTabShortcut
@@ -2520,7 +2522,7 @@ export function StickyNoteWindow({
             >
               <button
                 type="button"
-                aria-label={singlePlusIsTab ? "新建标签页" : "新建便签"}
+                aria-label={singlePlusIsTab ? t("note.newTab") : t("note.newNote")}
                 onClick={() => void handleNewNote()}
                 className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${btnHoverClass}`}
               >
@@ -2541,7 +2543,7 @@ export function StickyNoteWindow({
                 onKeyDown={handleTitleKeyDown}
                 onMouseDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                aria-label="便签标题"
+                aria-label={t("note.titleAria")}
                 className="h-6 min-w-0 max-w-[180px] flex-1 rounded-md border px-1.5 text-xs font-medium outline-none"
                 style={{
                   backgroundColor: theme.isDark
@@ -2557,14 +2559,14 @@ export function StickyNoteWindow({
                 className="flex min-w-0 flex-1 items-center [&>span]:min-w-0 [&>span]:max-w-full [&>span]:shrink"
               >
                 <Tooltip
-                  content="双击重命名"
+                  content={t("note.doubleClickRename")}
                   shortcut="F2"
                   align="start"
                   disabled={editingTitle}
                 >
                   <button
                     type="button"
-                    aria-label="双击重命名"
+                    aria-label={t("note.doubleClickRename")}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
                       beginTitleEdit();
@@ -2638,10 +2640,10 @@ export function StickyNoteWindow({
                 : actionBtnRevealClosedClass
             }`}
           >
-            <Tooltip content={pinned ? "取消置顶" : "窗口置顶"}>
+            <Tooltip content={pinned ? t("common.unpinWindow") : t("common.pinWindow")}>
               <button
                 type="button"
-                aria-label={pinned ? "取消置顶" : "窗口置顶"}
+                aria-label={pinned ? t("common.unpinWindow") : t("common.pinWindow")}
                 onClick={() => void handleTogglePin()}
                 className={`flex ${actionBtnSizeClass} shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 style={{
@@ -2666,10 +2668,10 @@ export function StickyNoteWindow({
                   : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
               }`}
             >
-              <Tooltip content={collapsed ? "展开便签" : "折叠便签"}>
+              <Tooltip content={collapsed ? t("note.expandNote") : t("note.collapseNote")}>
                 <button
                   type="button"
-                  aria-label={collapsed ? "展开便签" : "折叠便签"}
+                  aria-label={collapsed ? t("note.expandNote") : t("note.collapseNote")}
                   onClick={() => void handleToggleCollapse()}
                   className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
                 >
@@ -2683,11 +2685,11 @@ export function StickyNoteWindow({
             </div>
           )}
 
-          <Tooltip content="更多选项" disabled={menuOpen}>
+          <Tooltip content={t("note.moreOptions")} disabled={menuOpen}>
             <button
               ref={moreButtonRef}
               type="button"
-              aria-label="更多选项"
+              aria-label={t("note.moreOptions")}
               onClick={() => {
                 closeOverflow(false);
                 if (menuOpen) {
@@ -2734,12 +2736,12 @@ export function StickyNoteWindow({
                 {NOTE_COLORS.map((color) => (
                   <Tooltip
                     key={color}
-                    content={NOTE_THEMES[color].label}
+                    content={getNoteColorLabel(color, locale)}
                     side="left"
                   >
                     <button
                       type="button"
-                      aria-label={NOTE_THEMES[color].label}
+                      aria-label={getNoteColorLabel(color, locale)}
                       onClick={() => void handleColorChange(color)}
                       className="h-3.5 w-3.5 rounded-full transition hover:scale-110"
                       style={{
@@ -2757,10 +2759,10 @@ export function StickyNoteWindow({
                   className="mx-0.5 h-4 w-px shrink-0"
                   style={{ backgroundColor: theme.border }}
                 />
-                <Tooltip content="重命名" shortcut="F2" side="left">
+                <Tooltip content={t("note.rename")} shortcut="F2" side="left">
                   <button
                     type="button"
-                    aria-label="重命名"
+                    aria-label={t("note.rename")}
                     onClick={() => {
                       setMenuOpen(false);
                       resetDeleteConfirm();
@@ -2775,13 +2777,13 @@ export function StickyNoteWindow({
                   </button>
                 </Tooltip>
                 <Tooltip
-                  content="新建标签页"
+                  content={t("note.newTab")}
                   shortcut={newNoteTabShortcut}
                   side="left"
                 >
                   <button
                     type="button"
-                    aria-label="新建标签页"
+                    aria-label={t("note.newTab")}
                     onClick={() => void handleCreateTab()}
                     className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
                       theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
@@ -2792,10 +2794,10 @@ export function StickyNoteWindow({
                   </button>
                 </Tooltip>
                 {isMultiTab && (
-                  <Tooltip content="展开便签" side="left">
+                  <Tooltip content={t("note.expandNote")} side="left">
                     <button
                       type="button"
-                      aria-label="展开便签"
+                      aria-label={t("note.expandNote")}
                       onClick={() => void handleToggleCollapse()}
                       className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
                         theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
@@ -2807,13 +2809,13 @@ export function StickyNoteWindow({
                   </Tooltip>
                 )}
                 <Tooltip
-                  content={confirmDelete ? "再次点击确认删除" : "删除便签"}
+                  content={confirmDelete ? t("note.confirmDeleteAgain") : t("note.deleteNote")}
                   side="left"
                 >
                   <button
                     type="button"
                     aria-label={
-                      confirmDelete ? "再次点击确认删除" : "删除便签"
+                      confirmDelete ? t("note.confirmDeleteAgain") : t("note.deleteNote")
                     }
                     onClick={() => void handleDelete()}
                     className={`flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition ${
@@ -2828,7 +2830,7 @@ export function StickyNoteWindow({
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                    {confirmDelete && <span>确认</span>}
+                    {confirmDelete && <span>{t("common.confirm")}</span>}
                   </button>
                 </Tooltip>
               </div>
@@ -2847,18 +2849,18 @@ export function StickyNoteWindow({
                   className="px-1 pb-1.5 text-[10px] font-medium"
                   style={{ color: theme.muted }}
                 >
-                  主题颜色
+                  {t("note.themeColor")}
                 </div>
                 <div className="flex items-center justify-between gap-1 px-1 pb-2">
                   {NOTE_COLORS.map((color) => (
                     <Tooltip
                       key={color}
-                      content={NOTE_THEMES[color].label}
+                      content={getNoteColorLabel(color, locale)}
                       side="top"
                     >
                       <button
                         type="button"
-                        aria-label={NOTE_THEMES[color].label}
+                        aria-label={getNoteColorLabel(color, locale)}
                         onClick={() => void handleColorChange(color)}
                         className="h-5 w-5 rounded-full transition hover:scale-110"
                         style={{
@@ -2891,7 +2893,7 @@ export function StickyNoteWindow({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <Pencil className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">重命名</span>
+                    <span className="truncate">{t("note.rename")}</span>
                   </span>
                   <kbd
                     className="shrink-0 font-mono text-[10px]"
@@ -2910,7 +2912,7 @@ export function StickyNoteWindow({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <SquarePlus className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">新建标签页</span>
+                    <span className="truncate">{t("note.newTab")}</span>
                   </span>
                   <kbd
                     className="shrink-0 font-mono text-[10px]"
@@ -2935,7 +2937,7 @@ export function StickyNoteWindow({
                         <ChevronUp className="h-3.5 w-3.5 shrink-0" />
                       )}
                       <span className="truncate">
-                        {collapsed ? "展开便签" : "折叠便签"}
+                        {collapsed ? t("note.expandNote") : t("note.collapseNote")}
                       </span>
                     </button>
                     <button
@@ -2947,7 +2949,7 @@ export function StickyNoteWindow({
                       style={{ color: theme.text }}
                     >
                       <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">拆分为独立窗口</span>
+                      <span className="truncate">{t("note.detachToWindow")}</span>
                     </button>
                   </>
                 )}
@@ -2960,7 +2962,7 @@ export function StickyNoteWindow({
                   style={{ color: theme.text }}
                 >
                   <Merge className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">合并所有便签到此窗口</span>
+                  <span className="truncate">{t("note.mergeAllNotes")}</span>
                 </button>
                 <button
                   type="button"
@@ -2976,7 +2978,7 @@ export function StickyNoteWindow({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <BookOpen className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">语法与快捷键速查</span>
+                    <span className="truncate">{t("note.openCheatSheet")}</span>
                   </span>
                   <kbd
                     className="shrink-0 font-mono text-[10px]"
@@ -3005,7 +3007,7 @@ export function StickyNoteWindow({
                 >
                   <Trash2 className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">
-                    {confirmDelete ? "再次点击确认删除" : "删除便签"}
+                    {confirmDelete ? t("note.confirmDeleteAgain") : t("note.deleteNote")}
                   </span>
                 </button>
               </div>
@@ -3084,8 +3086,8 @@ export function StickyNoteWindow({
                 className="flex items-center justify-between px-2 pb-1.5 pt-1 text-[10.5px] font-semibold"
                 style={{ color: theme.muted }}
               >
-                <span>其余标签页 ({overflowTabs.length})</span>
-                <span className="font-normal opacity-75">点击切换</span>
+                <span>{t("note.overflowTabsTitle", { count: overflowTabs.length })}</span>
+                <span className="font-normal opacity-75">{t("note.clickToSwitch")}</span>
               </div>
               <div className="max-h-[220px] overflow-y-auto">
                 {overflowTabs.map(({ tab, slotNumber }) => {
@@ -3131,10 +3133,10 @@ export function StickyNoteWindow({
                           {shortcutHint}
                         </kbd>
                       )}
-                      <Tooltip content="隐藏此便签" side="left">
+                      <Tooltip content={t("note.hideThisNote")} side="left">
                         <button
                           type="button"
-                          aria-label={`隐藏标签页 ${tab.title}`}
+                          aria-label={t("note.hideTabAria", { title: tab.title })}
                           data-tab-close="true"
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
@@ -3165,7 +3167,7 @@ export function StickyNoteWindow({
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">新建标签页</span>
+                  <span className="truncate">{t("note.newTab")}</span>
                 </span>
                 <kbd
                   className="shrink-0 font-mono text-[10px]"
@@ -3189,7 +3191,7 @@ export function StickyNoteWindow({
             backgroundColor: theme.accent,
           }}
         >
-          松开合并为标签页 (+{mergePreview.incomingCount})
+          {t("note.dropToMerge", { count: mergePreview.incomingCount })}
         </div>
       )}
 
@@ -3204,7 +3206,7 @@ export function StickyNoteWindow({
             backgroundColor: theme.accent,
           }}
         >
-          松开拆分为独立窗口
+          {t("note.dropToDetach")}
         </div>
       )}
 

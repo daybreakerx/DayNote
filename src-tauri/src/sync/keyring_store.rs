@@ -29,21 +29,21 @@ pub fn save_refresh_token(
 ) -> Result<(), String> {
     let username = build_keyring_username(account_id, config_dir);
     let entry = keyring::Entry::new(KEYRING_SERVICE, &username)
-        .map_err(|e| format!("初始化系统凭据库失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("初始化系统凭据库失败", "Failed to initialize system credential store")))?;
     entry
         .set_password(refresh_token)
-        .map_err(|e| format!("保存登录凭据到系统凭据库失败: {e}"))
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("保存登录凭据到系统凭据库失败", "Failed to save credentials to system credential store")))
 }
 
 pub fn load_refresh_token(account_id: &str, config_dir: &Path) -> Result<Option<String>, String> {
     let username = build_keyring_username(account_id, config_dir);
     let entry = keyring::Entry::new(KEYRING_SERVICE, &username)
-        .map_err(|e| format!("初始化系统凭据库失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("初始化系统凭据库失败", "Failed to initialize system credential store")))?;
     match entry.get_password() {
         Ok(token) if !token.trim().is_empty() => Ok(Some(token)),
         Ok(_) => Ok(None),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(err) => Err(format!("读取系统凭据库失败: {err}")),
+        Err(err) => Err(format!("{}: {err}", crate::i18n::pick("读取系统凭据库失败", "Failed to read system credential store"))),
     }
 }
 

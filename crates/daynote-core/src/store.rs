@@ -26,6 +26,15 @@ const WELCOME_NOTE_CONTENT: &str = "# 欢迎使用 DayNote\n\n\
 - [ ] 右键系统托盘图标可打开设置、切换存储目录与自定义快捷键\n\n\
 > 快捷键 `Ctrl+Alt+N` 可随时新建一张便签。\n";
 
+const WELCOME_NOTE_TITLE_EN: &str = "Welcome to DayNote";
+const WELCOME_NOTE_CONTENT_EN: &str = "# Welcome to DayNote\n\n\
+Click any line to reveal raw **Obsidian-style** Markdown syntax; move the cursor away to render it cleanly.\n\n\
+- [ ] Click the top title to rename the note file directly\n\
+- [x] Pure local `.md` storage — never pollutes your Obsidian frontmatter\n\
+- [ ] Drag to the left, right, or top screen edge to auto-hide; click the lock icon to keep it expanded\n\
+- [ ] Right-click the system tray icon to open Settings, change the storage folder, or customize shortcuts\n\n\
+> Press `Ctrl+Alt+N` anytime to create a new note.\n";
+
 /// Result of reconciling `.daynote/meta.json` with the Markdown files on disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -495,6 +504,14 @@ impl NoteStore {
     }
 
     pub fn create_note(&self, input: Option<CreateNoteInput>) -> Result<Note, CoreError> {
+        self.create_note_with_default_prefix(input, "新便签")
+    }
+
+    pub fn create_note_with_default_prefix(
+        &self,
+        input: Option<CreateNoteInput>,
+        default_title_prefix: &str,
+    ) -> Result<Note, CoreError> {
         let input = input.unwrap_or_default();
         self.sync_directory()?;
         let mut doc = self.load_document()?;
@@ -514,7 +531,7 @@ impl NoteStore {
                 }
                 title.to_string()
             }
-            None => self.next_auto_title(&doc.notes),
+            None => self.next_auto_title_with_prefix(&doc.notes, default_title_prefix),
         };
 
         let id = Uuid::new_v4().to_string();
@@ -602,10 +619,15 @@ impl NoteStore {
         Ok(note)
     }
 
-    fn next_auto_title(&self, records: &[NoteRecord]) -> String {
+    fn next_auto_title_with_prefix(&self, records: &[NoteRecord], prefix: &str) -> String {
+        let prefix = if prefix.trim().is_empty() {
+            "新便签"
+        } else {
+            prefix.trim()
+        };
         let mut index = 1u64;
         loop {
-            let candidate = format!("新便签 {index}");
+            let candidate = format!("{prefix} {index}");
             let file_name = format_file_name(&candidate);
             let tracked = records.iter().any(|record| {
                 record.meta.title == candidate
@@ -894,14 +916,23 @@ impl NoteStore {
     }
 
     pub fn ensure_welcome_note(&self) -> Result<Vec<Note>, CoreError> {
+        self.ensure_welcome_note_with_locale(false)
+    }
+
+    pub fn ensure_welcome_note_with_locale(&self, is_en: bool) -> Result<Vec<Note>, CoreError> {
         let existing = self.list_notes()?;
         if !existing.is_empty() {
             return Ok(existing);
         }
+        let (title, content) = if is_en {
+            (WELCOME_NOTE_TITLE_EN, WELCOME_NOTE_CONTENT_EN)
+        } else {
+            (WELCOME_NOTE_TITLE, WELCOME_NOTE_CONTENT)
+        };
         let welcome = self.create_note(Some(CreateNoteInput {
-            title: Some(WELCOME_NOTE_TITLE.to_string()),
+            title: Some(title.to_string()),
             color: Some(NoteColor::Yellow),
-            content: Some(WELCOME_NOTE_CONTENT.to_string()),
+            content: Some(content.to_string()),
             ..Default::default()
         }))?;
         Ok(vec![welcome])
@@ -1503,23 +1534,13 @@ impl NoteStore {
     ) -> Result<(String, String), CoreError> {
         const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
         if bytes.is_empty() {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "剪贴板图片内容为空",
-            )));
+            return Err(CoreError::EmptyImage);
         }
         if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "图片体积不能超过 20 MB",
-            )));
+            return Err(CoreError::ImageTooLarge);
         }
-        let ext = extension_for_image_mime(mime_type).ok_or_else(|| {
-            CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                format!("不支持的图片格式：{mime_type}"),
-            ))
-        })?;
+        let ext = extension_for_image_mime(mime_type)
+            .ok_or_else(|| CoreError::UnsupportedImageFormat(mime_type.to_string()))?;
         let assets_dir = self.notes_dir.join("assets");
         fs::create_dir_all(&assets_dir)?;
 
@@ -1575,12 +1596,8 @@ impl NoteStore {
 
     pub fn read_image_asset(&self, rel_path: &str) -> Result<(String, Vec<u8>), CoreError> {
         const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-        let sanitized = sanitize_relative_asset_path(rel_path).ok_or_else(|| {
-            CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "无效的图片路径",
-            ))
-        })?;
+        let sanitized = sanitize_relative_asset_path(rel_path)
+            .ok_or(CoreError::InvalidImagePath)?;
 
         let mut candidate = self.notes_dir.join(&sanitized);
         if !candidate.exists() && !sanitized.contains('/') {
@@ -1593,10 +1610,7 @@ impl NoteStore {
         let canonical_root = fs::canonicalize(&self.notes_dir)?;
         let canonical_target = fs::canonicalize(&candidate)?;
         if !canonical_target.starts_with(&canonical_root) {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::PermissionDenied,
-                "图片路径超出当前数据目录范围",
-            )));
+            return Err(CoreError::ImagePathOutOfBounds);
         }
 
         let ext = canonical_target
@@ -1604,19 +1618,12 @@ impl NoteStore {
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        let mime = mime_for_image_extension(&ext).ok_or_else(|| {
-            CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "不支持的图片文件类型",
-            ))
-        })?;
+        let mime = mime_for_image_extension(&ext)
+            .ok_or(CoreError::UnsupportedImageFileType)?;
 
         let meta = fs::metadata(&canonical_target)?;
         if meta.len() > MAX_IMAGE_BYTES {
-            return Err(CoreError::Io(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "图片体积过大",
-            )));
+            return Err(CoreError::ImageTooLarge);
         }
 
         let bytes = fs::read(&canonical_target)?;

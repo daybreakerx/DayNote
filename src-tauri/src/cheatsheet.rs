@@ -16,7 +16,6 @@ const CHEATSHEET_WIDTH: f64 = 456.0;
 const CHEATSHEET_HEIGHT: f64 = 600.0;
 const CHEATSHEET_MIN_WIDTH: f64 = 400.0;
 const CHEATSHEET_MIN_HEIGHT: f64 = 460.0;
-const NO_OPEN_NOTE_ERROR: &str = "请先打开一张便签";
 
 #[derive(Default)]
 pub struct LastFocusedNoteState {
@@ -266,7 +265,7 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
     let pending_gen = crate::utility_reveal::mark_pending(CHEATSHEET_WINDOW_LABEL);
     let mut builder =
         webview_window_builder(app, CHEATSHEET_WINDOW_LABEL, WebviewUrl::App(url.into()))
-            .title("DayNote 语法与快捷键速查")
+            .title(crate::i18n::cheatsheet_window_title(crate::i18n::current_language()))
             .visible(false)
             .inner_size(outer_w, outer_h)
             .min_inner_size(
@@ -339,7 +338,7 @@ pub fn insert_markdown_into_last_note_blocking(
     app: &AppHandle,
     payload: InsertMarkdownPayload,
 ) -> Result<CheatSheetTarget, String> {
-    let target = get_cheatsheet_target(app).ok_or_else(|| NO_OPEN_NOTE_ERROR.to_string())?;
+    let target = get_cheatsheet_target(app).ok_or_else(|| crate::i18n::no_open_note_error().to_string())?;
 
     if let Some(dock) = app.try_state::<DockManager>() {
         dock.expand_window_if_hidden(app, &target.window_label);
