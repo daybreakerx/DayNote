@@ -53,6 +53,7 @@ const POST_REVEAL_IGNORE_MS: u64 = 500;
 const SELF_HEAL_BASE_BACKOFF_MS: u64 = 400;
 const SELF_HEAL_MAX_BACKOFF_MS: u64 = 5_000;
 const SELF_HEAL_STYLE_INTERVAL_MS: u64 = 2_000;
+const TOPMOST_HEAL_INTERVAL_MS: u64 = 2_000;
 pub const NEW_NOTE_GAP_LOGICAL: f64 = 16.0;
 pub const NEW_NOTE_DOCK_MARGIN_LOGICAL: f64 = 48.0;
 const NEW_NOTE_GRID_STEP_LOGICAL: f64 = 24.0;
@@ -106,6 +107,47 @@ pub fn should_expand_after_pause_toggle(payload: &DockStatePayload) -> bool {
     payload.auto_hide_paused
         && payload.visual_state == DockVisualState::Hidden
         && payload.dock_edge.is_some()
+}
+
+/// Decides whether an OS `WindowEvent::Focused(true)` event on a docked-hidden window should
+/// trigger expansion. Rejects passive OS focus transfers (e.g. when the user minimizes another
+/// foreground window) unless the cursor is actually inside the window's edge trigger zone.
+pub fn should_expand_on_focus(
+    visual_state: DockVisualState,
+    dock_edge: Option<DockEdge>,
+    cursor_in_trigger: bool,
+) -> bool {
+    visual_state == DockVisualState::Hidden && dock_edge.is_some() && cursor_in_trigger
+}
+
+/// Decides whether the coordinator should run a periodic non-activating topmost health check
+/// for a docked-hidden window. Skips healing while a fullscreen app/game is active.
+pub fn should_attempt_topmost_heal(
+    is_hidden: bool,
+    fullscreen_active: bool,
+    elapsed_since_last_ms: Option<u64>,
+) -> bool {
+    if !is_hidden || fullscreen_active {
+        return false;
+    }
+    elapsed_since_last_ms.map_or(true, |ms| ms >= TOPMOST_HEAL_INTERVAL_MS)
+}
+
+/// Decides whether pressing the primary mouse button inside a hidden `Strip`-mode window's
+/// edge trigger zone should expand it immediately (compensating for `WS_EX_NOACTIVATE`
+/// suppressing OS `Focused(true)` events on direct clicks).
+pub fn should_expand_strip_on_click(
+    visual_state: DockVisualState,
+    hide_mode: DockHideMode,
+    mouse_down: bool,
+    is_dragging_note_window: bool,
+    cursor_in_trigger: bool,
+) -> bool {
+    visual_state == DockVisualState::Hidden
+        && hide_mode == DockHideMode::Strip
+        && mouse_down
+        && !is_dragging_note_window
+        && cursor_in_trigger
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1319,8 +1361,12 @@ impl DockManager {
                     }
 
                     let _ = win.set_position(PhysicalPosition::new(hx, hy));
-                    let _ = win.show();
+                    platform::set_window_no_activate(&win, true);
+                    platform::show_window_no_activate(&win);
                     platform::apply_sticky_window_style(&win);
+                    if !platform::is_fullscreen_app_active() {
+                        let _ = platform::ensure_window_topmost_no_activate(&win);
+                    }
                     if let Some(updated_rect) = read_window_rect(&win) {
                         if let Ok(mut guard) = self.inner.lock() {
                             if let Some(rt) = guard.windows.get_mut(&label) {
@@ -1410,6 +1456,7 @@ impl DockManager {
                         .unwrap_or(false);
                     if still_hidden_tag {
                         if let Some(win) = app.get_webview_window(label) {
+                            platform::set_window_no_activate(&win, false);
                             platform::hide_window(&win);
                         }
                     }
@@ -1792,35 +1839,112 @@ impl DockManager {
         }
     }
 
-    /// Immediately expands a hidden docked window when the user clicks or focuses its tag.
+    /// Expands a hidden docked window when the user directly clicks its visible edge strip/tag,
+    /// while ignoring passive OS focus transfers (such as minimizing another foreground window).
     pub fn on_window_focused(&self, app: &AppHandle, window_label: &str) {
-        let edge = self
-            .inner
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.windows.get(window_label).and_then(|rt| {
-                    if rt.revealed && rt.visual_state == DockVisualState::Hidden {
-                        rt.dock_edge
-                    } else {
-                        None
+        let candidate = self.inner.lock().ok().and_then(|g| {
+            let rt = g.windows.get(window_label)?;
+            if !rt.revealed || rt.visual_state != DockVisualState::Hidden {
+                return None;
+            }
+            let edge = rt.dock_edge?;
+            Some((
+                edge,
+                g.hide_mode,
+                g.strip_width_logical,
+                g.peek_strip_logical,
+                g.handle_length_logical,
+                rt.expanded_rect,
+                rt.hidden_work_area,
+                rt.handle_slot,
+                rt.visual_state,
+            ))
+        });
+
+        let Some((
+            edge,
+            hide_mode,
+            strip_width,
+            peek_strip,
+            handle_length,
+            saved_exp,
+            saved_hidden_work,
+            handle_slot,
+            visual_state,
+        )) = candidate
+        else {
+            return;
+        };
+
+        let manager = self.clone();
+        let app_handle = app.clone();
+        let label_owned = window_label.to_string();
+        thread::spawn(move || {
+            let cursor_in_trigger = match app_handle.cursor_position().ok() {
+                Some(cursor_pos) => {
+                    let geom = app_handle
+                        .get_webview_window(&label_owned)
+                        .and_then(|win| read_window_and_work_area(&win))
+                        .or_else(|| {
+                            let (exp, (work, sc)) = (saved_exp?, saved_hidden_work?);
+                            Some((exp, work, sc))
+                        });
+                    match geom {
+                        Some((win_rect, work_rect, scale)) => match hide_mode {
+                            DockHideMode::Strip => is_cursor_in_strip_trigger_zone(
+                                cursor_pos.x,
+                                cursor_pos.y,
+                                win_rect,
+                                work_rect,
+                                edge,
+                                scale,
+                                strip_width,
+                            ),
+                            DockHideMode::Tag => {
+                                let exp_rect = saved_exp.unwrap_or(win_rect);
+                                let (slot_start, slot_len) = handle_slot.unwrap_or_else(|| {
+                                    preferred_handle_slot_for_rect(
+                                        exp_rect,
+                                        edge,
+                                        scale,
+                                        handle_length,
+                                    )
+                                });
+                                is_cursor_in_tag_trigger_zone(
+                                    cursor_pos.x,
+                                    cursor_pos.y,
+                                    slot_start,
+                                    slot_len,
+                                    work_rect,
+                                    edge,
+                                    scale,
+                                    peek_strip,
+                                )
+                            }
+                        },
+                        None => false,
                     }
-                })
-            });
-        if let Some(edge) = edge {
-            let manager = self.clone();
-            let app_handle = app.clone();
-            let label_owned = window_label.to_string();
-            thread::spawn(move || {
+                }
+                None => false,
+            };
+
+            if should_expand_on_focus(visual_state, Some(edge), cursor_in_trigger) {
                 manager.expand_docked_window(&app_handle, &label_owned, edge);
-            });
-        }
+            }
+        });
     }
 
     pub fn clear_all(&self, app: &AppHandle) {
         platform::clear_all_dock_handles(app);
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.windows.clear();
+        let labels: Vec<String> = if let Ok(mut guard) = self.inner.lock() {
+            guard.windows.drain().map(|(label, _)| label).collect()
+        } else {
+            Vec::new()
+        };
+        for label in labels {
+            if let Some(win) = app.get_webview_window(&label) {
+                platform::set_window_no_activate(&win, false);
+            }
         }
     }
 
@@ -2077,8 +2201,9 @@ impl DockManager {
         };
         self.set_scale_factor(window_label, scale);
 
-        // Always remove any native dock handle before changing dock edge or undocking.
+        // Always remove any native dock handle and restore normal activation before changing dock edge or undocking.
         platform::remove_dock_handle(app, window_label);
+        platform::set_window_no_activate(&win, false);
         let base_rect = saved_expanded
             .map(|exp| RectPx {
                 x: exp.x,
@@ -2349,8 +2474,9 @@ impl DockManager {
                     scale,
                     strip_width,
                 );
+                platform::set_window_no_activate(&win, true);
                 if !win.is_visible().unwrap_or(true) {
-                    let _ = win.show();
+                    platform::show_window_no_activate(&win);
                     platform::apply_sticky_window_style(&win);
                 }
                 self.animate_to(
@@ -2463,6 +2589,7 @@ impl DockManager {
             if !valid {
                 return;
             }
+            platform::set_window_no_activate(&win, false);
             if !win.is_visible().unwrap_or(true) {
                 let _ = win.show();
                 platform::apply_sticky_window_style(&win);
@@ -2515,6 +2642,7 @@ impl DockManager {
                 return;
             }
 
+            platform::set_window_no_activate(&win, false);
             let is_visible = win.is_visible().unwrap_or(false);
             let start_override =
                 if !is_visible || (prev_state == DockVisualState::Hidden && !was_animating) {
@@ -3088,6 +3216,28 @@ impl DockManager {
             }
             #[cfg(not(target_os = "windows"))]
             let _ = (should_finalize_windows_tag_hide, &app_handle);
+
+            if target_state == DockVisualState::Hidden {
+                let still_hidden_strip = manager
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        if g.hide_mode != DockHideMode::Strip {
+                            return Some(false);
+                        }
+                        g.windows.get(&label_owned).map(|rt| {
+                            rt.anim_gen == my_gen && rt.visual_state == DockVisualState::Hidden
+                        })
+                    })
+                    .unwrap_or(false);
+                if still_hidden_strip {
+                    platform::set_window_no_activate(&win, true);
+                    if !platform::is_fullscreen_app_active() {
+                        let _ = platform::ensure_window_topmost_no_activate(&win);
+                    }
+                }
+            }
         });
     }
 
@@ -3097,6 +3247,8 @@ impl DockManager {
     pub fn start_coordinator(&self, app: AppHandle) {
         let manager = self.clone();
         let mut hidden_heal_states: HashMap<String, HiddenHealState> = HashMap::new();
+        let mut last_topmost_heal_at: HashMap<String, Instant> = HashMap::new();
+        let mut strip_cached_geom: HashMap<String, (RectPx, RectPx, f64)> = HashMap::new();
         thread::spawn(move || loop {
             let (has_active_work, hide_mode, strip_width, peek_strip, handle_length, snapshot) =
                 match manager.inner.lock() {
@@ -3127,6 +3279,8 @@ impl DockManager {
 
             if !has_active_work {
                 hidden_heal_states.clear();
+                last_topmost_heal_at.clear();
+                strip_cached_geom.clear();
                 thread::sleep(Duration::from_millis(IDLE_POLL_MS));
                 continue;
             }
@@ -3286,6 +3440,8 @@ impl DockManager {
                 }
                 let Some(win) = app.get_webview_window(&window_label) else {
                     hidden_heal_states.remove(&window_label);
+                    last_topmost_heal_at.remove(&window_label);
+                    strip_cached_geom.remove(&window_label);
                     continue;
                 };
                 if !mouse_down
@@ -3296,6 +3452,8 @@ impl DockManager {
                 }
                 if rt.visual_state != DockVisualState::Hidden {
                     hidden_heal_states.remove(&window_label);
+                    last_topmost_heal_at.remove(&window_label);
+                    strip_cached_geom.remove(&window_label);
                 }
 
                 // 1. Handle debounced post-move / post-resize geometry save & auto-snap/detach
@@ -3340,6 +3498,17 @@ impl DockManager {
                     // while its pure-Win32 layered edge handle is visible. Never skip polling
                     // because the Tauri window is hidden, and skip off-screen position drift healing.
                     hidden_heal_states.remove(&window_label);
+                    let elapsed_ms = last_topmost_heal_at
+                        .get(&window_label)
+                        .map(|t| now.duration_since(*t).as_millis() as u64);
+                    if should_attempt_topmost_heal(
+                        true,
+                        platform::is_fullscreen_app_active(),
+                        elapsed_ms,
+                    ) {
+                        last_topmost_heal_at.insert(window_label.clone(), now);
+                        platform::ensure_dock_handle_topmost(&app, &window_label);
+                    }
                     let cached = match (rt.expanded_rect, rt.hidden_work_area) {
                         (Some(exp), Some((work, sc))) => Some((exp, work, sc)),
                         _ if !mouse_down => {
@@ -3401,8 +3570,31 @@ impl DockManager {
                     continue;
                 }
 
-                // Skip blocking OS geometry queries while dragging.
+                // Skip blocking OS geometry queries while dragging, but allow direct clicks on
+                // a hidden Strip-mode edge to expand immediately using cached geometry.
                 if mouse_down {
+                    if let (Some(cursor_pos), Some((cached_win, cached_work, cached_scale))) =
+                        (cursor, strip_cached_geom.get(&window_label).copied())
+                    {
+                        let in_trigger = is_cursor_in_strip_trigger_zone(
+                            cursor_pos.x,
+                            cursor_pos.y,
+                            cached_win,
+                            cached_work,
+                            edge,
+                            cached_scale,
+                            strip_width,
+                        );
+                        if should_expand_strip_on_click(
+                            rt.visual_state,
+                            hide_mode,
+                            mouse_down,
+                            is_dragging_note_window,
+                            in_trigger,
+                        ) {
+                            manager.expand_docked_window(&app, &window_label, edge);
+                        }
+                    }
                     continue;
                 }
                 let Some((win_rect, work_rect, scale)) = read_window_and_work_area(&win) else {
@@ -3411,6 +3603,9 @@ impl DockManager {
                 manager.set_scale_factor(&window_label, scale);
 
                 if rt.visual_state == DockVisualState::Hidden {
+                    if hide_mode == DockHideMode::Strip {
+                        strip_cached_geom.insert(window_label.clone(), (win_rect, work_rect, scale));
+                    }
                     let exp_rect = rt
                         .expanded_rect
                         .map(|exp| RectPx {
@@ -3489,7 +3684,9 @@ impl DockManager {
                                 });
                             if should_restore_style {
                                 platform::apply_sticky_window_style(&win);
-                                let _ = win.set_always_on_top(true);
+                                if !platform::is_fullscreen_app_active() {
+                                    let _ = platform::ensure_window_topmost_no_activate(&win);
+                                }
                             }
 
                             let attempts = previous_heal
@@ -3521,6 +3718,36 @@ impl DockManager {
                         }
                     } else {
                         hidden_heal_states.remove(&window_label);
+                        if hide_mode == DockHideMode::Strip {
+                            let elapsed_ms = last_topmost_heal_at
+                                .get(&window_label)
+                                .map(|t| now.duration_since(*t).as_millis() as u64);
+                            if should_attempt_topmost_heal(
+                                true,
+                                platform::is_fullscreen_app_active(),
+                                elapsed_ms,
+                            ) {
+                                let still_hidden_strip = manager
+                                    .inner
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| {
+                                        if g.hide_mode != DockHideMode::Strip {
+                                            return Some(false);
+                                        }
+                                        g.windows.get(&window_label).map(|entry| {
+                                            entry.visual_state == DockVisualState::Hidden
+                                                && !entry.animating
+                                        })
+                                    })
+                                    .unwrap_or(false);
+                                if still_hidden_strip {
+                                    last_topmost_heal_at.insert(window_label.clone(), now);
+                                    platform::set_window_no_activate(&win, true);
+                                    let _ = platform::ensure_window_topmost_no_activate(&win);
+                                }
+                            }
+                        }
                     }
 
                     let Some(cursor_pos) = cursor else {
@@ -3660,6 +3887,7 @@ impl DockManager {
             if should_detach_dock(win_rect, work_rect, edge, scale) {
                 // User dragged the docked window away from the screen edge -> auto-undock.
                 platform::remove_dock_handle(app, window_label);
+                platform::set_window_no_activate(win, false);
                 let (latest_pinned, active_note_id) = if let Ok(mut guard) = self.inner.lock() {
                     if let Some(entry) = guard.windows.get_mut(window_label) {
                         entry.dock_edge = None;
@@ -4966,5 +5194,95 @@ mod tests {
         let payload = tag_mgr.get_dock_state("note-win-test");
         let json = serde_json::to_value(&payload).expect("serialize dock state payload");
         assert_eq!(json["dockHideMode"], "tag");
+    }
+
+    #[test]
+    fn focus_event_only_expands_hidden_window_when_cursor_is_in_trigger_zone() {
+        // Passive OS focus transfer (e.g. minimizing another foreground window) must not expand.
+        assert!(!should_expand_on_focus(
+            DockVisualState::Hidden,
+            Some(DockEdge::Right),
+            false
+        ));
+        // Direct click on the edge strip/tag (cursor in trigger zone) expands immediately.
+        assert!(should_expand_on_focus(
+            DockVisualState::Hidden,
+            Some(DockEdge::Right),
+            true
+        ));
+        // Already expanded or undocked windows never trigger hidden-focus expansion.
+        assert!(!should_expand_on_focus(
+            DockVisualState::Expanded,
+            Some(DockEdge::Right),
+            true
+        ));
+        assert!(!should_expand_on_focus(
+            DockVisualState::Hidden,
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn topmost_heal_respects_hidden_state_fullscreen_and_interval() {
+        assert!(should_attempt_topmost_heal(true, false, None));
+        assert!(!should_attempt_topmost_heal(
+            true,
+            false,
+            Some(TOPMOST_HEAL_INTERVAL_MS - 1)
+        ));
+        assert!(should_attempt_topmost_heal(
+            true,
+            false,
+            Some(TOPMOST_HEAL_INTERVAL_MS)
+        ));
+        // Suppress topmost reassertion while a fullscreen video/game is active.
+        assert!(!should_attempt_topmost_heal(true, true, None));
+        assert!(!should_attempt_topmost_heal(
+            true,
+            true,
+            Some(TOPMOST_HEAL_INTERVAL_MS * 5)
+        ));
+        // Non-hidden windows do not run hidden topmost healing.
+        assert!(!should_attempt_topmost_heal(false, false, None));
+    }
+
+    #[test]
+    fn strip_click_expands_only_when_hidden_strip_clicked_without_dragging() {
+        assert!(should_expand_strip_on_click(
+            DockVisualState::Hidden,
+            DockHideMode::Strip,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_expand_strip_on_click(
+            DockVisualState::Hidden,
+            DockHideMode::Strip,
+            true,
+            true,
+            true
+        ));
+        assert!(!should_expand_strip_on_click(
+            DockVisualState::Hidden,
+            DockHideMode::Strip,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_expand_strip_on_click(
+            DockVisualState::Hidden,
+            DockHideMode::Tag,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_expand_strip_on_click(
+            DockVisualState::Expanded,
+            DockHideMode::Strip,
+            true,
+            false,
+            true
+        ));
     }
 }
