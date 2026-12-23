@@ -10,6 +10,7 @@ import {
   noteBridge,
   type WindowBootstrapPayload,
 } from "./lib/bridge";
+import { useI18n } from "./lib/i18n";
 import type { DockStatePayload, Note, TabSummary } from "./types/note";
 
 interface ResolvedWindowState {
@@ -73,6 +74,7 @@ function NoteApp() {
   const [initialDockState] = useState<DockStatePayload | undefined>(
     () => bootstrap?.dockState
   );
+  const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
   const revealedRef = useRef(false);
 
@@ -171,7 +173,7 @@ function NoteApp() {
   if (error) {
     return (
       <div className="flex h-screen items-center justify-center bg-amber-50 p-4 text-sm text-red-700">
-        加载便签失败：{error}
+        {t("app.loadNoteFailed", { error })}
       </div>
     );
   }

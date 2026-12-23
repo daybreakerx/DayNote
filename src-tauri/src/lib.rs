@@ -1,6 +1,7 @@
 mod cheatsheet;
 mod commands;
 mod dock;
+mod i18n;
 mod platform;
 mod settings;
 mod sync;
@@ -71,7 +72,9 @@ pub fn run() {
             let settings_manager = settings::SettingsManager::new(&handle);
             let notes_dir = settings_manager.resolve_notes_dir();
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
-            let _ = store.ensure_welcome_note().map_err(|e| e.to_string())?;
+            let _ = store
+                .ensure_welcome_note_with_locale(i18n::is_en())
+                .map_err(|e| e.to_string())?;
 
             let initial_hide_mode = settings_manager.dock_hide_mode();
             let initial_strip_width = settings_manager.dock_strip_width() as f64;
@@ -174,6 +177,7 @@ pub fn run() {
             commands::update_dock_handle_length,
             commands::update_default_note_color,
             commands::update_new_note_mode,
+            commands::set_app_language,
             commands::open_settings_window,
             commands::close_settings_window,
             commands::open_cheatsheet_window,

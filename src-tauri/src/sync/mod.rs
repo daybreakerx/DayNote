@@ -530,7 +530,7 @@ impl SyncManager {
         {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             if guard.config.account_id.is_some() {
-                return Err("请先退出当前账号再切换服务区".to_string());
+                return Err(crate::i18n::pick("请先退出当前账号再切换服务区", "Sign out before switching cloud regions").to_string());
             }
             guard.config.region = region;
             guard.config.save(&self.config_dir)?;
@@ -670,7 +670,7 @@ impl SyncManager {
                         } else {
                             SyncStatusKind::LoggedOut
                         };
-                        if err != "已取消登录" {
+                        if !crate::i18n::is_login_cancelled_error(&err) {
                             guard.last_error = Some(err);
                         }
                     }
@@ -761,7 +761,7 @@ impl SyncManager {
         let read_cached = || -> Result<(String, String, String, Option<String>), String> {
             let guard = self.inner.lock().map_err(|e| e.to_string())?;
             let Some(account_id) = guard.config.account_id.clone() else {
-                return Err("尚未登录 DayNote 账号".to_string());
+                return Err(crate::i18n::pick("尚未登录 DayNote 账号", "Not signed in to a DayNote account").to_string());
             };
             let device_id = guard
                 .config
@@ -792,7 +792,7 @@ impl SyncManager {
         }
 
         let refresh_token = load_refresh_token(&account_id, &self.config_dir)?
-            .ok_or_else(|| "登录凭据已失效，请重新登录".to_string())?;
+            .ok_or_else(|| crate::i18n::pick("登录凭据已失效，请重新登录", "Session expired. Please sign in again.").to_string())?;
 
         let refreshed = match refresh_session(&self.http, &origin, &refresh_token).await {
             Ok(refreshed) => refreshed,
@@ -807,9 +807,10 @@ impl SyncManager {
                         if let Some(aid) = revoked_account_id {
                             delete_refresh_token(&aid, &self.config_dir);
                         }
-                        guard.last_error = Some(REFRESH_INVALID_MESSAGE.to_string());
+                        guard.last_error = Some(crate::i18n::pick(REFRESH_INVALID_MESSAGE, "Credentials expired. Please sign in to your DayNote account again.").to_string());
                     }
-                    return Err(format!("{REAUTH_REQUIRED_PREFIX}{REFRESH_INVALID_MESSAGE}"));
+                    let msg = crate::i18n::pick(REFRESH_INVALID_MESSAGE, "Credentials expired. Please sign in to your DayNote account again.");
+                    return Err(format!("{REAUTH_REQUIRED_PREFIX}{msg}"));
                 }
                 return Err(err);
             }
@@ -977,7 +978,7 @@ impl SyncManager {
                                     let _ = guard.config.save(&self.config_dir);
                                 }
                                 guard.status = SyncStatusKind::DeletionPending;
-                                guard.last_error = Some(DELETION_PENDING_MESSAGE.to_string());
+                                guard.last_error = Some(crate::i18n::pick(DELETION_PENDING_MESSAGE, "Account is in a deletion cooling-off period and cloud sync is paused. Cancel deletion on the web, then click Sync Now.").to_string());
                             }
                             Some(CloudGuard::SessionRevoked) => {
                                 // 会话已被吊销：立刻清理本地会话并提示重新登录，
@@ -987,7 +988,7 @@ impl SyncManager {
                                 if let Some(aid) = revoked_account_id {
                                     delete_refresh_token(&aid, &self.config_dir);
                                 }
-                                guard.last_error = Some(SESSION_REVOKED_MESSAGE.to_string());
+                                guard.last_error = Some(crate::i18n::pick(SESSION_REVOKED_MESSAGE, "Session expired (signed out on another device or email changed). Please sign in again.").to_string());
                             }
                             None => {
                                 guard.last_error = Some(err.clone());
@@ -1103,7 +1104,7 @@ impl SyncManager {
                                         let _ = state.config.save(&mgr.config_dir);
                                     }
                                     state.status = SyncStatusKind::DeletionPending;
-                                    state.last_error = Some(DELETION_PENDING_MESSAGE.to_string());
+                                    state.last_error = Some(crate::i18n::pick(DELETION_PENDING_MESSAGE, "Account is in a deletion cooling-off period and cloud sync is paused. Cancel deletion on the web, then click Sync Now.").to_string());
                                 }
                                 CloudGuard::SessionRevoked => {
                                     let revoked_account_id =
@@ -1111,7 +1112,7 @@ impl SyncManager {
                                     if let Some(aid) = revoked_account_id {
                                         delete_refresh_token(&aid, &mgr.config_dir);
                                     }
-                                    state.last_error = Some(SESSION_REVOKED_MESSAGE.to_string());
+                                    state.last_error = Some(crate::i18n::pick(SESSION_REVOKED_MESSAGE, "Session expired (signed out on another device or email changed). Please sign in again.").to_string());
                                 }
                             }
                         }
@@ -1246,7 +1247,7 @@ impl SyncManager {
             .bearer_auth(&access_token)
             .send()
             .await
-            .map_err(|e| format!("获取 MCP 配置失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("获取 MCP 配置失败", "Failed to fetch MCP settings")))?;
         if !resp.status().is_success() {
             // Fallback to derived endpoints when server is unreachable or returns error
             let mcp_enabled = self
@@ -1265,7 +1266,7 @@ impl SyncManager {
         let parsed: McpOverviewResponse = resp
             .json()
             .await
-            .map_err(|e| format!("解析 MCP 配置失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析 MCP 配置失败", "Failed to parse MCP settings")))?;
         if let Ok(mut guard) = self.inner.lock() {
             guard.mcp_enabled = parsed.mcp_enabled;
         }
@@ -1286,11 +1287,11 @@ impl SyncManager {
             .json(&serde_json::json!({ "mcpEnabled": enabled }))
             .send()
             .await
-            .map_err(|e| format!("更新 MCP 开关失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("更新 MCP 开关失败", "Failed to update MCP toggle")))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!("更新 MCP 开关失败 ({status}): {text}"));
+            return Err(format!("{} ({status}): {text}", crate::i18n::pick("更新 MCP 开关失败", "Failed to update MCP toggle")));
         }
         if let Ok(mut guard) = self.inner.lock() {
             guard.mcp_enabled = enabled;

@@ -2262,3 +2262,19 @@ fn scan_disk_aborts_sync_on_windows_sharing_lock_without_dropping_meta() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].meta.id, note.meta.id);
 }
+
+#[test]
+fn ensure_welcome_note_with_english_locale_and_custom_default_prefix() {
+    let dir = tempdir().unwrap();
+    let store = NoteStore::new(dir.path().to_path_buf()).unwrap();
+
+    let notes = store.ensure_welcome_note_with_locale(true).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].meta.title, "Welcome to DayNote");
+    assert!(notes[0].content.contains("Welcome to DayNote"));
+
+    let created = store
+        .create_note_with_default_prefix(None, "New Note")
+        .unwrap();
+    assert_eq!(created.meta.title, "New Note 1");
+}

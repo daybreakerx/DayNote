@@ -28,7 +28,8 @@
     "windows": {
       "nsis": {
         "languages": [
-          "SimpChinese"
+          "SimpChinese",
+          "English"
         ],
         "displayLanguageSelector": false,
         "installMode": "currentUser",

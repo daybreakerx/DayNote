@@ -1,8 +1,6 @@
-const MODIFIER_KEY_NAMES = new Set(["Control", "Alt", "Shift", "Meta"]);
+import { translate, getLocale, type ResolvedLocale } from "./i18n";
 
-const MODIFIER_REQUIRED_ERROR = "请包含 Ctrl、Alt 或 Shift 组合键";
-const UNSUPPORTED_KEY_ERROR =
-  "暂不支持该按键，请尝试字母、数字或功能键";
+const MODIFIER_KEY_NAMES = new Set(["Control", "Alt", "Shift", "Meta"]);
 
 const SPECIAL_CODE_MAP: Record<string, string> = {
   Space: "Space",
@@ -40,14 +38,15 @@ function mapCodeToKeyName(code: string): string | null {
 }
 
 export function keyboardEventToAccelerator(
-  event: KeyboardEvent
+  event: KeyboardEvent,
+  locale: ResolvedLocale = getLocale()
 ): { accelerator: string } | { error: string } | null {
   // Ignore standalone modifier presses and wait for the main key.
   if (MODIFIER_KEY_NAMES.has(event.key)) return null;
 
   const keyName = mapCodeToKeyName(event.code);
   if (!keyName) {
-    return { error: UNSUPPORTED_KEY_ERROR };
+    return { error: translate(locale, "shortcut.unsupportedKey") };
   }
 
   const hasModifier = Boolean(
@@ -55,7 +54,7 @@ export function keyboardEventToAccelerator(
   );
   const isFunctionKey = /^F([1-9]|1[0-2])$/.test(keyName);
   if (!hasModifier && !isFunctionKey) {
-    return { error: MODIFIER_REQUIRED_ERROR };
+    return { error: translate(locale, "shortcut.modifierRequired") };
   }
 
   const modifiers: string[] = [];

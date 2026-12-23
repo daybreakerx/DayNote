@@ -1,4 +1,5 @@
 import type { InsertMarkdownPayload } from "./bridge";
+import type { ResolvedLocale } from "./i18n";
 import {
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
@@ -57,7 +58,7 @@ export interface ShortcutGroup {
   items: ShortcutEntry[];
 }
 
-export const SYNTAX_CATEGORIES: SyntaxCategory[] = [
+const SYNTAX_CATEGORIES_ZH: SyntaxCategory[] = [
   {
     category: "文本样式",
     items: [
@@ -209,7 +210,7 @@ export const SYNTAX_CATEGORIES: SyntaxCategory[] = [
         label: "分隔线",
         previewKind: "hr",
         src: "---",
-        insert: { prefix: "---", block: true },
+        insert: { prefix: "---\n", block: true },
         keywords: "分隔线 分割线 hr ---",
       },
     ],
@@ -256,137 +257,346 @@ export const SYNTAX_CATEGORIES: SyntaxCategory[] = [
   },
 ];
 
-export function buildShortcutGroups(shortcuts: ShortcutConfig): ShortcutGroup[] {
+const SYNTAX_CATEGORIES_EN: SyntaxCategory[] = [
+  {
+    category: "Text Formatting",
+    items: [
+      {
+        id: "bold",
+        label: "Bold",
+        previewKind: "bold",
+        src: "**bold**",
+        shortcut: "CmdOrCtrl+B",
+        insert: { prefix: "**", suffix: "**", placeholder: "bold", block: false },
+        keywords: "bold strong weight ** 粗体",
+      },
+      {
+        id: "italic",
+        label: "Italic",
+        previewKind: "italic",
+        src: "*italic*",
+        shortcut: "CmdOrCtrl+I",
+        insert: { prefix: "*", suffix: "*", placeholder: "italic", block: false },
+        keywords: "italic em emphasis * 斜体",
+      },
+      {
+        id: "strike",
+        label: "Strikethrough",
+        previewKind: "strike",
+        src: "~~strike~~",
+        shortcut: "CmdOrCtrl+Shift+X",
+        insert: { prefix: "~~", suffix: "~~", placeholder: "strikethrough", block: false },
+        keywords: "strikethrough del strike ~~ 删除线",
+      },
+      {
+        id: "highlight",
+        label: "Highlight",
+        previewKind: "highlight",
+        src: "==highlight==",
+        shortcut: "CmdOrCtrl+Shift+H",
+        insert: { prefix: "==", suffix: "==", placeholder: "highlight", block: false },
+        keywords: "highlight mark == 高亮",
+      },
+      {
+        id: "code",
+        label: "Inline Code",
+        previewKind: "code",
+        src: "`code`",
+        shortcut: "CmdOrCtrl+E",
+        insert: { prefix: "`", suffix: "`", placeholder: "code", block: false },
+        keywords: "inline code monospace ` 行内代码",
+      },
+    ],
+  },
+  {
+    category: "Headings & Folding",
+    items: [
+      {
+        id: "h1",
+        label: "Heading 1",
+        previewKind: "h1",
+        src: "# Heading",
+        insert: { prefix: "# ", placeholder: "Heading", block: true },
+        keywords: "heading 1 title h1 # 一级标题",
+      },
+      {
+        id: "h2",
+        label: "Heading 2",
+        previewKind: "h2",
+        src: "## Heading",
+        insert: { prefix: "## ", placeholder: "Heading", block: true },
+        keywords: "heading 2 title h2 ## 二级标题",
+      },
+      {
+        id: "h3",
+        label: "Heading 3",
+        previewKind: "h3",
+        src: "### Heading",
+        insert: { prefix: "### ", placeholder: "Heading", block: true },
+        keywords: "heading 3 title h3 ### 三级标题",
+      },
+      {
+        id: "fold",
+        label: "Fold Heading",
+        previewKind: "fold",
+        src: "Click leading ▾",
+        static: true,
+        staticDescription: "▾ Fold section under heading",
+        keywords: "fold collapse heading section ▾ 折叠",
+      },
+    ],
+  },
+  {
+    category: "Lists & Tasks",
+    items: [
+      {
+        id: "ul",
+        label: "Bullet List",
+        previewKind: "ul",
+        src: "- Item",
+        insert: { prefix: "- ", placeholder: "List item", block: true },
+        keywords: "bullet unordered list ul - 无序列表",
+      },
+      {
+        id: "ol",
+        label: "Numbered List",
+        previewKind: "ol",
+        src: "1. Item",
+        insert: { prefix: "1. ", placeholder: "List item", block: true },
+        keywords: "numbered ordered list ol 1. 有序列表",
+      },
+      {
+        id: "todo",
+        label: "Task Item",
+        previewKind: "todo",
+        src: "- [ ] Task",
+        shortcut: "CmdOrCtrl+L",
+        insert: { prefix: "- [ ] ", placeholder: "Task item", block: true },
+        keywords: "task todo checkbox - [ ] 待办",
+      },
+      {
+        id: "done",
+        label: "Completed Task",
+        previewKind: "done",
+        src: "- [x] Done",
+        insert: { prefix: "- [x] ", placeholder: "Completed", block: true },
+        keywords: "done completed task todo [x] 已完成",
+      },
+      {
+        id: "qtodo",
+        label: "Quick Task",
+        previewKind: "qtodo",
+        src: "[] Space",
+        static: true,
+        staticDescription: "Create task at start of line",
+        keywords: "quick task todo shorthand [] 快速待办",
+      },
+    ],
+  },
+  {
+    category: "Quotes & Dividers",
+    items: [
+      {
+        id: "quote",
+        label: "Blockquote",
+        previewKind: "quote",
+        src: "> Quote",
+        insert: { prefix: "> ", placeholder: "Quote text", block: true },
+        keywords: "quote blockquote > 引用",
+      },
+      {
+        id: "hr",
+        label: "Horizontal Rule",
+        previewKind: "hr",
+        src: "---",
+        insert: { prefix: "---\n", block: true },
+        keywords: "divider horizontal rule hr --- 分隔线",
+      },
+    ],
+  },
+  {
+    category: "Links, Images & Properties",
+    items: [
+      {
+        id: "link",
+        label: "External Link",
+        previewKind: "link",
+        src: "[text](url)",
+        shortcut: "CmdOrCtrl+K",
+        insert: { prefix: "[", suffix: "](https://)", placeholder: "link text", block: false },
+        keywords: "external link hyperlink url []() 链接",
+      },
+      {
+        id: "wikilink",
+        label: "Wikilink",
+        previewKind: "wikilink",
+        src: "[[Note Title]]",
+        insert: { prefix: "[[", suffix: "]]", placeholder: "Note Title", block: false },
+        keywords: "wikilink internal link backlink [[ 双链",
+      },
+      {
+        id: "image",
+        label: "Embed Image",
+        previewKind: "image",
+        src: "![[img.png|240]]",
+        static: true,
+        staticDescription: "Embed image / paste with Ctrl+V",
+        keywords: "embed image paste photo ![[ ctrl+v 图片",
+      },
+      {
+        id: "yaml",
+        label: "YAML Properties",
+        previewKind: "yaml",
+        src: "--- tags: [work] ---",
+        static: true,
+        staticDescription: "YAML frontmatter card",
+        keywords: "yaml properties frontmatter tags --- 属性",
+      },
+    ],
+  },
+];
+
+export const SYNTAX_CATEGORIES: SyntaxCategory[] = SYNTAX_CATEGORIES_ZH;
+
+export function getSyntaxCategories(locale: ResolvedLocale = "zh-CN"): SyntaxCategory[] {
+  return locale === "en" ? SYNTAX_CATEGORIES_EN : SYNTAX_CATEGORIES_ZH;
+}
+
+export function buildShortcutGroups(
+  shortcuts: ShortcutConfig,
+  locale: ResolvedLocale = "zh-CN"
+): ShortcutGroup[] {
+  const isEn = locale === "en";
   return [
     {
-      category: "全局",
+      category: isEn ? "Global" : "全局",
       items: [
         {
           id: "global-new-note",
-          label: "新建便签",
+          label: isEn ? "New note" : "新建便签",
           keys: formatShortcutLabel(shortcuts.newNote) || null,
         },
         {
           id: "global-show-all",
-          label: "显示全部便签",
+          label: isEn ? "Show all notes" : "显示全部便签",
           keys: formatShortcutLabel(shortcuts.showAll) || null,
         },
         {
           id: "global-hide-all",
-          label: "隐藏全部便签",
+          label: isEn ? "Hide all notes" : "隐藏全部便签",
           keys: formatShortcutLabel(shortcuts.hideAll) || null,
         },
         {
           id: "global-cheatsheet",
-          label: "语法与快捷键速查",
+          label: isEn ? "Markdown & Shortcuts" : "语法与快捷键速查",
           keys: formatShortcutLabel(shortcuts.cheatSheet) || null,
         },
       ],
     },
     {
-      category: "编辑",
+      category: isEn ? "Editing" : "编辑",
       items: [
         {
           id: "edit-bold",
-          label: "加粗",
+          label: isEn ? "Bold" : "加粗",
           keys: formatShortcutLabel("CmdOrCtrl+B"),
         },
         {
           id: "edit-italic",
-          label: "斜体",
+          label: isEn ? "Italic" : "斜体",
           keys: formatShortcutLabel("CmdOrCtrl+I"),
         },
         {
           id: "edit-strike",
-          label: "删除线",
+          label: isEn ? "Strikethrough" : "删除线",
           keys: formatShortcutLabel("CmdOrCtrl+Shift+X"),
         },
         {
           id: "edit-highlight",
-          label: "高亮",
+          label: isEn ? "Highlight" : "高亮",
           keys: formatShortcutLabel("CmdOrCtrl+Shift+H"),
         },
         {
           id: "edit-code",
-          label: "行内代码",
+          label: isEn ? "Inline code" : "行内代码",
           keys: formatShortcutLabel("CmdOrCtrl+E"),
         },
         {
           id: "edit-link",
-          label: "插入链接",
+          label: isEn ? "Insert link" : "插入链接",
           keys: formatShortcutLabel("CmdOrCtrl+K"),
         },
         {
           id: "edit-todo",
-          label: "添加或切换待办",
+          label: isEn ? "Add or toggle task" : "添加或切换待办",
           keys: formatShortcutLabel("CmdOrCtrl+L"),
         },
         {
           id: "edit-todo-enter",
-          label: "待办续行（空行再按退出）",
+          label: isEn ? "Continue task (Enter on empty line to exit)" : "待办续行（空行再按退出）",
           keys: "Enter",
         },
         {
           id: "edit-wikilink",
-          label: "双链补全",
-          keys: "[[ 后 ↑ ↓ Enter",
+          label: isEn ? "Wikilink autocomplete" : "双链补全",
+          keys: isEn ? "[[ then ↑ ↓ Enter" : "[[ 后 ↑ ↓ Enter",
           isGesture: true,
         },
       ],
     },
     {
-      category: "便签窗口",
+      category: isEn ? "Note Window" : "便签窗口",
       items: [
         {
           id: "win-rename",
-          label: "重命名",
+          label: isEn ? "Rename" : "重命名",
           keys: "F2",
         },
         {
           id: "win-collapse",
-          label: "折叠 / 展开",
-          keys: "双击标题栏",
+          label: isEn ? "Collapse / expand" : "折叠 / 展开",
+          keys: isEn ? "Double-click title bar" : "双击标题栏",
           isGesture: true,
         },
         {
           id: "win-dock-hide",
-          label: "收起贴边便签",
+          label: isEn ? "Hide docked note" : "收起贴边便签",
           keys: "Esc",
         },
         {
           id: "win-cheatsheet",
-          label: "打开语法速查",
+          label: isEn ? "Open quick reference" : "打开语法速查",
           keys: formatShortcutLabel("CmdOrCtrl+Slash"),
         },
       ],
     },
     {
-      category: "标签页",
+      category: isEn ? "Tabs" : "标签页",
       items: [
         {
           id: "tab-new",
-          label: "新建标签页",
+          label: isEn ? "New tab" : "新建标签页",
           keys: formatShortcutLabel("CmdOrCtrl+T"),
         },
         {
           id: "tab-close",
-          label: "隐藏当前标签页",
+          label: isEn ? "Hide current tab" : "隐藏当前标签页",
           keys: formatShortcutLabel("CmdOrCtrl+W"),
         },
         {
           id: "tab-cycle",
-          label: "切换下一个 / 上一个标签",
+          label: isEn ? "Next / previous tab" : "切换下一个 / 上一个标签",
           keys: "Ctrl+Tab · Ctrl+Shift+Tab",
         },
         {
           id: "tab-jump",
-          label: "切换到第 N 个标签",
+          label: isEn ? "Switch to tab N" : "切换到第 N 个标签",
           keys: formatShortcutLabel("CmdOrCtrl+1…9"),
         },
         {
           id: "tab-drag",
-          label: "合并 / 拆分标签",
-          keys: "拖入标题栏 · 拖出窗口",
+          label: isEn ? "Merge / detach tab" : "合并 / 拆分标签",
+          keys: isEn ? "Drag into title bar · Drag out" : "拖入标题栏 · 拖出窗口",
           isGesture: true,
         },
       ],
@@ -395,7 +605,7 @@ export function buildShortcutGroups(shortcuts: ShortcutConfig): ShortcutGroup[] 
 }
 
 export const SHORTCUT_GROUPS: ShortcutGroup[] =
-  buildShortcutGroups(DEFAULT_SHORTCUTS);
+  buildShortcutGroups(DEFAULT_SHORTCUTS, "zh-CN");
 
 export function matchesSyntaxQuery(
   item: SyntaxItem,

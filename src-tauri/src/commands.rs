@@ -187,7 +187,7 @@ pub fn create_note_and_open_with_options(
                 let (note, group) = {
                     let store = state.store.lock().map_err(|e| e.to_string())?;
                     let note = store
-                        .create_note(Some(adjusted))
+                        .create_note_with_default_prefix(Some(adjusted), crate::i18n::default_note_title_prefix())
                         .map_err(|e| e.to_string())?;
                     let target_id = match &target_host {
                         WindowHost::Single(id) => id.clone(),
@@ -249,7 +249,7 @@ pub fn create_note_and_open_with_options(
     let note = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         store
-            .create_note(Some(adjusted))
+            .create_note_with_default_prefix(Some(adjusted), crate::i18n::default_note_title_prefix())
             .map_err(|e| e.to_string())?
     };
     watcher::mark_internal_write(app);
@@ -279,7 +279,7 @@ fn create_local_note_only(
     let note = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let created = store
-            .create_note(Some(input.unwrap_or_default()))
+            .create_note_with_default_prefix(Some(input.unwrap_or_default()), crate::i18n::default_note_title_prefix())
             .map_err(|e| e.to_string())?;
         // Background backup copies start hidden so they are not auto-opened on restart.
         store
@@ -1269,7 +1269,7 @@ fn switch_notes_directory(
     {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        let _ = store.ensure_welcome_note().map_err(|e| e.to_string())?;
+        let _ = store.ensure_welcome_note_with_locale(crate::i18n::is_en()).map_err(|e| e.to_string())?;
     }
     restore_visible_windows(app)?;
     watcher::mark_internal_write(app);
@@ -1421,6 +1421,15 @@ pub async fn update_new_note_mode(
     mode: NewNoteMode,
 ) -> Result<SettingsSnapshot, String> {
     manager.update_new_note_mode(&app, mode)
+}
+
+#[tauri::command]
+pub async fn set_app_language(
+    app: AppHandle,
+    manager: State<'_, SettingsManager>,
+    language: crate::i18n::AppLanguage,
+) -> Result<SettingsSnapshot, String> {
+    manager.update_language(&app, language)
 }
 
 #[tauri::command]

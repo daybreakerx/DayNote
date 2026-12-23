@@ -26,6 +26,15 @@ const WELCOME_NOTE_CONTENT: &str = "# 欢迎使用 DayNote\n\n\
 - [ ] 右键系统托盘图标可打开设置、切换存储目录与自定义快捷键\n\n\
 > 快捷键 `Ctrl+Alt+N` 可随时新建一张便签。\n";
 
+const WELCOME_NOTE_TITLE_EN: &str = "Welcome to DayNote";
+const WELCOME_NOTE_CONTENT_EN: &str = "# Welcome to DayNote\n\n\
+Click any line to reveal raw **Obsidian-style** Markdown syntax; move the cursor away to render it cleanly.\n\n\
+- [ ] Click the top title to rename the note file directly\n\
+- [x] Pure local `.md` storage — never pollutes your Obsidian frontmatter\n\
+- [ ] Drag to the left, right, or top screen edge to auto-hide; click the lock icon to keep it expanded\n\
+- [ ] Right-click the system tray icon to open Settings, change the storage folder, or customize shortcuts\n\n\
+> Press `Ctrl+Alt+N` anytime to create a new note.\n";
+
 /// Result of reconciling `.daynote/meta.json` with the Markdown files on disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -495,6 +504,14 @@ impl NoteStore {
     }
 
     pub fn create_note(&self, input: Option<CreateNoteInput>) -> Result<Note, CoreError> {
+        self.create_note_with_default_prefix(input, "新便签")
+    }
+
+    pub fn create_note_with_default_prefix(
+        &self,
+        input: Option<CreateNoteInput>,
+        default_title_prefix: &str,
+    ) -> Result<Note, CoreError> {
         let input = input.unwrap_or_default();
         self.sync_directory()?;
         let mut doc = self.load_document()?;
@@ -514,7 +531,7 @@ impl NoteStore {
                 }
                 title.to_string()
             }
-            None => self.next_auto_title(&doc.notes),
+            None => self.next_auto_title_with_prefix(&doc.notes, default_title_prefix),
         };
 
         let id = Uuid::new_v4().to_string();
@@ -602,10 +619,15 @@ impl NoteStore {
         Ok(note)
     }
 
-    fn next_auto_title(&self, records: &[NoteRecord]) -> String {
+    fn next_auto_title_with_prefix(&self, records: &[NoteRecord], prefix: &str) -> String {
+        let prefix = if prefix.trim().is_empty() {
+            "新便签"
+        } else {
+            prefix.trim()
+        };
         let mut index = 1u64;
         loop {
-            let candidate = format!("新便签 {index}");
+            let candidate = format!("{prefix} {index}");
             let file_name = format_file_name(&candidate);
             let tracked = records.iter().any(|record| {
                 record.meta.title == candidate
@@ -894,14 +916,23 @@ impl NoteStore {
     }
 
     pub fn ensure_welcome_note(&self) -> Result<Vec<Note>, CoreError> {
+        self.ensure_welcome_note_with_locale(false)
+    }
+
+    pub fn ensure_welcome_note_with_locale(&self, is_en: bool) -> Result<Vec<Note>, CoreError> {
         let existing = self.list_notes()?;
         if !existing.is_empty() {
             return Ok(existing);
         }
+        let (title, content) = if is_en {
+            (WELCOME_NOTE_TITLE_EN, WELCOME_NOTE_CONTENT_EN)
+        } else {
+            (WELCOME_NOTE_TITLE, WELCOME_NOTE_CONTENT)
+        };
         let welcome = self.create_note(Some(CreateNoteInput {
-            title: Some(WELCOME_NOTE_TITLE.to_string()),
+            title: Some(title.to_string()),
             color: Some(NoteColor::Yellow),
-            content: Some(WELCOME_NOTE_CONTENT.to_string()),
+            content: Some(content.to_string()),
             ..Default::default()
         }))?;
         Ok(vec![welcome])

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use daynote_core::NoteColor;
+use crate::i18n::{AppLanguage, ResolvedLanguage};
 use serde::{Deserialize, Serialize};
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl};
@@ -167,6 +168,8 @@ pub struct SettingsSnapshot {
     pub dock_handle_length: u32,
     pub default_note_color: NoteColor,
     pub new_note_mode: NewNoteMode,
+    pub language: AppLanguage,
+    pub resolved_language: ResolvedLanguage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +214,8 @@ struct PersistedSettings {
     default_note_color: Option<NoteColor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_note_mode: Option<NewNoteMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<AppLanguage>,
 }
 
 pub fn resolve_notes_dir(
@@ -409,6 +414,8 @@ impl SettingsManager {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
         let config = load_persisted_settings(&settings_path);
+        let resolved_lang = crate::i18n::resolve_language(config.language.unwrap_or_default());
+        crate::i18n::set_current_language(resolved_lang);
         Self {
             settings_path,
             default_notes_dir,
@@ -621,6 +628,39 @@ impl SettingsManager {
         Ok(snapshot)
     }
 
+    pub fn update_language(
+        &self,
+        app: &AppHandle,
+        language: AppLanguage,
+    ) -> Result<SettingsSnapshot, String> {
+        let mut next = self
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        next.language = Some(language);
+        self.save_config(next)?;
+
+        let resolved = crate::i18n::resolve_language(language);
+        crate::i18n::set_current_language(resolved);
+
+        crate::tray::refresh_tray_tooltip(app);
+        if let Some(win) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
+            let _ = win.set_title(crate::i18n::settings_window_title(resolved));
+        }
+        if let Some(win) = app.get_webview_window(crate::cheatsheet::CHEATSHEET_WINDOW_LABEL) {
+            let _ = win.set_title(crate::i18n::cheatsheet_window_title(resolved));
+        }
+        if let Some(win) = app.get_webview_window(crate::updater::UPDATER_WINDOW_LABEL) {
+            let _ = win.set_title(crate::i18n::updater_window_title(resolved));
+        }
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        crate::tray::emit_tray_refresh(app);
+        Ok(snapshot)
+    }
+
     pub fn resolve_notes_dir(&self) -> PathBuf {
         let configured = self.config.lock().ok().and_then(|guard| {
             guard
@@ -698,16 +738,14 @@ impl SettingsManager {
                 (
                     true,
                     AutostartMode::Registry,
-                    Some(
-                        "开发测试模式已隔离系统开机自启注册表，不会覆盖正式版配置".to_string(),
-                    ),
+                    Some(crate::i18n::dev_autostart_note().to_string()),
                     config.dev_autostart_enabled.unwrap_or(false),
                 )
             } else if crate::platform::is_packaged_msix() {
                 (
                     false,
                     AutostartMode::Msix,
-                    Some(MSIX_AUTOSTART_NOTE.to_string()),
+                    Some(crate::i18n::msix_autostart_note().to_string()),
                     false,
                 )
             } else {
@@ -753,6 +791,8 @@ impl SettingsManager {
                 .unwrap_or(DEFAULT_DOCK_HANDLE_LENGTH),
             default_note_color: config.default_note_color.unwrap_or(NoteColor::Yellow),
             new_note_mode: config.new_note_mode.unwrap_or_default(),
+            language: config.language.unwrap_or_default(),
+            resolved_language: crate::i18n::resolve_language(config.language.unwrap_or_default()),
         }
     }
 
@@ -815,12 +855,12 @@ impl SettingsManager {
             let parsed = match raw.parse::<Shortcut>() {
                 Ok(shortcut) => shortcut,
                 Err(_) => {
-                    next_status.set(action, Some(CONFLICT_INVALID.to_string()));
+                    next_status.set(action, Some(crate::i18n::conflict_invalid().to_string()));
                     continue;
                 }
             };
             if next_map.contains_key(&parsed) {
-                next_status.set(action, Some(CONFLICT_DUPLICATE.to_string()));
+                next_status.set(action, Some(crate::i18n::conflict_duplicate().to_string()));
                 continue;
             }
             match app.global_shortcut().register(parsed) {
@@ -828,7 +868,7 @@ impl SettingsManager {
                     next_map.insert(parsed, action);
                 }
                 Err(_) => {
-                    next_status.set(action, Some(CONFLICT_OCCUPIED.to_string()));
+                    next_status.set(action, Some(crate::i18n::conflict_occupied().to_string()));
                 }
             }
         }
@@ -849,11 +889,11 @@ impl SettingsManager {
     ) -> ShortcutCheckResult {
         let raw = shortcut.trim();
         if raw.is_empty() {
-            return ShortcutCheckResult::unavailable(CONFLICT_INVALID);
+            return ShortcutCheckResult::unavailable(crate::i18n::conflict_invalid());
         }
         let parsed = match raw.parse::<Shortcut>() {
             Ok(parsed) => parsed,
-            Err(_) => return ShortcutCheckResult::unavailable(CONFLICT_INVALID),
+            Err(_) => return ShortcutCheckResult::unavailable(crate::i18n::conflict_invalid()),
         };
 
         let current = self.shortcuts();
@@ -870,7 +910,7 @@ impl SettingsManager {
             };
             if let Ok(other_parsed) = other_raw.parse::<Shortcut>() {
                 if other_parsed == parsed {
-                    return ShortcutCheckResult::unavailable(CONFLICT_DUPLICATE);
+                    return ShortcutCheckResult::unavailable(crate::i18n::conflict_duplicate());
                 }
             }
         }
@@ -896,7 +936,7 @@ impl SettingsManager {
                 let _ = app.global_shortcut().unregister(parsed);
                 ShortcutCheckResult::available()
             }
-            Err(_) => ShortcutCheckResult::unavailable(CONFLICT_OCCUPIED),
+            Err(_) => ShortcutCheckResult::unavailable(crate::i18n::conflict_occupied()),
         }
     }
 
@@ -915,7 +955,7 @@ impl SettingsManager {
                     restored_status.set(*action, None);
                 }
                 Err(_) => {
-                    restored_status.set(*action, Some(CONFLICT_OCCUPIED.to_string()));
+                    restored_status.set(*action, Some(crate::i18n::conflict_occupied().to_string()));
                 }
             }
         }
@@ -937,12 +977,12 @@ impl SettingsManager {
         for action in ShortcutAction::ALL {
             if let Some(raw) = next.get(action) {
                 if raw.parse::<Shortcut>().is_err() {
-                    return Err(CONFLICT_INVALID.to_string());
+                    return Err(crate::i18n::conflict_invalid().to_string());
                 }
             }
         }
         if has_duplicate_shortcuts(&next) {
-            return Err(UPDATE_DUPLICATE_ERROR.to_string());
+            return Err(crate::i18n::update_duplicate_error().to_string());
         }
 
         let old_shortcuts = self.shortcuts();
@@ -972,7 +1012,7 @@ impl SettingsManager {
             };
             let parsed = raw
                 .parse::<Shortcut>()
-                .map_err(|_| CONFLICT_INVALID.to_string())?;
+                .map_err(|_| crate::i18n::conflict_invalid().to_string())?;
             let unchanged_and_previously_conflicted =
                 old_status.get(action).is_some()
                     && old_shortcuts
@@ -985,10 +1025,10 @@ impl SettingsManager {
                     newly_registered.push(parsed);
                 }
                 Err(_) if unchanged_and_previously_conflicted => {
-                    new_status.set(action, Some(CONFLICT_OCCUPIED.to_string()));
+                    new_status.set(action, Some(crate::i18n::conflict_occupied().to_string()));
                 }
                 Err(_) => {
-                    failure = Some(format!("快捷键「{raw}」已被系统或其他程序占用，请更换"));
+                    failure = Some(crate::i18n::shortcut_occupied_error(raw));
                     break;
                 }
             }
@@ -1116,7 +1156,7 @@ pub fn open_settings_window_at(
         SETTINGS_WINDOW_LABEL,
         WebviewUrl::App(url.into()),
     )
-    .title("DayNote 设置")
+    .title(crate::i18n::settings_window_title(crate::i18n::current_language()))
     .visible(false)
     .inner_size(720.0 + 2.0 * pad, 560.0 + 2.0 * pad)
     .min_inner_size(640.0 + 2.0 * pad, 480.0 + 2.0 * pad)

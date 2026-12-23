@@ -185,13 +185,13 @@ fn classify_403_error(body: &str) -> Result<(), String> {
     }
     match super::errors::extract_error_code(body).as_deref() {
         Some("NOTE_QUOTA_EXCEEDED") => {
-            Err("云端活跃便签数量已达套餐上限，请清理部分便签或升级配额后再同步".to_string())
+            Err(crate::i18n::pick("云端活跃便签数量已达套餐上限，请清理部分便签或升级配额后再同步", "Active cloud notes reached your plan limit. Remove some notes or upgrade your plan before syncing.").to_string())
         }
         Some("STORAGE_QUOTA_EXCEEDED") => {
-            Err("云端图片附件空间已达套餐上限，请清理部分图片附件后再同步".to_string())
+            Err(crate::i18n::pick("云端图片附件空间已达套餐上限，请清理部分图片附件后再同步", "Cloud image attachment storage reached your plan limit. Free up space before syncing.").to_string())
         }
         Some("SUBSCRIPTION_EXPIRED") | Some("SUBSCRIPTION_REQUIRED") | None => Ok(()),
-        Some(other) => Err(format!("云端拒绝写入 ({other})")),
+        Some(other) => Err(format!("{} ({other})", crate::i18n::pick("云端拒绝写入", "Cloud rejected write"))),
     }
 }
 
@@ -201,7 +201,7 @@ fn build_conflict_title(base: &str, label: &str, existing_lower: &HashSet<String
     let trimmed_base: String = base.chars().take(max_base_chars).collect();
     let base_clean = trimmed_base.trim().trim_end_matches('.');
     let prefix = if base_clean.is_empty() {
-        "未命名便签"
+        crate::i18n::pick("未命名便签", "Untitled Note")
     } else {
         base_clean
     };
@@ -216,7 +216,7 @@ fn build_conflict_title(base: &str, label: &str, existing_lower: &HashSet<String
             return numbered;
         }
     }
-    format!("便签冲突-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+    format!("{}-{}", crate::i18n::pick("便签冲突", "Note Conflict"), &uuid::Uuid::new_v4().simple().to_string()[..8])
 }
 
 /// Executes a full sync cycle:
@@ -244,20 +244,27 @@ pub async fn run_sync_cycle(
         let store = state.store.lock().map_err(|e| e.to_string())?;
         store
             .sync_directory()
-            .map_err(|e| format!("本地目录扫描中止（可能有文件被外部程序占用）: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("本地目录扫描中止（可能有文件被外部程序占用）", "Local folder scan aborted (a file may be locked by another app)")))?;
         let records = store
             .list_records()
-            .map_err(|e| format!("读取本地索引失败: {e}"))?;
+            .map_err(|e| format!("{}: {e}", crate::i18n::pick("读取本地索引失败", "Failed to read local index")))?;
         (store.notes_dir().to_path_buf(), records)
     };
 
     let mut sync_state = match SyncStateFile::load(&notes_dir)? {
         Some(existing) if existing.account_id == account_id => existing,
         Some(other) => {
-            return Err(format!(
-                "当前目录已绑定其他账号 ({})，为防止串号已中止同步",
-                other.account_id
-            ));
+            return Err(if crate::i18n::is_en() {
+                format!(
+                    "This folder is bound to another account ({}). Sync was aborted to prevent mixing data.",
+                    other.account_id
+                )
+            } else {
+                format!(
+                    "当前目录已绑定其他账号 ({})，为防止串号已中止同步",
+                    other.account_id
+                )
+            });
         }
         None => SyncStateFile::new(account_id.to_string(), device_id.to_string()),
     };
@@ -420,7 +427,7 @@ pub async fn run_sync_cycle(
                     if local_changed && local_hash != remote.content_hash {
                         // Both sides edited -> save local content as conflict copy, then apply remote
                         let conflict_title =
-                            build_conflict_title(&local_note.meta.title, "冲突", &existing_lower);
+                            build_conflict_title(&local_note.meta.title, crate::i18n::pick("冲突", "Conflict"), &existing_lower);
                         let _ = store.create_note(Some(CreateNoteInput {
                             title: Some(conflict_title.clone()),
                             content: Some(local_note.content.clone()),
@@ -433,7 +440,7 @@ pub async fn run_sync_cycle(
                             id: uuid::Uuid::new_v4().to_string(),
                             title: remote.title.clone(),
                             conflict_file_name: format!("{conflict_title}.md"),
-                            reason: "双端同时修改，已保留本机副本".to_string(),
+                            reason: crate::i18n::pick("双端同时修改，已保留本机副本", "Modified on both devices; local copy preserved").to_string(),
                             created_at: chrono::Utc::now().to_rfc3339(),
                         });
                     }
@@ -463,7 +470,7 @@ pub async fn run_sync_cycle(
                                 ..Default::default()
                             },
                         )
-                        .map_err(|e| format!("写入远端便签失败: {e}"))?;
+                        .map_err(|e| format!("{}: {e}", crate::i18n::pick("写入远端便签失败", "Failed to write remote note")))?;
 
                     let fid = store
                         .list_records()
@@ -561,7 +568,7 @@ pub async fn run_sync_cycle(
                     mcp_visible: Some(remote.mcp_visible),
                     ..Default::default()
                 }))
-                .map_err(|e| format!("创建远端便签失败: {e}"))?;
+                .map_err(|e| format!("{}: {e}", crate::i18n::pick("创建远端便签失败", "Failed to create remote note")))?;
             let fid = store
                 .list_records()
                 .ok()
@@ -771,7 +778,7 @@ pub async fn run_sync_cycle(
                 }))
                 .send()
                 .await
-                .map_err(|e| format!("推送云端变更失败: {e}"))?;
+                .map_err(|e| format!("{}: {e}", crate::i18n::pick("推送云端变更失败", "Failed to push cloud changes")))?;
 
             if resp.status().as_u16() == 401 {
                 let text = resp.text().await.unwrap_or_default();
@@ -789,13 +796,13 @@ pub async fn run_sync_cycle(
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("推送云端变更失败 ({status}): {text}"));
+                return Err(format!("{} ({status}): {text}", crate::i18n::pick("推送云端变更失败", "Failed to push cloud changes")));
             }
 
             let push_res: PushResponse = resp
                 .json()
                 .await
-                .map_err(|e| format!("解析推送响应失败: {e}"))?;
+                .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析推送响应失败", "Failed to parse push response")))?;
             if !deferred_dirty_pull {
                 sync_state.last_cursor = sync_state.last_cursor.max(push_res.next_cursor);
             }
@@ -863,7 +870,7 @@ async fn post_pull(
         }))
         .send()
         .await
-        .map_err(|e| format!("拉取云端变更失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("拉取云端变更失败", "Failed to pull cloud changes")))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -872,7 +879,7 @@ async fn post_pull(
     }
     resp.json::<PullResponse>()
         .await
-        .map_err(|e| format!("解析拉取响应失败: {e}"))
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析拉取响应失败", "Failed to parse pull response")))
 }
 
 /// Detects external `unlink + write` (localId changed while title or OS file_id matches)
@@ -945,19 +952,19 @@ fn move_colliding_unbound_note(
         .iter()
         .map(|r| r.meta.title.to_lowercase())
         .collect();
-    let label = if is_first_merge { "本机副本" } else { "冲突" };
+    let label = if is_first_merge { crate::i18n::pick("本机副本", "Local Copy") } else { crate::i18n::pick("冲突", "Conflict") };
     let new_title = build_conflict_title(&collider.meta.title, label, &existing_lower);
     store
         .rename_note(&collider.meta.id, &new_title)
-        .map_err(|e| format!("重命名冲突副本失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("重命名冲突副本失败", "Failed to rename conflict copy")))?;
     conflicts.push(SyncConflictItem {
         id: uuid::Uuid::new_v4().to_string(),
         title: target_title.to_string(),
         conflict_file_name: format!("{new_title}.md"),
         reason: if is_first_merge {
-            "首次合并发现同名本地便签，已保留本机副本".to_string()
+            crate::i18n::pick("首次合并发现同名本地便签，已保留本机副本", "A local note with the same name was found during initial merge; local copy preserved").to_string()
         } else {
-            "同名文件冲突，已将本地文件重命名为冲突副本".to_string()
+            crate::i18n::pick("同名文件冲突，已将本地文件重命名为冲突副本", "Filename conflict; local file renamed as a conflict copy").to_string()
         },
         created_at: chrono::Utc::now().to_rfc3339(),
     });
@@ -991,7 +998,7 @@ fn handle_push_conflicts(
                 "TITLE_OCCUPIED" => {
                     if let Ok(local_note) = store.get_note(&conflict.local_id) {
                         let new_title =
-                            build_conflict_title(&local_note.meta.title, "恢复冲突", &existing_lower);
+                            build_conflict_title(&local_note.meta.title, crate::i18n::pick("恢复冲突", "Restore Conflict"), &existing_lower);
                         existing_lower.insert(new_title.to_lowercase());
                         if store.rename_note(&conflict.local_id, &new_title).is_ok() {
                             touched = true;
@@ -1010,7 +1017,7 @@ fn handle_push_conflicts(
                                 id: uuid::Uuid::new_v4().to_string(),
                                 title: local_note.meta.title,
                                 conflict_file_name: format!("{new_title}.md"),
-                                reason: "云端同名便签已被占用，已自动重命名本地便签".to_string(),
+                                reason: crate::i18n::pick("云端同名便签已被占用，已自动重命名本地便签", "A cloud note already uses this title; local note was renamed").to_string(),
                                 created_at: chrono::Utc::now().to_rfc3339(),
                             });
                         }
@@ -1020,7 +1027,7 @@ fn handle_push_conflicts(
                     if let Some(latest) = &conflict.latest {
                         if let Ok(local_note) = store.get_note(&conflict.local_id) {
                             let conflict_title =
-                                build_conflict_title(&local_note.meta.title, "冲突", &existing_lower);
+                                build_conflict_title(&local_note.meta.title, crate::i18n::pick("冲突", "Conflict"), &existing_lower);
                             existing_lower.insert(conflict_title.to_lowercase());
                             let _ = store.create_note(Some(CreateNoteInput {
                                 title: Some(conflict_title.clone()),
@@ -1035,7 +1042,7 @@ fn handle_push_conflicts(
                                 id: uuid::Uuid::new_v4().to_string(),
                                 title: latest.title.clone(),
                                 conflict_file_name: format!("{conflict_title}.md"),
-                                reason: "版本冲突，已将本机改动另存为冲突副本".to_string(),
+                                reason: crate::i18n::pick("版本冲突，已将本机改动另存为冲突副本", "Version conflict; local edits saved as a conflict copy").to_string(),
                                 created_at: chrono::Utc::now().to_rfc3339(),
                             });
 
@@ -1118,10 +1125,17 @@ pub fn validate_target_directory_account(
     };
     if let Some(existing) = SyncStateFile::load(target_dir)? {
         if existing.account_id != account_id {
-            return Err(format!(
-                "目标目录已绑定其他云账号（{}），为防止数据串号请先退出当前账号或选择其他目录",
-                existing.account_id
-            ));
+            return Err(if crate::i18n::is_en() {
+                format!(
+                    "Target folder is bound to another cloud account ({}). Sign out first or choose a different folder to prevent mixing data.",
+                    existing.account_id
+                )
+            } else {
+                format!(
+                    "目标目录已绑定其他云账号（{}），为防止数据串号请先退出当前账号或选择其他目录",
+                    existing.account_id
+                )
+            });
         }
     }
     Ok(())

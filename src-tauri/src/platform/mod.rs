@@ -868,6 +868,25 @@ pub fn open_microsoft_store_page() -> Result<(), String> {
     Ok(())
 }
 
+pub fn detect_system_language_is_chinese() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::detect_system_language_is_chinese()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::detect_system_language_is_chinese()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::detect_system_language_is_chinese()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

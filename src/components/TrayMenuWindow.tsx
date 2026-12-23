@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import { isTauriRuntime, syncBridge, trayBridge } from "../lib/bridge";
+import { useI18n, type TranslationKey } from "../lib/i18n";
 import { useDelayedSyncing } from "../lib/syncHelpers";
 import type { SyncSnapshot } from "../types/sync";
 import {
@@ -61,27 +62,27 @@ const THEME = {
 
 type TrayFilter = "all" | TrayNoteStatus;
 
-const FILTER_CHIPS: Array<{ key: TrayFilter; label: string }> = [
-  { key: "all", label: "全部" },
-  { key: "desktop", label: "桌面" },
-  { key: "docked", label: "贴边" },
-  { key: "hidden", label: "已隐藏" },
+const FILTER_CHIPS: Array<{ key: TrayFilter; labelKey: TranslationKey }> = [
+  { key: "all", labelKey: "tray.filter.all" },
+  { key: "desktop", labelKey: "tray.filter.desktop" },
+  { key: "docked", labelKey: "tray.filter.docked" },
+  { key: "hidden", labelKey: "tray.filter.hidden" },
 ];
 
 const STATUS_META: Record<
   TrayNoteStatus,
-  { label: string; className: string }
+  { labelKey: TranslationKey; className: string }
 > = {
   desktop: {
-    label: "桌面",
+    labelKey: "tray.filter.desktop",
     className: "bg-[#503E14]/[0.06] text-[#7A725A]",
   },
   docked: {
-    label: "贴边",
+    labelKey: "tray.filter.docked",
     className: "bg-[#E8844E]/[0.13] text-[#B9602F]",
   },
   hidden: {
-    label: "已隐藏",
+    labelKey: "tray.filter.hidden",
     className: "border border-dashed border-[#DCCF9C] bg-transparent text-[#7A725A]",
   },
 };
@@ -94,6 +95,7 @@ function fireAndForget(result: Promise<unknown> | void): void {
 }
 
 export function TrayMenuWindow() {
+  const { t } = useI18n();
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
 
@@ -390,9 +392,9 @@ export function TrayMenuWindow() {
     fireAndForget(trayBridge.quitApp());
   };
 
-  const newNoteShortcut = formatShortcutLabel(shortcuts.newNote) || "未设置";
-  const showAllShortcut = formatShortcutLabel(shortcuts.showAll) || "未设置";
-  const hideAllShortcut = formatShortcutLabel(shortcuts.hideAll) || "未设置";
+  const newNoteShortcut = formatShortcutLabel(shortcuts.newNote) || t("common.notSet");
+  const showAllShortcut = formatShortcutLabel(shortcuts.showAll) || t("common.notSet");
+  const hideAllShortcut = formatShortcutLabel(shortcuts.hideAll) || t("common.notSet");
 
   return (
     <Win10FrameWrapper win10Frame={win10Frame}>
@@ -422,7 +424,7 @@ export function TrayMenuWindow() {
             className="mt-0.5 truncate text-[11px] leading-tight"
             style={{ color: THEME.muted }}
           >
-            {visibleCount} 个显示中 · {hiddenCount} 个已隐藏
+            {t("tray.countSummary", { visible: visibleCount, hidden: hiddenCount })}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -431,32 +433,32 @@ export function TrayMenuWindow() {
             const hasConflict = Boolean(
               syncSnapshot && syncSnapshot.conflicts.length > 0
             );
-            let tooltipText = "纯本地离线 · 点击登录账号";
+            let tooltipText = t("tray.sync.offline");
             let color = "#A79E80";
             let icon = <CloudOff className="h-[15px] w-[15px]" />;
 
             if (st === "authorizing") {
-              tooltipText = "等待浏览器完成登录…";
+              tooltipText = t("tray.sync.loggingIn");
               color = THEME.accent;
               icon = <RefreshCw className="h-[14px] w-[14px] animate-spin" />;
             } else if (st === "syncing" && showSyncSpinner) {
-              tooltipText = "正在与云端同步…";
+              tooltipText = t("tray.sync.syncing");
               color = THEME.accent;
               icon = <RefreshCw className="h-[14px] w-[14px] animate-spin" />;
             } else if (hasConflict || st === "error") {
               tooltipText = hasConflict
-                ? `同步完成 · 有 ${syncSnapshot!.conflicts.length} 项冲突副本待查看`
-                : `同步异常：${syncSnapshot?.lastError || "请查看账号设置"}`;
+                ? t("tray.sync.conflicts", { count: syncSnapshot!.conflicts.length })
+                : t("tray.sync.error", { error: syncSnapshot?.lastError || t("tray.sync.errorFallback") });
               color = "#D9733D";
               icon = <CloudAlert className="h-[15px] w-[15px]" />;
             } else if (st === "expired_readonly") {
-              tooltipText = "订阅已到期 · 仅本地离线保存";
+              tooltipText = t("tray.sync.expired");
               color = "#7A725A";
               icon = <CloudOff className="h-[15px] w-[15px]" />;
             } else if (syncSnapshot?.loggedIn) {
               tooltipText = syncSnapshot.syncEnabled
-                ? "云同步正常"
-                : "云同步已暂停";
+                ? t("tray.sync.ok")
+                : t("tray.sync.paused");
               color = syncSnapshot.syncEnabled ? "#5F584A" : "#A79E80";
               icon = <Cloud className="h-[15px] w-[15px]" />;
             }
@@ -466,7 +468,7 @@ export function TrayMenuWindow() {
                 <button
                   type="button"
                   onClick={handleOpenAccount}
-                  aria-label="账号与云同步"
+                  aria-label={t("tray.syncAria")}
                   className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] transition-colors hover:bg-[#F1E7B2]"
                   style={{ color }}
                 >
@@ -475,11 +477,11 @@ export function TrayMenuWindow() {
               </Tooltip>
             );
           })()}
-          <Tooltip content="设置" align="end">
+          <Tooltip content={t("settings.title")} align="end">
             <button
               type="button"
               onClick={handleOpenSettings}
-              aria-label="设置"
+              aria-label={t("settings.title")}
               className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] text-[#7A725A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
             >
               <Settings className="h-4 w-4" />
@@ -505,7 +507,7 @@ export function TrayMenuWindow() {
           }}
         >
           <Plus className="h-[18px] w-[18px] stroke-[2]" />
-          <span className="leading-none">新建便签</span>
+          <span className="leading-none">{t("tray.newNote")}</span>
           <span className="font-mono text-[9.5px] font-medium leading-none text-white/80">
             {newNoteShortcut}
           </span>
@@ -521,7 +523,7 @@ export function TrayMenuWindow() {
           }}
         >
           <Eye className="h-[18px] w-[18px] stroke-[1.8]" />
-          <span className="leading-none">显示全部</span>
+          <span className="leading-none">{t("tray.showAll")}</span>
           <span
             className="font-mono text-[9.5px] font-medium leading-none"
             style={{ color: THEME.muted }}
@@ -540,7 +542,7 @@ export function TrayMenuWindow() {
           }}
         >
           <EyeOff className="h-[18px] w-[18px] stroke-[1.8]" />
-          <span className="leading-none">隐藏全部</span>
+          <span className="leading-none">{t("tray.hideAll")}</span>
           <span
             className="font-mono text-[9.5px] font-medium leading-none"
             style={{ color: THEME.muted }}
@@ -561,7 +563,7 @@ export function TrayMenuWindow() {
           type="text"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索便签标题或内容"
+          placeholder={t("tray.searchPlaceholder")}
           className="min-w-0 flex-1 border-0 bg-transparent text-xs text-[#23201A] outline-none placeholder:text-[#A79E80]"
         />
         {query.length > 0 ? (
@@ -571,7 +573,7 @@ export function TrayMenuWindow() {
               setQuery("");
               searchInputRef.current?.focus();
             }}
-            aria-label="清空搜索"
+            aria-label={t("common.clearSearch")}
             className="grid h-4 w-4 shrink-0 place-items-center rounded text-[#7A725A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
           >
             <X className="h-3 w-3" />
@@ -608,7 +610,7 @@ export function TrayMenuWindow() {
                   : "border-transparent text-[#7A725A] hover:text-[#23201A]"
               }`}
             >
-              <span>{chip.label}</span>
+              <span>{t(chip.labelKey)}</span>
               <em className="font-mono text-[10px] not-italic opacity-60">
                 {counts[chip.key]}
               </em>
@@ -627,7 +629,7 @@ export function TrayMenuWindow() {
             className="py-[22px] text-center text-[11.5px]"
             style={{ color: THEME.faint }}
           >
-            {notes.length === 0 ? "暂无便签" : "没有匹配的便签"}
+            {notes.length === 0 ? t("tray.noNotes") : t("tray.noMatchedNotes")}
           </div>
         ) : (
           filteredNotes.map((item) => {
@@ -652,7 +654,7 @@ export function TrayMenuWindow() {
                   style={{ backgroundColor: swatch }}
                 />
                 <span className="min-w-0 flex-1 truncate text-[12.5px]">
-                  {item.title || "无标题"}
+                  {item.title || t("common.untitled")}
                 </span>
                 <span
                   className="flex shrink-0 items-center gap-1.5 text-[10.5px]"
@@ -661,7 +663,7 @@ export function TrayMenuWindow() {
                   <span
                     className={`inline-flex items-center rounded-full px-1.5 py-[1px] text-[10px] leading-tight ${statusMeta.className}`}
                   >
-                    {statusMeta.label}
+                    {t(statusMeta.labelKey)}
                   </span>
                   {timeLabel && <span className="tabular-nums">{timeLabel}</span>}
                   <ChevronLeft
@@ -690,7 +692,7 @@ export function TrayMenuWindow() {
           className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[11.5px] text-[#5F584A] transition-colors hover:bg-[#F1E7B2] hover:text-[#23201A]"
         >
           <BookOpen className="h-3.5 w-3.5 shrink-0" />
-          <span>语法速查</span>
+          <span>{t("tray.cheatSheet")}</span>
         </button>
 
         <button
@@ -707,7 +709,7 @@ export function TrayMenuWindow() {
               />
             )}
           </span>
-          <span>检查更新</span>
+          <span>{t("tray.checkUpdates")}</span>
         </button>
 
         <button
@@ -716,7 +718,7 @@ export function TrayMenuWindow() {
           className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[11.5px] text-[#5F584A] transition-colors hover:bg-red-500/10 hover:text-red-600"
         >
           <Power className="h-3.5 w-3.5 shrink-0" />
-          <span>退出</span>
+          <span>{t("tray.quit")}</span>
         </button>
       </footer>
       </div>

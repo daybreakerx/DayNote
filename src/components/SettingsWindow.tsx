@@ -26,6 +26,7 @@ import {
 import type { SyncSnapshot } from "../types/sync";
 import { AccountSettingsPanel } from "./AccountSettingsPanel";
 import { McpSettingsPanel } from "./McpSettingsPanel";
+import { getNoteColorLabel, setLocale, useI18n, type TranslationKey } from "../lib/i18n";
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
 import {
   isWin10CssFrame,
@@ -50,6 +51,7 @@ import {
   MIN_DOCK_STRIP_WIDTH,
   type DirectorySwitchMode,
   type DockHideMode,
+  type AppLanguage,
   type NewNoteMode,
   type SettingsSnapshot,
   type ShortcutAction,
@@ -80,19 +82,19 @@ type SettingsSectionId =
 
 interface SidebarNavItem {
   id: SettingsSectionId;
-  label: string;
+  labelKey: TranslationKey;
   icon: LucideIcon;
   dividerAfter?: boolean;
 }
 
 const SIDEBAR_ITEMS: SidebarNavItem[] = [
-  { id: "account", label: "账号", icon: User },
-  { id: "mcp", label: "MCP", icon: Sparkles, dividerAfter: true },
-  { id: "general", label: "常规", icon: SettingsIcon },
-  { id: "note", label: "便签与标签页", icon: StickyNote },
-  { id: "dock", label: "贴边", icon: PanelRightClose },
-  { id: "keys", label: "快捷键", icon: Keyboard },
-  { id: "about", label: "关于", icon: Info },
+  { id: "account", labelKey: "settings.nav.account", icon: User },
+  { id: "mcp", labelKey: "settings.nav.mcp", icon: Sparkles, dividerAfter: true },
+  { id: "general", labelKey: "settings.nav.general", icon: SettingsIcon },
+  { id: "note", labelKey: "settings.nav.note", icon: StickyNote },
+  { id: "dock", labelKey: "settings.nav.dock", icon: PanelRightClose },
+  { id: "keys", labelKey: "settings.nav.keys", icon: Keyboard },
+  { id: "about", labelKey: "settings.nav.about", icon: Info },
 ];
 
 const SCROLLABLE_CLASS =
@@ -122,17 +124,17 @@ const PACKAGE_ID = "Daybreaker.DayNote";
 
 interface ShortcutRowConfig {
   action: ShortcutAction;
-  label: string;
+  labelKey: TranslationKey;
   statusKey: keyof ShortcutRegistrationStatus;
 }
 
 const SHORTCUT_ROWS: ShortcutRowConfig[] = [
-  { action: "newNote", label: "新建便签", statusKey: "newNoteConflict" },
-  { action: "showAll", label: "显示全部便签", statusKey: "showAllConflict" },
-  { action: "hideAll", label: "隐藏全部便签", statusKey: "hideAllConflict" },
+  { action: "newNote", labelKey: "settings.keys.action.newNote", statusKey: "newNoteConflict" },
+  { action: "showAll", labelKey: "settings.keys.action.showAll", statusKey: "showAllConflict" },
+  { action: "hideAll", labelKey: "settings.keys.action.hideAll", statusKey: "hideAllConflict" },
   {
     action: "cheatSheet",
-    label: "语法与快捷键速查",
+    labelKey: "settings.keys.action.cheatSheet",
     statusKey: "cheatSheetConflict",
   },
 ];
@@ -268,6 +270,8 @@ function computePreviewHandles(handleLength: number) {
 }
 
 export function SettingsWindow() {
+  const { locale, t } = useI18n();
+  const [languageSaving, setLanguageSaving] = useState(false);
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
 
@@ -566,7 +570,7 @@ export function SettingsWindow() {
             setShortcutError({
               action,
               message:
-                availability.conflictReason || "快捷键冲突，请尝试其他组合键",
+                availability.conflictReason || t("settings.keys.conflictFallback"),
             });
             return;
           }
@@ -674,7 +678,7 @@ export function SettingsWindow() {
       if (!mountedRef.current) return;
       setDirFeedback({
         type: "error",
-        message: `选择目录失败：${getErrorMessage(error)}`,
+        message: t("settings.general.pickDirFailed", { error: getErrorMessage(error) }),
       });
     } finally {
       if (mountedRef.current) setDirBusy(false);
@@ -688,7 +692,7 @@ export function SettingsWindow() {
       if (!mountedRef.current) return;
       setDirFeedback({
         type: "error",
-        message: `打开文件夹失败：${getErrorMessage(error)}`,
+        message: t("settings.general.openDirFailed", { error: getErrorMessage(error) }),
       });
     }
   };
@@ -721,12 +725,12 @@ export function SettingsWindow() {
       if (!mountedRef.current) return;
       updateSettings(updated);
       setPendingDirChange(null);
-      setDirFeedback({ type: "success", message: "存储目录已切换" });
+      setDirFeedback({ type: "success", message: t("settings.general.dirSwitched") });
     } catch (error) {
       if (!mountedRef.current) return;
       setDirFeedback({
         type: "error",
-        message: `切换目录失败：${getErrorMessage(error)}`,
+        message: t("settings.general.switchDirFailed", { error: getErrorMessage(error) }),
       });
     } finally {
       if (mountedRef.current) setDirBusy(false);
@@ -749,6 +753,18 @@ export function SettingsWindow() {
       setAutostartError(getErrorMessage(error));
     } finally {
       if (mountedRef.current) setAutostartBusy(false);
+    }
+  };
+
+  const handleChangeLanguage = async (nextLanguage: AppLanguage) => {
+    if (!settings || languageSaving || settings.language === nextLanguage) return;
+    setLanguageSaving(true);
+    try {
+      const next = await settingsBridge.setAppLanguage(nextLanguage);
+      setSettings(next);
+      setLocale(next.resolvedLanguage);
+    } finally {
+      setLanguageSaving(false);
     }
   };
 
@@ -961,12 +977,12 @@ export function SettingsWindow() {
             data-tauri-drag-region
             className="text-[13.5px] font-semibold tracking-tight"
           >
-            设置
+            {t("settings.title")}
           </span>
         </div>
 
-        <nav aria-label="设置分类" className="flex flex-col gap-0.5">
-          {SIDEBAR_ITEMS.map(({ id, label, icon: Icon, dividerAfter }) => {
+        <nav aria-label={t("settings.navAria")} className="flex flex-col gap-0.5">
+          {SIDEBAR_ITEMS.map(({ id, labelKey, icon: Icon, dividerAfter }) => {
             const isActive = activeSection === id;
             const showAccountAlertDot =
               id === "account" &&
@@ -999,7 +1015,7 @@ export function SettingsWindow() {
                     className="h-[15px] w-[15px] shrink-0"
                     style={{ color: isActive ? THEME.accent : "currentColor" }}
                   />
-                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                  <span className="min-w-0 flex-1 truncate">{t(labelKey)}</span>
                   {showAccountAlertDot && (
                     <span
                       className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -1036,12 +1052,12 @@ export function SettingsWindow() {
             data-tauri-drag-region
             className="truncate text-[16px] font-semibold tracking-tight"
           >
-            {activeNav.label}
+            {t(activeNav.labelKey)}
           </h2>
-          <Tooltip content="关闭" shortcut="Esc" align="end">
+          <Tooltip content={t("common.close")} shortcut="Esc" align="end">
             <button
               type="button"
-              aria-label="关闭"
+              aria-label={t("common.close")}
               onClick={closeWindow}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition hover:bg-black/8"
               style={{ color: THEME.muted }}
@@ -1057,7 +1073,7 @@ export function SettingsWindow() {
               className="flex h-full items-center justify-center text-xs"
               style={{ color: THEME.muted }}
             >
-              {loadError ? `加载设置失败：${loadError}` : "正在加载设置…"}
+              {loadError ? t("settings.loadFailed", { error: loadError }) : t("settings.loading")}
             </div>
           ) : (
             <>
@@ -1079,7 +1095,7 @@ export function SettingsWindow() {
 
               {activeSection === "general" && (
                 <div>
-                  <div className={GROUP_TITLE_CLASS}>存储</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.general.storageGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1087,13 +1103,13 @@ export function SettingsWindow() {
                     <div className="flex flex-col gap-2.5 p-3.5">
                       <div>
                         <div className="text-[13px] font-semibold">
-                          数据存储目录
+                          {t("settings.general.notesDir")}
                         </div>
                         <p
                           className="mt-0.5 text-[11.5px] leading-relaxed"
                           style={{ color: THEME.muted }}
                         >
-                          本地纯 Markdown 文件目录，可直接指向 Obsidian 仓库或云同步文件夹
+                          {t("settings.general.notesDirDesc")}
                         </p>
                       </div>
 
@@ -1106,7 +1122,7 @@ export function SettingsWindow() {
                             color: "#8A4A24",
                           }}
                         >
-                          当前受环境变量 DAYNOTE_DIR 覆盖，界面修改将在取消环境变量后生效
+                          {t("settings.general.envOverride")}
                         </div>
                       )}
 
@@ -1134,7 +1150,7 @@ export function SettingsWindow() {
                           disabled={dirBusy}
                           onClick={() => void handlePickDirectory()}
                         >
-                          更改目录…
+                          {t("settings.general.changeDir")}
                         </button>
                         <button
                           type="button"
@@ -1142,7 +1158,7 @@ export function SettingsWindow() {
                           disabled={dirBusy}
                           onClick={() => void handleOpenNotesDirectory()}
                         >
-                          打开文件夹
+                          {t("settings.general.openFolder")}
                         </button>
                         <button
                           type="button"
@@ -1150,7 +1166,7 @@ export function SettingsWindow() {
                           disabled={dirBusy || !settings.isCustomNotesDir}
                           onClick={handleRequestResetDirectory}
                         >
-                          恢复默认
+                          {t("common.resetDefault")}
                         </button>
                       </div>
 
@@ -1163,7 +1179,7 @@ export function SettingsWindow() {
                           }}
                         >
                           <div className="text-[11.5px] font-semibold">
-                            选择目录切换方式
+                            {t("settings.general.dirSwitchTitle")}
                           </div>
                           <div
                             className="mt-1 font-mono text-[11px] break-all"
@@ -1180,7 +1196,7 @@ export function SettingsWindow() {
                                 void handleConfirmDirectoryChange("migrate")
                               }
                             >
-                              迁移现有便签到新目录
+                              {t("settings.general.migrateNotes")}
                             </button>
                             <div>
                               <button
@@ -1193,13 +1209,13 @@ export function SettingsWindow() {
                                   )
                                 }
                               >
-                                仅切换目录
+                                {t("settings.general.switchOnly")}
                               </button>
                               <p
                                 className="mt-1 text-center text-[10px] leading-snug"
                                 style={{ color: THEME.muted }}
                               >
-                                保留旧目录文件，直接读取新目录
+                                {t("settings.general.switchOnlyDesc")}
                               </p>
                             </div>
                             <button
@@ -1208,7 +1224,7 @@ export function SettingsWindow() {
                               disabled={dirBusy}
                               onClick={() => setPendingDirChange(null)}
                             >
-                              取消
+                              {t("common.cancel")}
                             </button>
                           </div>
                         </div>
@@ -1237,7 +1253,7 @@ export function SettingsWindow() {
                     </div>
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>启动</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.general.startupGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1246,20 +1262,20 @@ export function SettingsWindow() {
                       <div className="flex items-center justify-between gap-3.5">
                         <div className="min-w-0 flex-1">
                           <div className="text-[13px] font-semibold">
-                            开机自启动
+                            {t("settings.general.autostart")}
                           </div>
                           <p
                             className="mt-0.5 text-[11.5px] leading-relaxed"
                             style={{ color: THEME.muted }}
                           >
-                            登录系统后自动在后台托盘运行 DayNote
+                            {t("settings.general.autostartDesc")}
                           </p>
                         </div>
                         <button
                           type="button"
                           role="switch"
                           aria-checked={settings.autostartEnabled}
-                          aria-label="开机自启动"
+                          aria-label={t("settings.general.autostart")}
                           disabled={
                             autostartBusy || !settings.autostartSupported
                           }
@@ -1304,7 +1320,7 @@ export function SettingsWindow() {
                                 void handleOpenSystemStartupSettings()
                               }
                             >
-                              打开系统启动项设置
+                              {t("settings.general.openStartupSettings")}
                             </button>
                           )}
                         </div>
@@ -1324,12 +1340,70 @@ export function SettingsWindow() {
                       )}
                     </div>
                   </section>
+
+                  <div className={GROUP_TITLE_CLASS}>
+                    {t("settings.general.languageGroup")}
+                  </div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    <div className="flex items-center justify-between gap-3.5 px-3.5 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          {t("settings.general.language")}
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          {t("settings.general.languageDesc")}
+                        </p>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label={t("settings.general.languageAria")}
+                        className="inline-flex shrink-0 items-center rounded-lg border p-0.5"
+                        style={{
+                          backgroundColor: "rgba(80, 62, 20, 0.05)",
+                          borderColor: THEME.border,
+                        }}
+                      >
+                        {(
+                          [
+                            { value: "system", label: t("settings.general.languageSystem") },
+                            { value: "zh-CN", label: t("settings.general.languageZhCn") },
+                            { value: "en", label: t("settings.general.languageEn") },
+                          ] as const
+                        ).map((option) => {
+                          const active = (settings.language ?? "system") === option.value;
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              disabled={languageSaving}
+                              onClick={() => void handleChangeLanguage(option.value)}
+                              className={`rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition whitespace-nowrap ${
+                                active
+                                  ? "bg-[#E8844E] text-white shadow-sm"
+                                  : "text-[#7A725A] hover:text-[#23201A]"
+                              }`}
+                            >
+                              {option.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
                 </div>
               )}
 
               {activeSection === "note" && (
                 <div>
-                  <div className={GROUP_TITLE_CLASS}>新建便签</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.note.newNoteGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1338,31 +1412,31 @@ export function SettingsWindow() {
                     <div className="flex items-center justify-between gap-3.5 px-3.5 py-3">
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-semibold">
-                          默认颜色
+                          {t("settings.note.defaultColor")}
                         </div>
                         <p
                           className="mt-0.5 text-[11.5px] leading-relaxed"
                           style={{ color: THEME.muted }}
                         >
-                          新建便签时使用的主题色
+                          {t("settings.note.defaultColorDesc")}
                         </p>
                       </div>
                       <div
                         className="flex shrink-0 items-center gap-2"
                         role="radiogroup"
-                        aria-label="默认便签颜色"
+                        aria-label={t("settings.note.defaultColorAria")}
                       >
                         {NOTE_COLORS.map((color) => {
                           const theme = NOTE_THEMES[color];
                           const isSelected =
                             settings.defaultNoteColor === color;
                           return (
-                            <Tooltip key={color} content={theme.label}>
+                            <Tooltip key={color} content={getNoteColorLabel(color, locale)}>
                               <button
                                 type="button"
                                 role="radio"
                                 aria-checked={isSelected}
-                                aria-label={`默认颜色：${theme.label}`}
+                                aria-label={t("settings.note.defaultColorOptionAria", { color: getNoteColorLabel(color, locale) })}
                                 disabled={notePrefsBusy}
                                 onClick={() =>
                                   void handleSelectDefaultColor(color)
@@ -1388,18 +1462,18 @@ export function SettingsWindow() {
                     >
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-semibold">
-                          「+」按钮打开方式
+                          {t("settings.note.plusMode")}
                         </div>
                         <p
                           className="mt-0.5 text-[11.5px] leading-relaxed"
                           style={{ color: THEME.muted }}
                         >
-                          选择点击标题栏新建按钮时的窗口行为
+                          {t("settings.note.plusModeDesc")}
                         </p>
                       </div>
                       <div
                         role="radiogroup"
-                        aria-label="「+」按钮打开方式"
+                        aria-label={t("settings.note.plusModeAria")}
                         className="inline-flex shrink-0 gap-0.5 rounded-[9px] border p-0.5"
                         style={{
                           backgroundColor: "rgba(80, 62, 20, 0.06)",
@@ -1408,8 +1482,8 @@ export function SettingsWindow() {
                       >
                         {(
                           [
-                            { value: "window", label: "独立窗口" },
-                            { value: "tab", label: "当前窗口新标签" },
+                            { value: "window", label: t("settings.note.modeWindow") },
+                            { value: "tab", label: t("settings.note.modeTab") },
                           ] as const
                         ).map(({ value, label }) => {
                           const isSelected = settings.newNoteMode === value;
@@ -1449,20 +1523,20 @@ export function SettingsWindow() {
                     )}
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>多标签页</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.note.tabsGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
                   >
                     <div className="px-3.5 py-3">
                       <div className="text-[13px] font-semibold">
-                        顶栏标签与下拉切换
+                        {t("settings.note.tabsTitle")}
                       </div>
                       <p
                         className="mt-0.5 text-[11.5px] leading-relaxed"
                         style={{ color: THEME.muted }}
                       >
-                        每个窗口顶部最多显示 2 个标签页，其余便签自动收进标题栏溢出下拉菜单；拖入标题栏合并，拖出窗口拆分
+                        {t("settings.note.tabsDesc")}
                       </p>
                     </div>
                   </section>
@@ -1471,7 +1545,7 @@ export function SettingsWindow() {
 
               {activeSection === "dock" && (
                 <div>
-                  <div className={GROUP_TITLE_CLASS}>贴边隐藏样式</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.dock.styleGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1479,20 +1553,20 @@ export function SettingsWindow() {
                     <div className="flex items-center justify-between gap-3.5 px-3.5 py-3">
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-semibold">
-                          隐藏样式
+                          {t("settings.dock.hideStyle")}
                         </div>
                         <p
                           className="mt-0.5 text-[11.5px] leading-relaxed"
                           style={{ color: THEME.muted }}
                         >
                           {activeDockHideMode === "strip"
-                            ? "经典模式：便签滑入屏幕边缘，沿整条边露出细条，滑过整边即可展开"
-                            : "防误触模式：边缘仅保留小巧圆角书签，同边自动错开，多标签显示多色条"}
+                            ? t("settings.dock.stripDesc")
+                            : t("settings.dock.tagDesc")}
                         </p>
                       </div>
                       <div
                         role="radiogroup"
-                        aria-label="贴边隐藏样式"
+                        aria-label={t("settings.dock.hideStyleAria")}
                         className="inline-flex shrink-0 gap-0.5 rounded-[9px] border p-0.5"
                         style={{
                           backgroundColor: "rgba(80, 62, 20, 0.06)",
@@ -1501,8 +1575,8 @@ export function SettingsWindow() {
                       >
                         {(
                           [
-                            { value: "strip", label: "边缘细条" },
-                            { value: "tag", label: "书签把手" },
+                            { value: "strip", label: t("settings.dock.strip") },
+                            { value: "tag", label: t("settings.dock.tag") },
                           ] as const
                         ).map(({ value, label }) => {
                           const isSelected = activeDockHideMode === value;
@@ -1540,7 +1614,7 @@ export function SettingsWindow() {
                     )}
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>实时预览</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.dock.previewGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1552,13 +1626,13 @@ export function SettingsWindow() {
                       >
                         <span>
                           {activeDockHideMode === "strip"
-                            ? "右侧边缘实时效果（沿整边露出 · 滑过整边展开）"
-                            : "右侧边缘实时效果（同边自动错开 · 悬停直接展开）"}
+                            ? t("settings.dock.previewStrip")
+                            : t("settings.dock.previewTag")}
                         </span>
                         <span className="shrink-0">
                           {activeDockHideMode === "strip"
-                            ? `露出宽度 ${dockStripWidthDraft}px`
-                            : "多标签显示为多色条"}
+                            ? t("settings.dock.previewStripWidth", { width: dockStripWidthDraft })
+                            : t("settings.dock.previewMultiColor")}
                         </span>
                       </div>
 
@@ -1569,7 +1643,7 @@ export function SettingsWindow() {
                             "linear-gradient(135deg, #D7DEE6, #E9E1D3)",
                           boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.07)",
                         }}
-                        aria-label="贴边隐藏实时预览"
+                        aria-label={t("settings.dock.previewAria")}
                       >
                         {activeDockHideMode === "strip" ? (
                           <div
@@ -1609,7 +1683,7 @@ export function SettingsWindow() {
                     </div>
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>尺寸设置</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.dock.sizeGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1619,20 +1693,19 @@ export function SettingsWindow() {
                         <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                           <div className="min-w-0 flex-1">
                             <div className="text-[13px] font-semibold">
-                              贴边露出宽度
+                              {t("settings.dock.stripWidth")}
                             </div>
                             <p
                               className="mt-0.5 text-[11.5px] leading-relaxed"
                               style={{ color: THEME.muted }}
                             >
-                              留在屏幕边缘的可见细条宽度（{MIN_DOCK_STRIP_WIDTH}–
-                              {MAX_DOCK_STRIP_WIDTH}px），拖动后实时生效
+                              {t("settings.dock.stripWidthDesc", { min: MIN_DOCK_STRIP_WIDTH, max: MAX_DOCK_STRIP_WIDTH })}
                             </p>
                           </div>
                           <div className="flex w-[224px] shrink-0 items-center gap-2">
                             <input
                               type="range"
-                              aria-label="贴边露出宽度"
+                              aria-label={t("settings.dock.stripWidth")}
                               min={MIN_DOCK_STRIP_WIDTH}
                               max={MAX_DOCK_STRIP_WIDTH}
                               step={1}
@@ -1655,10 +1728,10 @@ export function SettingsWindow() {
                             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
                               {dockStripWidthDraft !==
                                 DEFAULT_DOCK_STRIP_WIDTH && (
-                                <Tooltip content="恢复默认">
+                                <Tooltip content={t("common.resetDefault")}>
                                   <button
                                     type="button"
-                                    aria-label="恢复默认贴边露出宽度"
+                                    aria-label={t("settings.dock.resetStripWidth")}
                                     onClick={() => {
                                       if (dockStripWidthTimerRef.current) {
                                         clearTimeout(
@@ -1702,20 +1775,19 @@ export function SettingsWindow() {
                         <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                           <div className="min-w-0 flex-1">
                             <div className="text-[13px] font-semibold">
-                              把手粗细
+                              {t("settings.dock.peekWidth")}
                             </div>
                             <p
                               className="mt-0.5 text-[11.5px] leading-relaxed"
                               style={{ color: THEME.muted }}
                             >
-                              留在屏幕边缘的精确宽度（{MIN_DOCK_PEEK_WIDTH}–
-                              {MAX_DOCK_PEEK_WIDTH}px），拖动后实时生效
+                              {t("settings.dock.peekWidthDesc", { min: MIN_DOCK_PEEK_WIDTH, max: MAX_DOCK_PEEK_WIDTH })}
                             </p>
                           </div>
                           <div className="flex w-[224px] shrink-0 items-center gap-2">
                             <input
                               type="range"
-                              aria-label="把手粗细"
+                              aria-label={t("settings.dock.peekWidth")}
                               min={MIN_DOCK_PEEK_WIDTH}
                               max={MAX_DOCK_PEEK_WIDTH}
                               step={1}
@@ -1737,10 +1809,10 @@ export function SettingsWindow() {
                             </span>
                             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
                               {dockPeekDraft !== DEFAULT_DOCK_PEEK_WIDTH && (
-                                <Tooltip content="恢复默认">
+                                <Tooltip content={t("common.resetDefault")}>
                                   <button
                                     type="button"
-                                    aria-label="恢复默认把手粗细"
+                                    aria-label={t("settings.dock.resetPeekWidth")}
                                     onClick={() => {
                                       if (dockPeekTimerRef.current) {
                                         clearTimeout(dockPeekTimerRef.current);
@@ -1781,20 +1853,19 @@ export function SettingsWindow() {
                         >
                           <div className="min-w-0 flex-1">
                             <div className="text-[13px] font-semibold">
-                              把手长度
+                              {t("settings.dock.handleLength")}
                             </div>
                             <p
                               className="mt-0.5 text-[11.5px] leading-relaxed"
                               style={{ color: THEME.muted }}
                             >
-                              每个贴边标签占据的边缘长度（{MIN_DOCK_HANDLE_LENGTH}–
-                              {MAX_DOCK_HANDLE_LENGTH}px）
+                              {t("settings.dock.handleLengthDesc", { min: MIN_DOCK_HANDLE_LENGTH, max: MAX_DOCK_HANDLE_LENGTH })}
                             </p>
                           </div>
                           <div className="flex w-[224px] shrink-0 items-center gap-2">
                             <input
                               type="range"
-                              aria-label="把手长度"
+                              aria-label={t("settings.dock.handleLength")}
                               min={MIN_DOCK_HANDLE_LENGTH}
                               max={MAX_DOCK_HANDLE_LENGTH}
                               step={1}
@@ -1819,10 +1890,10 @@ export function SettingsWindow() {
                             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
                               {dockHandleLengthDraft !==
                                 DEFAULT_DOCK_HANDLE_LENGTH && (
-                                <Tooltip content="恢复默认">
+                                <Tooltip content={t("common.resetDefault")}>
                                   <button
                                     type="button"
-                                    aria-label="恢复默认把手长度"
+                                    aria-label={t("settings.dock.resetHandleLength")}
                                     onClick={() => {
                                       if (dockHandleLengthTimerRef.current) {
                                         clearTimeout(
@@ -1867,12 +1938,12 @@ export function SettingsWindow() {
 
               {activeSection === "keys" && (
                 <div>
-                  <div className={GROUP_TITLE_CLASS}>全局快捷键</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.keys.globalGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
                   >
-                    {SHORTCUT_ROWS.map(({ action, label, statusKey }, index) => {
+                    {SHORTCUT_ROWS.map(({ action, labelKey, statusKey }, index) => {
                       const value = settings.shortcuts[action];
                       const formatted = formatShortcutLabel(value);
                       const isRecording = recordingAction === action;
@@ -1893,13 +1964,13 @@ export function SettingsWindow() {
                         >
                           <div className="flex items-center justify-between gap-3">
                             <span className="shrink-0 text-[13px] font-semibold">
-                              {label}
+                              {t(labelKey)}
                             </span>
 
                             <div className="flex min-w-0 items-center justify-end gap-1.5">
                               {appliedAction === action && (
                                 <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                  已生效
+                                  {t("settings.keys.active")}
                                 </span>
                               )}
 
@@ -1925,21 +1996,21 @@ export function SettingsWindow() {
                                 }}
                               >
                                 {isRecording ? (
-                                  "请按下组合键…（Esc 取消）"
+                                  t("settings.keys.recording")
                                 ) : formatted ? (
                                   <KeycapSequence label={formatted} />
                                 ) : (
                                   <span style={{ color: THEME.faint }}>
-                                    未设置
+                                    {t("common.notSet")}
                                   </span>
                                 )}
                               </button>
 
                               {hasValue && (
-                                <Tooltip content="清除快捷键">
+                                <Tooltip content={t("settings.keys.clear")}>
                                   <button
                                     type="button"
-                                    aria-label="清除快捷键"
+                                    aria-label={t("settings.keys.clear")}
                                     onClick={() => handleClearShortcut(action)}
                                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
                                     style={{ color: THEME.muted }}
@@ -1950,10 +2021,10 @@ export function SettingsWindow() {
                               )}
 
                               {!isDefault && (
-                                <Tooltip content="恢复默认">
+                                <Tooltip content={t("common.resetDefault")}>
                                   <button
                                     type="button"
-                                    aria-label="恢复默认"
+                                    aria-label={t("common.resetDefault")}
                                     onClick={() =>
                                       handleRestoreDefaultShortcut(action)
                                     }
@@ -1990,7 +2061,7 @@ export function SettingsWindow() {
                     })}
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>便签内</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.keys.inNoteGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
@@ -1998,13 +2069,13 @@ export function SettingsWindow() {
                     <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-semibold">
-                          编辑与窗口快捷键
+                          {t("settings.keys.inNoteTitle")}
                         </div>
                         <p
                           className="mt-0.5 text-[11.5px] leading-relaxed"
                           style={{ color: THEME.muted }}
                         >
-                          加粗、待办、双链、折叠等全部语法与快捷键，统一在速查浮窗中查看
+                          {t("settings.keys.inNoteDesc")}
                         </p>
                       </div>
                       <button
@@ -2015,7 +2086,7 @@ export function SettingsWindow() {
                         className={`${PRIMARY_BUTTON_CLASS} shrink-0`}
                       >
                         <BookOpen className="h-3.5 w-3.5 shrink-0" />
-                        <span>打开速查</span>
+                        <span>{t("settings.keys.openCheatSheet")}</span>
                       </button>
                     </div>
                   </section>
@@ -2038,7 +2109,7 @@ export function SettingsWindow() {
                           className="mt-1 text-[12px]"
                           style={{ color: THEME.muted }}
                         >
-                          本地纯 Markdown 桌面便签
+                          {t("settings.about.tagline")}
                         </p>
                       </div>
                       <button
@@ -2048,7 +2119,7 @@ export function SettingsWindow() {
                         className={PRIMARY_BUTTON_CLASS}
                       >
                         <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-                        <span>{checkingUpdates ? "检查中…" : "检查更新"}</span>
+                        <span>{checkingUpdates ? t("settings.about.checking") : t("settings.about.checkUpdates")}</span>
                       </button>
                     </div>
 
@@ -2065,7 +2136,7 @@ export function SettingsWindow() {
                     )}
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>获取与反馈</div>
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.about.linksGroup")}</div>
                   <section
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}

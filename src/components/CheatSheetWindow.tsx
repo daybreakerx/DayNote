@@ -21,11 +21,12 @@ import {
 } from "../lib/windowFrame";
 import {
   buildShortcutGroups,
+  getSyntaxCategories,
   matchesShortcutQuery,
   matchesSyntaxQuery,
-  SYNTAX_CATEGORIES,
   type SyntaxItem,
 } from "../lib/cheatsheetData";
+import { useI18n, type TranslationKey, type TranslationParams } from "../lib/i18n";
 import {
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
@@ -116,32 +117,37 @@ function KeycapSequence({ label }: { label: string }) {
   );
 }
 
-function renderSyntaxPreview(item: SyntaxItem): ReactNode {
+const ALL_CATEGORY = "__all__";
+
+function renderSyntaxPreview(
+  item: SyntaxItem,
+  t: (key: TranslationKey, params?: TranslationParams) => string
+): ReactNode {
   switch (item.previewKind) {
     case "bold":
-      return <strong className="font-bold">粗体</strong>;
+      return <strong className="font-bold">{t("cheatsheet.preview.bold")}</strong>;
     case "italic":
-      return <em className="italic">斜体</em>;
+      return <em className="italic">{t("cheatsheet.preview.italic")}</em>;
     case "strike":
-      return <s className="line-through opacity-65">删除线</s>;
+      return <s className="line-through opacity-65">{t("cheatsheet.preview.strike")}</s>;
     case "highlight":
       return (
         <mark className="rounded-[3px] bg-[#FACC15]/48 px-[3px] text-inherit">
-          高亮
+          {t("cheatsheet.preview.highlight")}
         </mark>
       );
     case "code":
       return (
         <code className="rounded-[4px] bg-black/[0.07] px-[5px] py-[1px] font-mono text-[0.86em]">
-          行内代码
+          {t("cheatsheet.preview.code")}
         </code>
       );
     case "h1":
-      return <span className="text-[15px] font-bold">一级标题</span>;
+      return <span className="text-[15px] font-bold">{t("cheatsheet.preview.h1")}</span>;
     case "h2":
-      return <span className="text-[13.5px] font-bold">二级标题</span>;
+      return <span className="text-[13.5px] font-bold">{t("cheatsheet.preview.h2")}</span>;
     case "h3":
-      return <span className="text-[12.5px] font-bold">三级标题</span>;
+      return <span className="text-[12.5px] font-bold">{t("cheatsheet.preview.h3")}</span>;
     case "fold":
       return (
         <span className="text-[11.5px]" style={{ color: THEME.muted }}>
@@ -149,14 +155,14 @@ function renderSyntaxPreview(item: SyntaxItem): ReactNode {
         </span>
       );
     case "ul":
-      return <span>• 无序列表</span>;
+      return <span>{t("cheatsheet.preview.ul")}</span>;
     case "ol":
-      return <span>1. 有序列表</span>;
+      return <span>{t("cheatsheet.preview.ol")}</span>;
     case "todo":
       return (
         <span className="inline-flex items-center gap-1.5">
           <span className="inline-block h-3 w-3 shrink-0 rounded-[3px] border-[1.5px] border-black/35" />
-          <span>待办事项</span>
+          <span>{t("cheatsheet.preview.todo")}</span>
         </span>
       );
     case "done":
@@ -171,7 +177,7 @@ function renderSyntaxPreview(item: SyntaxItem): ReactNode {
           >
             <span className="h-[3.5px] w-[6.5px] -translate-y-[0.5px] -rotate-45 border-b-[1.6px] border-l-[1.6px] border-white" />
           </span>
-          <s className="line-through opacity-65">已完成</s>
+          <s className="line-through opacity-65">{t("cheatsheet.preview.done")}</s>
         </span>
       );
     case "qtodo":
@@ -183,7 +189,7 @@ function renderSyntaxPreview(item: SyntaxItem): ReactNode {
     case "quote":
       return (
         <span className="border-l-[2.5px] border-black/25 pl-[7px] opacity-85">
-          引用文字
+          {t("cheatsheet.preview.quote")}
         </span>
       );
     case "hr":
@@ -193,20 +199,20 @@ function renderSyntaxPreview(item: SyntaxItem): ReactNode {
             className="shrink-0 text-[11.5px]"
             style={{ color: THEME.muted }}
           >
-            分隔线
+            {t("cheatsheet.preview.hr")}
           </span>
           <span className="h-px flex-1 bg-black/22" />
         </span>
       );
     case "link":
-      return <span className="underline underline-offset-2">外部链接</span>;
+      return <span className="underline underline-offset-2">{t("cheatsheet.preview.link")}</span>;
     case "wikilink":
       return (
         <span
           className="underline decoration-dashed underline-offset-[3px]"
           style={{ color: THEME.accent }}
         >
-          双链笔记
+          {t("cheatsheet.preview.wikilink")}
         </span>
       );
     case "image":
@@ -231,7 +237,11 @@ export function CheatSheetWindow() {
 
   const [activeTab, setActiveTab] = useState<CheatSheetTab>("syntax");
   const [query, setQuery] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState<string>("全部");
+  const { locale, t } = useI18n();
+  const [selectedCategory, setSelectedCategory] = useState<string>(ALL_CATEGORY);
+  useEffect(() => {
+    setSelectedCategory(ALL_CATEGORY);
+  }, [locale]);
   const [pinned, setPinned] = useState(true);
   const [target, setTarget] = useState<CheatSheetTarget | null>(null);
   const [shortcuts, setShortcuts] = useState<ShortcutConfig>(DEFAULT_SHORTCUTS);
@@ -377,25 +387,30 @@ export function CheatSheetWindow() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const syntaxCategories = useMemo(
+    () => getSyntaxCategories(locale),
+    [locale]
+  );
+
   const shortcutGroups = useMemo(
-    () => buildShortcutGroups(shortcuts),
-    [shortcuts]
+    () => buildShortcutGroups(shortcuts, locale),
+    [shortcuts, locale]
   );
 
   const categoryChips = useMemo(() => {
     const list =
       activeTab === "syntax"
-        ? SYNTAX_CATEGORIES.map((c) => c.category)
+        ? syntaxCategories.map((c) => c.category)
         : shortcutGroups.map((g) => g.category);
-    return ["全部", ...list];
-  }, [activeTab, shortcutGroups]);
+    return [ALL_CATEGORY, ...list];
+  }, [activeTab, syntaxCategories, shortcutGroups]);
 
   const normalizedQuery = query.trim().toLowerCase();
 
   const filteredSyntax = useMemo(() => {
-    return SYNTAX_CATEGORIES.filter(
+    return syntaxCategories.filter(
       (cat) =>
-        selectedCategory === "全部" || selectedCategory === cat.category
+        selectedCategory === ALL_CATEGORY || selectedCategory === cat.category
     )
       .map((cat) => ({
         category: cat.category,
@@ -404,13 +419,13 @@ export function CheatSheetWindow() {
         ),
       }))
       .filter((cat) => cat.items.length > 0);
-  }, [normalizedQuery, selectedCategory]);
+  }, [normalizedQuery, selectedCategory, syntaxCategories]);
 
   const filteredShortcuts = useMemo(() => {
     return shortcutGroups
       .filter(
         (group) =>
-          selectedCategory === "全部" || selectedCategory === group.category
+          selectedCategory === ALL_CATEGORY || selectedCategory === group.category
       )
       .map((group) => ({
         category: group.category,
@@ -433,7 +448,7 @@ export function CheatSheetWindow() {
 
   const handleSwitchTab = (tab: CheatSheetTab) => {
     setActiveTab(tab);
-    setSelectedCategory("全部");
+    setSelectedCategory(ALL_CATEGORY);
   };
 
   const handleInsertItem = async (item: SyntaxItem) => {
@@ -441,7 +456,7 @@ export function CheatSheetWindow() {
     try {
       const updatedTarget = await cheatsheetBridge.insertMarkdown(item.insert);
       setTarget(updatedTarget);
-      showToast(`已插入 ${item.src}`);
+      showToast(t("cheatsheet.inserted", { src: item.src }));
     } catch (error) {
       showToast(getErrorMessage(error), true);
     }
@@ -477,15 +492,15 @@ export function CheatSheetWindow() {
         >
           <BookOpen className="pointer-events-none h-3.5 w-3.5 shrink-0" />
           <span data-tauri-drag-region className="truncate">
-            语法与快捷键速查
+            {t("cheatsheet.title")}
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <Tooltip content={pinned ? "取消置顶" : "窗口置顶"} align="end">
+          <Tooltip content={pinned ? t("common.unpinWindow") : t("common.pinWindow")} align="end">
             <button
               type="button"
-              aria-label={pinned ? "取消置顶" : "窗口置顶"}
+              aria-label={pinned ? t("common.unpinWindow") : t("common.pinWindow")}
               onClick={() => void handleTogglePin()}
               className={`grid h-[26px] w-[26px] place-items-center rounded-[7px] transition hover:bg-black/[0.06] ${
                 pinned
@@ -502,10 +517,10 @@ export function CheatSheetWindow() {
             </button>
           </Tooltip>
 
-          <Tooltip content="关闭" shortcut="Esc" align="end">
+          <Tooltip content={t("common.close")} shortcut="Esc" align="end">
             <button
               type="button"
-              aria-label="关闭"
+              aria-label={t("common.close")}
               onClick={() => fireAndForget(cheatsheetBridge.closeWindow())}
               className="grid h-[26px] w-[26px] place-items-center rounded-[7px] opacity-70 transition hover:bg-black/[0.06] hover:opacity-100"
             >
@@ -532,14 +547,14 @@ export function CheatSheetWindow() {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={
-                activeTab === "syntax" ? "搜索语法，如 待办 / ==" : "搜索快捷键"
+                activeTab === "syntax" ? t("cheatsheet.searchSyntax") : t("cheatsheet.searchShortcuts")
               }
               className="min-w-0 flex-1 border-0 bg-transparent text-xs text-[#23201A] outline-none placeholder:text-[#A79E80]"
             />
             {query.length > 0 ? (
               <button
                 type="button"
-                aria-label="清空搜索"
+                aria-label={t("common.clearSearch")}
                 onClick={() => {
                   setQuery("");
                   searchInputRef.current?.focus();
@@ -564,7 +579,7 @@ export function CheatSheetWindow() {
 
           <div
             role="tablist"
-            aria-label="速查分类视图"
+            aria-label={t("cheatsheet.viewSwitchAria")}
             className="inline-flex shrink-0 gap-px rounded-[9px] border border-[#503E14]/[0.08] bg-[#503E14]/[0.06] p-[2px]"
           >
             <button
@@ -578,7 +593,7 @@ export function CheatSheetWindow() {
                   : "text-[#7A725A] hover:text-[#23201A]"
               }`}
             >
-              语法
+              {t("cheatsheet.tabSyntax")}
             </button>
             <button
               type="button"
@@ -591,7 +606,7 @@ export function CheatSheetWindow() {
                   : "text-[#7A725A] hover:text-[#23201A]"
               }`}
             >
-              快捷键
+              {t("cheatsheet.tabShortcuts")}
             </button>
           </div>
         </div>
@@ -626,7 +641,7 @@ export function CheatSheetWindow() {
               className="py-7 text-center text-[11.5px]"
               style={{ color: THEME.faint }}
             >
-              没有匹配项
+              {t("common.noMatches")}
             </div>
           ) : (
             filteredSyntax.map((group) => (
@@ -658,7 +673,7 @@ export function CheatSheetWindow() {
                           className={`${rowClass} cursor-default hover:bg-white/[0.35]`}
                         >
                           <div className="min-w-0 truncate text-[12.5px] leading-[1.35]">
-                            {renderSyntaxPreview(item)}
+                            {renderSyntaxPreview(item, t)}
                           </div>
                           <code className="max-w-full justify-self-start truncate rounded-[5px] bg-[#503E14]/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.35] text-[#5A533F]">
                             {item.src}
@@ -681,7 +696,7 @@ export function CheatSheetWindow() {
                         className={`${rowClass} group cursor-pointer hover:bg-[#E8844E]/[0.09]`}
                       >
                         <div className="min-w-0 truncate text-[12.5px] leading-[1.35]">
-                          {renderSyntaxPreview(item)}
+                          {renderSyntaxPreview(item, t)}
                         </div>
                         <code className="max-w-full justify-self-start truncate rounded-[5px] bg-[#503E14]/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.35] text-[#5A533F]">
                           {item.src}
@@ -709,7 +724,7 @@ export function CheatSheetWindow() {
             className="py-7 text-center text-[11.5px]"
             style={{ color: THEME.faint }}
           >
-            没有匹配项
+            {t("common.noMatches")}
           </div>
         ) : (
           filteredShortcuts.map((group) => (
@@ -751,7 +766,7 @@ export function CheatSheetWindow() {
                         className="shrink-0 text-[11px]"
                         style={{ color: THEME.faint }}
                       >
-                        未设置
+                        {t("common.notSet")}
                       </span>
                     )}
                   </div>
@@ -791,17 +806,17 @@ export function CheatSheetWindow() {
           {globalCheatLabel ? (
             <KeycapSequence label={globalCheatLabel} />
           ) : (
-            <span style={{ color: THEME.faint }}>未设置</span>
+            <span style={{ color: THEME.faint }}>{t("common.notSet")}</span>
           )}
-          <span>全局</span>
+          <span>{t("cheatsheet.scopeGlobal")}</span>
           <span aria-hidden="true">·</span>
           <KeycapSequence label={inNoteCheatLabel} />
-          <span>便签内</span>
+          <span>{t("cheatsheet.scopeInNote")}</span>
         </span>
         <span className="min-w-0 truncate text-right">
           {target
-            ? `点击语法插入到「${target.title || "无标题"}」`
-            : "暂无打开的便签"}
+            ? t("cheatsheet.insertTarget", { title: target.title || t("common.untitled") })
+            : t("cheatsheet.noOpenNote")}
         </span>
       </footer>
       </div>

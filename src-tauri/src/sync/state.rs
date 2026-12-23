@@ -190,13 +190,13 @@ impl SyncStateFile {
         let raw = match fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(format!("读取 sync-state.json 失败: {err}")),
+            Err(err) => return Err(format!("{}: {err}", crate::i18n::pick("读取 sync-state.json 失败", "Failed to read sync-state.json"))),
         };
         if raw.trim().is_empty() {
             return Ok(None);
         }
         let parsed: Self =
-            serde_json::from_str(&raw).map_err(|e| format!("解析 sync-state.json 失败: {e}"))?;
+            serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", crate::i18n::pick("解析 sync-state.json 失败", "Failed to parse sync-state.json")))?;
         Ok(Some(parsed))
     }
 
