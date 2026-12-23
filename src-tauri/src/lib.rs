@@ -80,6 +80,7 @@ pub fn run() {
             app.manage(settings_manager);
             app.manage(AppState {
                 store: Mutex::new(store),
+                buffer_save_seqs: Mutex::new(std::collections::HashMap::new()),
             });
             app.manage(WindowRegistry::new());
             let dock_manager = DockManager::with_dock_settings(
@@ -133,6 +134,7 @@ pub fn run() {
             commands::hide_native_tooltip,
             commands::rename_note,
             commands::patch_note,
+            commands::confirm_window_close,
             commands::hide_note,
             commands::delete_note,
             commands::get_notes_dir,

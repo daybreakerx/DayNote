@@ -5,7 +5,7 @@ pub mod errors;
 pub mod keyring_store;
 pub mod state;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,7 +39,9 @@ const URGENT_DEBOUNCE_MS: u64 = 300;
 const POLL_INTERVAL_SSE_HEALTHY_SECS: u64 = 180;
 const POLL_INTERVAL_SSE_FALLBACK_SECS: u64 = 30;
 const EDIT_ACTIVE_GUARD_SECS: u64 = 5;
-const RECONNECT_PULL_COOLDOWN_SECS: u64 = 5;
+const SSE_RECONNECT_BASE_SECS: u64 = 5;
+const SSE_RECONNECT_MAX_SECS: u64 = 30;
+const SSE_HEALTHY_RESET_SECS: u64 = 30;
 const ACCESS_TOKEN_REFRESH_MARGIN_SECS: u64 = 60;
 
 /// 注销冷静期提示文案（账号处于 `ACCOUNT_DELETION_PENDING` 时使用）。
@@ -146,6 +148,7 @@ struct RuntimeState {
     last_pull_at: Option<Instant>,
     last_known_cursor: i64,
     editing_dirty_notes: HashSet<String>,
+    window_dirty_notes: HashMap<String, HashSet<String>>,
     pending_deferred_pull: bool,
 }
 
@@ -216,6 +219,7 @@ impl SyncManager {
                 last_pull_at: None,
                 last_known_cursor: 0,
                 editing_dirty_notes: HashSet::new(),
+                window_dirty_notes: HashMap::new(),
                 pending_deferred_pull: false,
             })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -331,7 +335,8 @@ impl SyncManager {
     }
 
     /// Circuit breaker for automatic write-side triggers (debounce, maxWait, blur flush).
-    /// Suspends automatic writes during unwritable / offline / error / deletion-pending states.
+    /// Suspends automatic writes during unwritable / expired-readonly / deletion-pending states,
+    /// while letting subsequent local edits retry after transient errors.
     fn should_auto_write(&self) -> bool {
         let Ok(guard) = self.inner.lock() else {
             return false;
@@ -371,10 +376,6 @@ impl SyncManager {
         }
     }
 
-    pub fn notify_local_change(&self) {
-        self.notify_local_content_change();
-    }
-
     /// Triggers an immediate sync flush (e.g., on window blur / tab switch when dirty).
     /// Coalesces into a single `pending_rerun` if a sync cycle is already in flight.
     pub fn flush_sync_now(&self) {
@@ -400,23 +401,47 @@ impl SyncManager {
     /// Marks whether a note currently has unsaved edits in the frontend editor buffer.
     /// While dirty, `engine.rs` defers remote disk overwrites for that note; clearing dirty
     /// immediately triggers a follow-up sync if a remote pull was deferred.
-    pub fn set_note_editing_dirty(&self, note_id: String, dirty: bool) {
+    pub fn set_note_editing_dirty(&self, window_label: &str, note_id: String, dirty: bool) {
         let should_trigger_deferred = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
             if dirty {
-                guard.editing_dirty_notes.insert(note_id);
                 guard.last_local_edit_at = Some(Instant::now());
+            }
+            update_window_dirty_entry(&mut guard.window_dirty_notes, window_label, &note_id, dirty);
+            recompute_editing_dirty_locked(&mut guard);
+            if !dirty && guard.pending_deferred_pull {
+                guard.pending_deferred_pull = false;
+                should_schedule_sync(&guard.config, guard.status, guard.paused_for_dir_switch)
+            } else {
+                false
+            }
+        };
+        if should_trigger_deferred {
+            self.sync_trigger.notify_one();
+        }
+    }
+
+    /// Removes all editor-dirty claims held by a destroyed window so deferred pulls
+    /// and pushes for its notes are never blocked after the WebView goes away.
+    pub fn clear_window_editing_dirty(&self, window_label: &str) {
+        let should_trigger_deferred = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            if guard.window_dirty_notes.remove(window_label).is_none() {
                 false
             } else {
-                guard.editing_dirty_notes.remove(&note_id);
-                if guard.pending_deferred_pull {
-                    guard.pending_deferred_pull = false;
-                    should_schedule_sync(&guard.config, guard.status, guard.paused_for_dir_switch)
-                } else {
-                    false
-                }
+                recompute_editing_dirty_locked(&mut guard);
+                let should_trigger = guard.pending_deferred_pull
+                    && should_schedule_sync(
+                        &guard.config,
+                        guard.status,
+                        guard.paused_for_dir_switch,
+                    );
+                guard.pending_deferred_pull = false;
+                should_trigger
             }
         };
         if should_trigger_deferred {
@@ -907,9 +932,9 @@ impl SyncManager {
         let (err_to_return, should_rerun) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             guard.sync_in_flight = false;
-            guard.last_pull_at = Some(Instant::now());
             let err_opt = match result {
                 Ok(outcome) => {
+                    guard.last_pull_at = Some(Instant::now());
                     guard.quota = Some(outcome.quota);
                     if !outcome.new_conflicts.is_empty() {
                         guard.conflicts.extend(outcome.new_conflicts);
@@ -1020,7 +1045,8 @@ impl SyncManager {
             // 重试仍失败就退出，避免拿着同一个坏令牌每 15 秒死循环。
             let mut retried_after_401 = false;
             let mut has_connected_once = false;
-            let mut backoff_secs: u64 = 5;
+            let mut backoff_secs: u64 = SSE_RECONNECT_BASE_SECS;
+            let mut last_disconnect_at: Option<Instant> = None;
 
             loop {
                 if stop_rx.try_recv().is_ok() {
@@ -1111,16 +1137,17 @@ impl SyncManager {
                     }
                 }
 
-                // 连接成功：重置一次性 401 重试额度与退避，标记 SSE 健康。
+                // 连接成功：重置一次性 401 重试额度并标记 SSE 健康（退避仅在长稳连接后重置）。
                 retried_after_401 = false;
-                backoff_secs = 5;
                 let should_reconnect_pull = {
                     if let Ok(mut state) = inner.lock() {
                         state.sse_connected = true;
                         has_connected_once
-                            && state.last_pull_at.map_or(true, |t| {
-                                Instant::now().saturating_duration_since(t)
-                                    >= Duration::from_secs(RECONNECT_PULL_COOLDOWN_SECS)
+                            && last_disconnect_at.map_or(true, |disconnected_at| {
+                                // 仅当断流之后尚未有过成功 pull 时才补拉，覆盖断流窗口内的远端写入。
+                                state
+                                    .last_pull_at
+                                    .map_or(true, |pulled_at| pulled_at < disconnected_at)
                             })
                     } else {
                         false
@@ -1131,15 +1158,16 @@ impl SyncManager {
                     trigger.notify_one();
                 }
 
+                let connected_at = Instant::now();
                 let mut stream = resp.bytes_stream();
                 let mut buffer = String::new();
-                loop {
+                let stopped_by_signal = loop {
                     let next_chunk = tokio::select! {
-                        _ = &mut stop_rx => break,
+                        _ = &mut stop_rx => break true,
                         chunk = stream.next() => chunk,
                     };
                     let Some(Ok(bytes)) = next_chunk else {
-                        break;
+                        break false;
                     };
                     buffer.push_str(&String::from_utf8_lossy(&bytes));
                     while let Some(pos) = buffer.find('\n') {
@@ -1182,14 +1210,20 @@ impl SyncManager {
                             }
                         }
                     }
+                };
+
+                if stopped_by_signal {
+                    break;
                 }
 
                 if let Ok(mut state) = inner.lock() {
                     state.sse_connected = false;
                 }
+                last_disconnect_at = Some(Instant::now());
 
-                let wait_secs = backoff_secs;
-                backoff_secs = (backoff_secs * 2).min(30);
+                let (wait_secs, next_backoff) =
+                    next_sse_reconnect_delay(backoff_secs, connected_at.elapsed());
+                backoff_secs = next_backoff;
                 tokio::select! {
                     _ = &mut stop_rx => break,
                     _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
@@ -1293,7 +1327,8 @@ fn should_schedule_sync(
 }
 
 /// 自动写侧触发（防抖 / maxWait / 失焦 Flush / 退出 Flush）是否允许执行。
-/// 在离线/网络错误、订阅到期只读、冷静期或不可写态下熔断，避免重试风暴。
+/// 在订阅到期只读、不可写态、注销冷静期或切目录暂停时熔断；瞬时错误（Error）允许由
+/// 后续本地编辑防抖再次唤醒重试（不会自反馈空转），避免本地编辑被冻结到 180s 轮询。
 fn should_schedule_auto_write(
     config: &PersistedAccountConfig,
     status: SyncStatusKind,
@@ -1303,7 +1338,44 @@ fn should_schedule_auto_write(
     should_schedule_sync(config, status, paused_for_dir_switch)
         && subscription_writable
         && status != SyncStatusKind::ExpiredReadonly
-        && status != SyncStatusKind::Error
+}
+
+fn update_window_dirty_entry(
+    map: &mut HashMap<String, HashSet<String>>,
+    window_label: &str,
+    note_id: &str,
+    dirty: bool,
+) {
+    if dirty {
+        map.entry(window_label.to_string())
+            .or_default()
+            .insert(note_id.to_string());
+    } else if let Some(set) = map.get_mut(window_label) {
+        set.remove(note_id);
+        if set.is_empty() {
+            map.remove(window_label);
+        }
+    }
+}
+
+fn union_window_dirty(map: &HashMap<String, HashSet<String>>) -> HashSet<String> {
+    map.values().flat_map(|set| set.iter().cloned()).collect()
+}
+
+fn recompute_editing_dirty_locked(guard: &mut RuntimeState) {
+    guard.editing_dirty_notes = union_window_dirty(&guard.window_dirty_notes);
+}
+
+/// 计算 SSE 断流后的重连等待秒数与下一轮退避：连接稳定超过阈值后重置为基数，
+/// 短连接抖动按 5 -> 10 -> 20 -> 30 指数退避并封顶。
+fn next_sse_reconnect_delay(current_backoff_secs: u64, connected_for: Duration) -> (u64, u64) {
+    let base = if connected_for >= Duration::from_secs(SSE_HEALTHY_RESET_SECS) {
+        SSE_RECONNECT_BASE_SECS
+    } else {
+        current_backoff_secs.clamp(SSE_RECONNECT_BASE_SECS, SSE_RECONNECT_MAX_SECS)
+    };
+    let next = (base * 2).min(SSE_RECONNECT_MAX_SECS);
+    (base, next)
 }
 
 /// 判断用户最近 5 秒内是否处于活跃编辑态（用于定时轮询跳过 Push）。
@@ -1389,6 +1461,7 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.last_known_cursor = 0;
     guard.last_pull_at = None;
     guard.editing_dirty_notes.clear();
+    guard.window_dirty_notes.clear();
     guard.status = SyncStatusKind::LoggedOut;
     account_id
 }
@@ -1583,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_write_circuit_breaks_on_unwritable_and_error_states() {
+    fn auto_write_circuit_breaks_on_unwritable_states_but_retries_after_error() {
         let config = logged_in_config();
         assert!(should_schedule_auto_write(
             &config,
@@ -1597,7 +1670,7 @@ mod tests {
             false,
             true
         ));
-        assert!(!should_schedule_auto_write(
+        assert!(should_schedule_auto_write(
             &config,
             SyncStatusKind::Error,
             false,
@@ -1609,6 +1682,52 @@ mod tests {
             false,
             false
         ));
+        assert!(!should_schedule_auto_write(
+            &config,
+            SyncStatusKind::DeletionPending,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn sse_reconnect_backoff_grows_then_resets_after_healthy_connection() {
+        let mut backoff = SSE_RECONNECT_BASE_SECS;
+        let (w1, b1) = next_sse_reconnect_delay(backoff, Duration::from_secs(2));
+        backoff = b1;
+        let (w2, b2) = next_sse_reconnect_delay(backoff, Duration::from_secs(3));
+        backoff = b2;
+        let (w3, b3) = next_sse_reconnect_delay(backoff, Duration::from_secs(4));
+        backoff = b3;
+        let (w4, b4) = next_sse_reconnect_delay(backoff, Duration::from_secs(5));
+        assert_eq!((w1, w2, w3, w4), (5, 10, 20, 30));
+        assert_eq!(b4, SSE_RECONNECT_MAX_SECS);
+
+        let (w_healthy, b_healthy) =
+            next_sse_reconnect_delay(b4, Duration::from_secs(SSE_HEALTHY_RESET_SECS));
+        assert_eq!(w_healthy, SSE_RECONNECT_BASE_SECS);
+        assert_eq!(b_healthy, SSE_RECONNECT_BASE_SECS * 2);
+    }
+
+    #[test]
+    fn window_dirty_tracking_is_isolated_per_window_and_cleaned_on_destroy() {
+        let mut map = HashMap::new();
+        update_window_dirty_entry(&mut map, "win-a", "note-1", true);
+        update_window_dirty_entry(&mut map, "win-b", "note-1", true);
+        update_window_dirty_entry(&mut map, "win-b", "note-2", true);
+        assert_eq!(
+            union_window_dirty(&map),
+            HashSet::from(["note-1".to_string(), "note-2".to_string()])
+        );
+
+        // Clearing one window's claim for note-1 keeps the other window's claim alive
+        update_window_dirty_entry(&mut map, "win-a", "note-1", false);
+        assert!(union_window_dirty(&map).contains("note-1"));
+        assert!(!map.contains_key("win-a"));
+
+        // Destroying win-b removes all of its claims
+        map.remove("win-b");
+        assert!(union_window_dirty(&map).is_empty());
     }
 
     #[test]

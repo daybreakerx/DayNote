@@ -38,24 +38,48 @@ export function useDelayedSyncing(
  */
 export function shouldCreateRemotePullConflictCopy(
   payloadSource: string | undefined,
-  hasPendingLocalSave: boolean,
-  pendingNoteId: string | null,
-  payloadNoteId: string
+  payloadContent: string | null | undefined,
+  pendingContent: string | null
 ): boolean {
   return (
     payloadSource === "RemotePull" &&
-    hasPendingLocalSave &&
-    pendingNoteId === payloadNoteId
+    typeof payloadContent === "string" &&
+    pendingContent !== null &&
+    pendingContent !== payloadContent
   );
 }
 
-/** Builds a clean conflict copy title for unsaved local editor buffers. */
-export function buildLocalConflictCopyTitle(baseTitle: string): string {
-  const trimmed = baseTitle.trim() || "未命名便签";
-  const now = new Date();
+/**
+ * Builds a conflict copy title within the 120-char cross-platform title limit,
+ * avoiding collisions with existing titles.
+ */
+export function buildLocalConflictCopyTitle(
+  baseTitle: string,
+  existingTitles: Iterable<string> = [],
+  now: Date = new Date()
+): string {
+  const existingLower = new Set(
+    Array.from(existingTitles, (title) => title.toLowerCase())
+  );
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(
     now.getDate()
   )} ${pad(now.getHours())}${pad(now.getMinutes())}`;
-  return `${trimmed} (本地编辑冲突 ${stamp})`;
+  const prefix = Array.from(baseTitle.trim() || "未命名便签")
+    .slice(0, 80)
+    .join("");
+  const isUsable = (candidate: string) =>
+    Array.from(candidate).length <= 120 &&
+    !existingLower.has(candidate.toLowerCase());
+
+  const baseCandidate = `${prefix} (本地编辑冲突 ${stamp})`;
+  if (isUsable(baseCandidate)) return baseCandidate;
+  for (let n = 2; n <= 99; n++) {
+    const numbered = `${prefix} (本地编辑冲突 ${stamp} ${n})`;
+    if (isUsable(numbered)) return numbered;
+  }
+  const fallback = `便签冲突-${now.getTime().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+  return fallback;
 }

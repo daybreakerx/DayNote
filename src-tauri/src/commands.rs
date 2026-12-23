@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -24,7 +25,7 @@ use crate::updater::{self, UpdateStatusPayload, UpdaterManager};
 use crate::utility_reveal;
 use crate::watcher::{self, NotesWatcher};
 use crate::windows::{
-    build_window_tabs_payload, close_all_note_windows, close_note_window, close_window_by_label,
+    build_window_tabs_payload, close_note_window, close_window_by_label,
     emit_window_tabs_changed, find_preferred_visible_window_label, open_note_window,
     focus_or_defer_reveal, resolve_window_label, restore_visible_windows, reveal_window_once,
     WindowHost, WindowRegistry,
@@ -33,6 +34,54 @@ use crate::windows::{
 
 pub struct AppState {
     pub store: Mutex<NoteStore>,
+    pub buffer_save_seqs: Mutex<HashMap<String, HashMap<String, u64>>>,
+}
+
+fn save_seq_is_stale(
+    seqs: &HashMap<String, HashMap<String, u64>>,
+    window_label: &str,
+    note_id: &str,
+    seq: u64,
+) -> bool {
+    seqs.get(window_label)
+        .and_then(|m| m.get(note_id))
+        .copied()
+        .unwrap_or(0)
+        >= seq
+}
+
+fn record_save_seq(
+    seqs: &mut HashMap<String, HashMap<String, u64>>,
+    window_label: &str,
+    note_id: &str,
+    seq: u64,
+) {
+    seqs.entry(window_label.to_string())
+        .or_default()
+        .insert(note_id.to_string(), seq);
+}
+
+#[cfg(test)]
+mod buffer_seq_tests {
+    use super::*;
+
+    #[test]
+    fn failed_write_does_not_advance_watermark_and_window_namespaces_are_isolated() {
+        let mut seqs = HashMap::new();
+        // Simulate a failed store write for seq=2: record_save_seq is not called on Err.
+        assert!(!save_seq_is_stale(&seqs, "win-1", "note-1", 2));
+        record_save_seq(&mut seqs, "win-1", "note-1", 1);
+        // Retry with seq=2 after failure must not be treated as stale.
+        assert!(!save_seq_is_stale(&seqs, "win-1", "note-1", 2));
+        record_save_seq(&mut seqs, "win-1", "note-1", 2);
+        assert!(save_seq_is_stale(&seqs, "win-1", "note-1", 2));
+        assert!(save_seq_is_stale(&seqs, "win-1", "note-1", 1));
+
+        // Another window (or cleared window namespace on reopen) starts fresh.
+        assert!(!save_seq_is_stale(&seqs, "win-2", "note-1", 1));
+        seqs.remove("win-1");
+        assert!(!save_seq_is_stale(&seqs, "win-1", "note-1", 1));
+    }
 }
 
 fn resolve_creation_work_area(
@@ -222,14 +271,51 @@ pub async fn get_note(state: State<'_, AppState>, id: String) -> Result<Note, St
     store.get_note(&id).map_err(|e| e.to_string())
 }
 
+fn create_local_note_only(
+    app: &AppHandle,
+    input: Option<CreateNoteInput>,
+) -> Result<Note, String> {
+    let state = app.state::<AppState>();
+    let note = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let created = store
+            .create_note(Some(input.unwrap_or_default()))
+            .map_err(|e| e.to_string())?;
+        // Background backup copies start hidden so they are not auto-opened on restart.
+        store
+            .patch_note(
+                &created.meta.id,
+                NotePatch {
+                    visible: Some(false),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?
+    };
+    watcher::mark_internal_write(app);
+    notify_sync_local_urgent_change(app);
+    tray::emit_tray_refresh(app);
+    Ok(note)
+}
+
 /// Must be `async fn` so Tauri runs it off the Win32 main UI thread, preventing the
 /// classic WebView2 `wry#583` deadlock when calling `WebviewWindowBuilder::build()`.
 #[tauri::command]
-pub async fn create_note(app: AppHandle, input: Option<CreateNoteInput>) -> Result<Note, String> {
+pub async fn create_note(
+    app: AppHandle,
+    input: Option<CreateNoteInput>,
+    open_window: Option<bool>,
+) -> Result<Note, String> {
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || create_note_and_open(&app_handle, input))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if open_window.unwrap_or(true) {
+            create_note_and_open(&app_handle, input)
+        } else {
+            create_local_note_only(&app_handle, input)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -392,10 +478,12 @@ pub async fn rename_note(
 #[tauri::command]
 pub async fn patch_note(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     dock: State<'_, DockManager>,
     id: String,
     patch: NotePatch,
+    save_seq: Option<u64>,
 ) -> Result<Note, String> {
     let pinned_changed = patch.pinned;
     let collapsed_changed = patch.collapsed;
@@ -405,21 +493,38 @@ pub async fn patch_note(
     let urgent_sync_changed =
         patch.color.is_some() || patch.starred.is_some() || patch.mcp_visible.is_some();
 
+    let window_label = window.label();
     let (note, hosting_group) = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        let note = store.patch_note(&id, patch).map_err(|e| e.to_string())?;
-        let group = store.find_group_for_note(&id).ok().flatten();
-        if let Some(ref g) = group {
-            if pinned_changed.is_some() || collapsed_changed.is_some() {
-                let _ = store.patch_tab_group(
-                    &g.id,
-                    TabGroupPatch {
-                        pinned: pinned_changed,
-                        collapsed: collapsed_changed,
-                        ..Default::default()
-                    },
-                );
+        // Hold seq guard across the store write so monotonic saveSeq writes can never
+        // be overwritten out of order by an older in-flight write; only record the
+        // watermark AFTER the store write succeeds so failed writes can retry.
+        let mut seqs = state.buffer_save_seqs.lock().map_err(|e| e.to_string())?;
+        if let Some(seq) = save_seq {
+            if save_seq_is_stale(&seqs, window_label, &id, seq) {
+                let store = state.store.lock().map_err(|e| e.to_string())?;
+                return store.get_note(&id).map_err(|e| e.to_string());
             }
+        }
+        let (note, group) = {
+            let store = state.store.lock().map_err(|e| e.to_string())?;
+            let note = store.patch_note(&id, patch).map_err(|e| e.to_string())?;
+            let group = store.find_group_for_note(&id).ok().flatten();
+            if let Some(ref g) = group {
+                if pinned_changed.is_some() || collapsed_changed.is_some() {
+                    let _ = store.patch_tab_group(
+                        &g.id,
+                        TabGroupPatch {
+                            pinned: pinned_changed,
+                            collapsed: collapsed_changed,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            (note, group)
+        };
+        if let Some(seq) = save_seq {
+            record_save_seq(&mut seqs, window_label, &id, seq);
         }
         (note, group)
     };
@@ -1127,6 +1232,10 @@ fn switch_notes_directory(
         sync.prepare_directory_switch(&target)?;
     }
 
+    // Flush and fully close old windows BEFORE migrating files or swapping store so
+    // no unsaved editor buffer is lost or written into the new directory's store.
+    crate::windows::close_all_note_windows_and_wait(app, std::time::Duration::from_millis(1800));
+
     let new_store = {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -1136,13 +1245,13 @@ fn switch_notes_directory(
                 if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
                     sync.finish_directory_switch(app, false);
                 }
+                let _ = restore_visible_windows(app);
                 return Err(e.to_string());
             }
         }
     };
     let new_dir = new_store.notes_dir().to_path_buf();
 
-    close_all_note_windows(app);
     {
         let state = app.state::<AppState>();
         let mut store = state.store.lock().map_err(|e| e.to_string())?;
@@ -1628,12 +1737,23 @@ pub async fn flush_cloud_sync_now(
 }
 
 #[tauri::command]
+pub async fn confirm_window_close(
+    app: AppHandle,
+    window: WebviewWindow,
+    token: u64,
+) -> Result<(), String> {
+    crate::windows::confirm_window_close(&app, window.label(), token);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_note_editing_dirty(
+    window: WebviewWindow,
     sync: State<'_, crate::sync::SyncManager>,
     note_id: String,
     dirty: bool,
 ) -> Result<(), String> {
-    sync.set_note_editing_dirty(note_id, dirty);
+    sync.set_note_editing_dirty(window.label(), note_id, dirty);
     Ok(())
 }
 

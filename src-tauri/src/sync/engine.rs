@@ -142,6 +142,7 @@ struct PushResponse {
 struct RemoteNoteUpdatedEvent {
     note_id: String,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<String>,
     source: &'static str,
 }
