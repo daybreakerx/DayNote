@@ -20,7 +20,7 @@ use crate::commands::AppState;
 use crate::platform;
 
 use self::auth::{
-    fetch_me, logout_session, refresh_session, run_loopback_pkce_login, SubscriptionSummary,
+    fetch_feature_flags, fetch_me, logout_session, refresh_session, run_loopback_pkce_login, SubscriptionSummary,
 };
 use self::engine::{run_sync_cycle, validate_target_directory_account, SyncConflictItem, SyncQuota};
 use self::errors::CloudGuard;
@@ -109,6 +109,7 @@ pub struct SyncSnapshot {
     pub preflight: SyncPreflightReport,
     pub preflight_dismissed: bool,
     pub conflicts: Vec<SyncConflictItem>,
+    pub feature_flags: HashMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +134,7 @@ struct RuntimeState {
     subscription: Option<SubscriptionSummary>,
     quota: Option<SyncQuota>,
     mcp_enabled: bool,
+    feature_flags: HashMap<String, bool>,
     avatar_url: Option<String>,
     created_at: Option<String>,
     last_synced_at: Option<String>,
@@ -204,6 +206,7 @@ impl SyncManager {
                 subscription: None,
                 quota: None,
                 mcp_enabled: false,
+                feature_flags: HashMap::new(),
                 avatar_url: None,
                 created_at: None,
                 last_synced_at: None,
@@ -518,6 +521,7 @@ impl SyncManager {
             preflight,
             preflight_dismissed,
             conflicts: guard.conflicts.clone(),
+            feature_flags: guard.feature_flags.clone(),
         }
     }
 
@@ -858,6 +862,15 @@ impl SyncManager {
                 guard.config.deletion_scheduled_at = deletion_scheduled_at.clone();
                 guard.config.deletion_pending = deletion_pending;
                 let _ = guard.config.save(&self.config_dir);
+            }
+        }
+
+        // Best-effort feature flags evaluation (only when logged in; never fails sync).
+        if let Ok(flags) =
+            fetch_feature_flags(&self.http, &origin, &access_token, &self.app_version).await
+        {
+            if let Ok(mut guard) = self.inner.lock() {
+                guard.feature_flags = flags;
             }
         }
 
@@ -1452,6 +1465,7 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.subscription = None;
     guard.quota = None;
     guard.mcp_enabled = false;
+    guard.feature_flags.clear();
     guard.avatar_url = None;
     guard.created_at = None;
     guard.last_synced_at = None;

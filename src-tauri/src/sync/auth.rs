@@ -55,6 +55,15 @@ pub struct DesktopExchangeResponse {
     pub user: UserSummary,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureFlagsResponse {
+    #[serde(default)]
+    pub edition: Option<String>,
+    #[serde(default)]
+    pub flags: std::collections::HashMap<String, bool>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RefreshTokenResponse {
@@ -396,4 +405,52 @@ pub async fn logout_session(
         .json(&serde_json::json!({ "refreshToken": refresh_token }))
         .send()
         .await;
+}
+
+pub async fn fetch_feature_flags(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    app_version: &str,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    let url = format!("{}/v1/flags", origin.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .bearer_auth(access_token)
+        .header("X-DayNote-Desktop-Version", app_version)
+        .send()
+        .await
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("获取功能开关失败", "Failed to fetch feature flags")))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP_{}:{text}", status.as_u16()));
+    }
+    let parsed = resp
+        .json::<FeatureFlagsResponse>()
+        .await
+        .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析功能开关响应失败", "Failed to parse feature flags response")))?;
+    Ok(parsed.flags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_feature_flags_response() {
+        let raw = r#"{"edition":"cn","flags":{"beta_editor":true,"legacy_ui":false}}"#;
+        let parsed: FeatureFlagsResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.edition.as_deref(), Some("cn"));
+        assert_eq!(parsed.flags.get("beta_editor"), Some(&true));
+        assert_eq!(parsed.flags.get("legacy_ui"), Some(&false));
+    }
+
+    #[test]
+    fn parses_empty_feature_flags_response() {
+        let raw = r#"{}"#;
+        let parsed: FeatureFlagsResponse = serde_json::from_str(raw).unwrap();
+        assert!(parsed.edition.is_none());
+        assert!(parsed.flags.is_empty());
+    }
 }
