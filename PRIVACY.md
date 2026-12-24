@@ -1,31 +1,37 @@
 # 隐私策略 / Privacy Policy
 
-**生效日期 / Effective Date:** 2026-12-15  
-**应用名称 / Application:** DayNote（桌面便签）  
+**生效日期 / Effective Date:** 2026-12-23
+**应用名称 / Application:** DayNote（桌面便签）
 **开发者 / Developer:** Daybreaker (`https://github.com/daybreakerx/DayNote`)
 
 ---
 
 ## 中文版
 
-感谢使用 **DayNote**。我们高度重视您的隐私，并承诺以透明、克制的方式对待您的数据。
+感谢使用 **DayNote**。我们高度重视您的隐私，并坚持本地优先、透明克制的数据处理原则。
 
-### 1. 我们不收集个人数据
-- DayNote 是一款纯本地运行的桌面便签应用，**无需注册或登录账号**。
-- 我们**不收集、不存储、不上传、不出售**您的任何个人身份信息、设备标识符、使用行为统计（遥测/埋点）或广告数据。
+### 1. 默认离线运行，未登录时零云端网络请求
+- DayNote 默认以**纯本地离线模式**运行，**无需注册或登录账号**即可免费使用全部本地便签功能。
+- 未登录 DayNote Cloud 时，应用不会向云端同步服务器发起任何网络请求。
+- 我们**不收集、不存储、不出售**您的任何使用行为统计（遥测/埋点）、设备广告标识符或第三方追踪数据。
 
 ### 2. 便签数据与配置的本地存储
-- 您在 DayNote 中创建、编辑的所有便签内容均以纯净 Markdown（`.md`）文件形式**仅保存在您的本地设备**，粘贴的剪贴板图片保存在数据目录下的 `assets/` 文件夹中，窗口位置与样式元数据保存在数据目录的隐藏文件夹 `.daynote/meta.json` 中（Windows 默认目录为 `%APPDATA%\com.daybreaker.daynote\notes\`，您也可以在「设置 → 数据存储目录」或通过 `DAYNOTE_DIR` 环境变量自由更改）。
-- 应用偏好设置（自定义目录路径、快捷键配置）保存在本地应用配置目录的 `settings.json` 中；仅在您主动开启「开机自启动」时，应用才会写入本机系统启动项。
+- 您在 DayNote 中创建、编辑的所有便签内容均以纯净 Markdown（`.md`）文件形式保存在您的本地设备，粘贴的剪贴板图片保存在数据目录下的 `assets/` 文件夹中，窗口位置与样式元数据保存在数据目录的隐藏文件夹 `.daynote/meta.json` 中（Windows 默认目录为 `%APPDATA%\com.daybreaker.daynote\notes\`，您也可以在「设置 → 常规 → 数据存储目录」或通过 `DAYNOTE_DIR` 环境变量自由更改）。
+- 应用偏好设置（界面语言、自定义目录路径、快捷键与贴边样式配置）保存在本地应用配置目录的 `settings.json` 中；仅在您主动开启「开机自启动」时，应用才会写入本机系统启动项。
 - 您对本地便签、图片与配置文件拥有完全控制权，可随时备份、迁移或删除。
 
-### 3. 网络请求说明
-DayNote 仅在以下明确场景发起网络请求：
-- **检查与下载更新**：应用内「检查更新」功能会访问 GitHub Releases（`https://github.com/daybreakerx/DayNote`）读取最新版本信息与安装包。该请求为只读操作，**不发送任何便签内容或个人数据**。
-- **打开外部链接**：当您主动点击便签正文中的网页链接时，应用会调用系统默认浏览器打开目标地址。
-- **加载便签内远程图片**：若您在便签中手动写入了外链图片地址（`http://` / `https://`），编辑器会向对应图片地址发起只读展示请求；剪贴板粘贴的本地图片仅从本地磁盘读取，不经过网络。
+### 3. 可选 DayNote Cloud 云同步与 AI MCP
+- **主动开启才启用**：云同步、Web/PWA 工作台与个人云端 MCP 均为**可选能力**，仅在您在「设置 → 账号」中主动选择服务区并完成登录后才会启用。
+- **隐私政策适用范围**：主动开启 DayNote Cloud 同步后，您同步至云端的便签正文、引用图片（经 WebP 转换去重）、账号信息及 MCP 接入数据将受 **DayNote Cloud 隐私政策**保护（可在对应服务区网页端查阅：中国大陆版 [https://note.daybreaker.cn](https://note.daybreaker.cn) / 国际版 [https://note-global.daybreaker.cn](https://note-global.daybreaker.cn)）。
+- **本地凭据与控制权**：登录会话凭据安全保存在本机操作系统凭据管理器（OS Keyring）中，不会以明文写入便签目录；您可随时在「设置 → 账号」暂停同步或退出登录，或前往网页端导出全部数据与注销账号。退出后云端传输立即停止，本地所有 `.md` 文件完整保留。
 
-### 4. 联系我们
+### 4. 其他明确场景的网络请求
+除您主动开启的 DayNote Cloud 同步外，DayNote 仅在以下明确场景发起网络请求：
+- **检查与下载更新**：应用内「检查更新」功能会访问 GitHub Releases（`https://github.com/daybreakerx/DayNote`）读取最新版本信息与安装包。该请求为只读操作，**不发送任何便签内容或个人数据**。
+- **打开外部链接**：当您主动点击便签正文或设置页中的网页链接时，应用会调用系统默认浏览器打开目标地址。
+- **加载便签内远程图片**：若您在便签中手动写入了外链图片地址（`http://` / `https://`），编辑器会向对应图片地址发起只读展示请求；剪贴板粘贴的本地图片仅从本地磁盘读取。
+
+### 5. 联系我们
 如您对本隐私策略或 DayNote 有任何疑问或建议，请通过以下方式联系我们：
 - GitHub Issues：[https://github.com/daybreakerx/DayNote/issues](https://github.com/daybreakerx/DayNote/issues)
 
@@ -33,23 +39,29 @@ DayNote 仅在以下明确场景发起网络请求：
 
 ## English Version
 
-Thank you for using **DayNote**. We respect your privacy and are committed to keeping your data strictly under your control.
+Thank you for using **DayNote**. We respect your privacy and follow a local-first, transparent approach to your data.
 
-### 1. No Personal Data Collection
-- DayNote is a local-first desktop sticky notes application that **requires no account or sign-in**.
-- We do **not** collect, store, transmit, or sell any personally identifiable information, telemetry, analytics, or advertising data.
+### 1. Offline by Default, Zero Cloud Requests When Signed Out
+- DayNote runs in **pure local offline mode** by default and requires **no account or sign-in** to use all local sticky note features for free.
+- When you are not signed in to DayNote Cloud, the app makes **zero cloud sync network requests**.
+- We do **not** collect, store, or sell telemetry, usage analytics, advertising identifiers, or third-party tracking data.
 
 ### 2. Local Storage of Your Notes & Preferences
-- All notes you create in DayNote are stored **exclusively on your local device** as plain Markdown (`.md`) files, pasted clipboard images are saved in the local `assets/` folder, and window geometry/appearance metadata is kept in `.daynote/meta.json` inside your notes directory (by default under `%APPDATA%\com.daybreaker.daynote\notes\`, or any custom folder selected in Settings or via the `DAYNOTE_DIR` environment variable).
-- App preferences (custom directory path, custom global shortcuts) are stored locally in `settings.json`. System launch-at-startup entries are only written when you explicitly enable autostart.
+- All notes you create in DayNote are stored on your local device as plain Markdown (`.md`) files, pasted clipboard images are saved in the local `assets/` folder, and window geometry/appearance metadata is kept in `.daynote/meta.json` inside your notes directory (by default under `%APPDATA%\com.daybreaker.daynote\notes\`, or any custom folder selected in *Settings → General → Storage Directory* or via the `DAYNOTE_DIR` environment variable).
+- App preferences (UI language, custom directory path, shortcuts, and edge-docking style) are stored locally in `settings.json`. System launch-at-startup entries are written only when you explicitly enable autostart.
 - You retain full ownership and control over your local files at all times.
 
-### 3. Network Activity
-DayNote only initiates network requests in the following limited cases:
-- **Checking for Updates**: The built-in update checker fetches release metadata and installer packages from GitHub Releases (`https://github.com/daybreakerx/DayNote`). These read-only requests do **not** include any note content or personal information.
-- **External Links**: Clicking a web link inside a note opens that URL in your default system browser.
-- **Remote Images in Markdown**: If you manually reference a remote image URL (`http://` / `https://`) in a note, the editor fetches it for display. Clipboard-pasted images are stored and read purely from local disk.
+### 3. Optional DayNote Cloud Sync & AI MCP
+- **Strictly Opt-In**: Cloud sync, the Web/PWA workspace, and personal Cloud MCP are completely optional and remain inactive until you explicitly choose a service region and sign in under *Settings → Account*.
+- **Governing Privacy Policy**: Once you opt in to DayNote Cloud sync, synced note content, referenced images (compressed and deduplicated as WebP), account data, and MCP access are governed by the **DayNote Cloud Privacy Policy**, available on your chosen regional portal ([https://note-global.daybreaker.cn](https://note-global.daybreaker.cn) for Global / [https://note.daybreaker.cn](https://note.daybreaker.cn) for China Mainland).
+- **Credentials & Control**: Session credentials are stored securely in your operating system's credential manager (OS Keyring), never as plaintext in your notes folder. You can pause sync or sign out at any time, or export all data and delete your account from the web portal. Signing out immediately stops cloud requests while leaving all local `.md` files intact.
 
-### 4. Contact
+### 4. Other Explicit Network Activity
+Outside of opt-in DayNote Cloud sync, DayNote initiates network requests only in these limited cases:
+- **Checking for Updates**: The built-in update checker fetches release metadata and installer packages from GitHub Releases (`https://github.com/daybreakerx/DayNote`). These read-only requests do **not** include any note content or personal information.
+- **External Links**: Clicking a web link inside a note or Settings opens that URL in your default system browser.
+- **Remote Images in Markdown**: If you manually reference a remote image URL (`http://` / `https://`) in a note, the editor fetches it for display. Clipboard-pasted images are read purely from local disk.
+
+### 5. Contact
 If you have any questions regarding this Privacy Policy or DayNote, please reach out via:
 - GitHub Issues: [https://github.com/daybreakerx/DayNote/issues](https://github.com/daybreakerx/DayNote/issues)

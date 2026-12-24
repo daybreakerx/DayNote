@@ -239,6 +239,12 @@ export function AccountSettingsPanel({
                   </span>
                 </button>
               </div>
+              <p
+                className="mt-1.5 text-[11px] leading-relaxed"
+                style={{ color: THEME.muted }}
+              >
+                {t("account.regionHint")}
+              </p>
             </div>
 
             {authorizing ? (
