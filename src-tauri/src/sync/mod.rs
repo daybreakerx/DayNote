@@ -146,6 +146,7 @@ struct RuntimeState {
     sync_in_flight: bool,
     pending_rerun: bool,
     sse_connected: bool,
+    sse_replaced_paused: bool,
     last_local_edit_at: Option<Instant>,
     last_pull_at: Option<Instant>,
     last_known_cursor: i64,
@@ -218,6 +219,7 @@ impl SyncManager {
                 sync_in_flight: false,
                 pending_rerun: false,
                 sse_connected: false,
+                sse_replaced_paused: false,
                 last_local_edit_at: None,
                 last_pull_at: None,
                 last_known_cursor: 0,
@@ -321,6 +323,11 @@ impl SyncManager {
                 let mgr = worker_app.state::<SyncManager>();
                 if !mgr.should_auto_sync() {
                     continue;
+                }
+                if !woke_by_poll {
+                    if let Ok(mut guard) = mgr.inner.lock() {
+                        guard.sse_replaced_paused = false;
+                    }
                 }
                 mgr.ensure_sse_running(worker_app.clone());
                 // Periodic poll during active typing skips Push (never blocks Pull or maxWait)
@@ -554,8 +561,11 @@ impl SyncManager {
                     if let Some(tx) = guard.sse_stop_tx.take() {
                         let _ = tx.send(());
                     }
-                } else if guard.status == SyncStatusKind::Paused {
-                    guard.status = SyncStatusKind::Idle;
+                } else {
+                    guard.sse_replaced_paused = false;
+                    if guard.status == SyncStatusKind::Paused {
+                        guard.status = SyncStatusKind::Idle;
+                    }
                 }
             }
         }
@@ -749,6 +759,7 @@ impl SyncManager {
         {
             if let Ok(mut guard) = self.inner.lock() {
                 guard.paused_for_dir_switch = false;
+                guard.sse_replaced_paused = false;
                 if succeeded {
                     guard.conflicts.clear();
                 }
@@ -831,7 +842,11 @@ impl SyncManager {
     }
 
     pub async fn sync_now(&self, app: &AppHandle) -> Result<SyncSnapshot, String> {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.sse_replaced_paused = false;
+        }
         self.sync_now_internal(app).await?;
+        self.ensure_sse_running(app.clone());
         Ok(self.snapshot(app))
     }
 
@@ -1034,11 +1049,12 @@ impl SyncManager {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
-            if !should_start_sse(
+            if !should_start_sse_unless_replaced(
                 &guard.config,
                 guard.status,
                 guard.paused_for_dir_switch,
                 guard.sse_stop_tx.is_some(),
+                guard.sse_replaced_paused,
             ) {
                 return;
             }
@@ -1061,6 +1077,7 @@ impl SyncManager {
             let mut has_connected_once = false;
             let mut backoff_secs: u64 = SSE_RECONNECT_BASE_SECS;
             let mut last_disconnect_at: Option<Instant> = None;
+            let mut replaced_by_server = false;
 
             loop {
                 if stop_rx.try_recv().is_ok() {
@@ -1202,6 +1219,7 @@ impl SyncManager {
                         if let Some(ev) = line.strip_prefix("event:") {
                             let name = ev.trim();
                             if is_sse_replaced_event(Some(name)) {
+                                replaced_by_server = true;
                                 break 'sse_read true;
                             }
                             current_event = if name.is_empty() { None } else { Some(name.to_string()) };
@@ -1209,6 +1227,7 @@ impl SyncManager {
                         }
                         if let Some(json_str) = line.strip_prefix("data:") {
                             if is_sse_replaced_event(current_event.as_deref()) {
+                                replaced_by_server = true;
                                 break 'sse_read true;
                             }
                             if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
@@ -1270,6 +1289,9 @@ impl SyncManager {
             if let Ok(mut guard) = inner.lock() {
                 guard.sse_stop_tx = None;
                 guard.sse_connected = false;
+                if replaced_by_server {
+                    guard.sse_replaced_paused = true;
+                }
             }
         });
     }
@@ -1494,6 +1516,7 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.last_synced_at = None;
     guard.conflicts.clear();
     guard.sse_connected = false;
+    guard.sse_replaced_paused = false;
     guard.pending_rerun = false;
     guard.pending_deferred_pull = false;
     guard.last_known_cursor = 0;
@@ -1787,6 +1810,16 @@ fn is_sse_replaced_event(current_event: Option<&str>) -> bool {
     matches!(current_event, Some("replaced"))
 }
 
+fn should_start_sse_unless_replaced(
+    config: &PersistedAccountConfig,
+    status: SyncStatusKind,
+    paused_for_dir_switch: bool,
+    already_running: bool,
+    sse_replaced_paused: bool,
+) -> bool {
+    !sse_replaced_paused && should_start_sse(config, status, paused_for_dir_switch, already_running)
+}
+
 #[cfg(test)]
 mod sse_v2_replaced_tests {
     use super::*;
@@ -1796,5 +1829,28 @@ mod sse_v2_replaced_tests {
         assert!(is_sse_replaced_event(Some("replaced")));
         assert!(!is_sse_replaced_event(Some("sync")));
         assert!(!is_sse_replaced_event(None));
+    }
+
+    #[test]
+    fn suppresses_auto_sse_restart_while_replaced_paused() {
+        let config = PersistedAccountConfig {
+            account_id: Some("acc-1".to_string()),
+            sync_enabled: true,
+            ..Default::default()
+        };
+        assert!(should_start_sse_unless_replaced(
+            &config,
+            SyncStatusKind::Idle,
+            false,
+            false,
+            false,
+        ));
+        assert!(!should_start_sse_unless_replaced(
+            &config,
+            SyncStatusKind::Idle,
+            false,
+            false,
+            true,
+        ));
     }
 }
