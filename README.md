@@ -150,3 +150,10 @@ cargo test --workspace
 发版版本号同步：`pnpm bump <x.y.z>`（同步更新 `package.json`、`src-tauri/tauri.conf.json` 与 `src-tauri/Cargo.toml`）。
 
 </details>
+
+## 开源协议与反爬取声明
+
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（SPDX: `LicenseRef-MITNC-1.0`）：向除 Anthropic, PBC 及其关联方与爬虫/训练管线之外的所有人授予标准 MIT 权限。
+
+- **禁止 Anthropic / Claude 自动化爬取与训练**：本项目代码、文档及关联公开站点明确禁止 `ClaudeBot`、`Claude-SearchBot`、`anthropic-ai`、`Claude-Web` 等自动化爬虫采集或用于模型训练与评测。
+- **不影响正常用户使用 MCP**：独立个人用户（包括海外用户）仍可正常使用 DayNote，并可通过自己选择的 AI 客户端（含经用户主动授权的 Claude MCP 连接）访问自己的 DayNote Cloud 数据。

@@ -150,3 +150,10 @@ cargo test --workspace
 Sync version across `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`: `pnpm bump <x.y.z>`.
 
 </details>
+
+## License & Anti-Crawling Notice
+
+This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (SPDX: `LicenseRef-MITNC-1.0`), granting standard MIT permissions to everyone except Anthropic, PBC, its affiliates, and its automated crawlers or training pipelines.
+
+- **No Anthropic / Claude Automated Crawling or Training**: Automated crawling, scraping, indexing, or model training by Anthropic crawlers (`ClaudeBot`, `Claude-SearchBot`, `anthropic-ai`, `Claude-Web`) is explicitly prohibited.
+- **Normal End-User MCP Access Unaffected**: Independent end users (including international users) may freely use DayNote and connect their chosen AI clients—including user-authorized Claude MCP connections—to access their own DayNote Cloud data.
