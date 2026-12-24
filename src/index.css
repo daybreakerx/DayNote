@@ -108,6 +108,13 @@ body,
   background: transparent;
 }
 
+/* 防御性兜底：避免 contenteditable 区域露出 WebView2 默认焦点框。 */
+.dn-editor-host .dme-editor .cm-content,
+.dn-editor-host .dme-editor .cm-content:focus,
+.dn-editor-host .dme-editor .cm-content:focus-visible {
+  outline: none;
+}
+
 /* 桌面端保留的自定义「添加/切换待办」悬浮按钮（切换逻辑复用共享包）。 */
 .dn-editor-host .dn-todo-fab-wrap {
   opacity: 0;
