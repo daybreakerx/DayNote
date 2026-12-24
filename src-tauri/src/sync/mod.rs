@@ -1087,7 +1087,7 @@ impl SyncManager {
                     }
                 };
 
-                let url = format!("{}/v1/sync/events", origin.trim_end_matches('/'));
+                let url = format!("{}/v1/sync/events?sse_v=2", origin.trim_end_matches('/'));
                 let resp = tokio::select! {
                     _ = &mut stop_rx => break,
                     r = sse_client.get(&url).bearer_auth(&access_token).send() => r,
@@ -1145,9 +1145,16 @@ impl SyncManager {
                         }
                         continue;
                     }
+                    let wait_secs = if status == 429 {
+                        5
+                    } else if status == 503 {
+                        30
+                    } else {
+                        15
+                    };
                     tokio::select! {
                         _ = &mut stop_rx => break,
-                        _ = tokio::time::sleep(Duration::from_secs(15)) => continue,
+                        _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => continue,
                     }
                 }
 
@@ -1175,19 +1182,35 @@ impl SyncManager {
                 let connected_at = Instant::now();
                 let mut stream = resp.bytes_stream();
                 let mut buffer = String::new();
-                let stopped_by_signal = loop {
+                let mut current_event: Option<String> = None;
+                let stopped_by_signal = 'sse_read: loop {
                     let next_chunk = tokio::select! {
-                        _ = &mut stop_rx => break true,
+                        _ = &mut stop_rx => break 'sse_read true,
                         chunk = stream.next() => chunk,
                     };
                     let Some(Ok(bytes)) = next_chunk else {
-                        break false;
+                        break 'sse_read false;
                     };
                     buffer.push_str(&String::from_utf8_lossy(&bytes));
                     while let Some(pos) = buffer.find('\n') {
                         let line = buffer[..pos].trim().to_string();
                         buffer.drain(..=pos);
+                        if line.is_empty() {
+                            current_event = None;
+                            continue;
+                        }
+                        if let Some(ev) = line.strip_prefix("event:") {
+                            let name = ev.trim();
+                            if is_sse_replaced_event(Some(name)) {
+                                break 'sse_read true;
+                            }
+                            current_event = if name.is_empty() { None } else { Some(name.to_string()) };
+                            continue;
+                        }
                         if let Some(json_str) = line.strip_prefix("data:") {
+                            if is_sse_replaced_event(current_event.as_deref()) {
+                                break 'sse_read true;
+                            }
                             if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
                                 if let Some(remote_cursor) = val.get("cursor").and_then(|v| v.as_i64()) {
                                     let prev_cursor = val.get("prevCursor").and_then(|v| v.as_i64());
@@ -1757,5 +1780,21 @@ mod tests {
             Some(now - Duration::from_secs(EDIT_ACTIVE_GUARD_SECS)),
             now
         ));
+    }
+}
+
+fn is_sse_replaced_event(current_event: Option<&str>) -> bool {
+    matches!(current_event, Some("replaced"))
+}
+
+#[cfg(test)]
+mod sse_v2_replaced_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_sse_replaced_event_name() {
+        assert!(is_sse_replaced_event(Some("replaced")));
+        assert!(!is_sse_replaced_event(Some("sync")));
+        assert!(!is_sse_replaced_event(None));
     }
 }
