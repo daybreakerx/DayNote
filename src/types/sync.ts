@@ -75,6 +75,7 @@ export interface SyncSnapshot {
   preflight: SyncPreflightReport;
   preflightDismissed: boolean;
   conflicts: SyncConflictItem[];
+  featureFlags?: Record<string, boolean>;
 }
 
 export interface McpEndpoints {

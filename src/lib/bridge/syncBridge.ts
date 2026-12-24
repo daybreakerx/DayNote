@@ -46,6 +46,7 @@ let mockSyncState: SyncSnapshot = {
   },
   preflightDismissed: false,
   conflicts: [],
+  featureFlags: {},
 };
 
 const mockSyncListeners = new Set<(snapshot: SyncSnapshot) => void>();
