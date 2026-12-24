@@ -207,6 +207,7 @@ export const en: Record<TranslationKey, string> = {
   "account.regionLabel": "Region (switchable before sign-in)",
   "account.regionCn": "China Mainland (CN)",
   "account.regionGlobal": "Global",
+  "account.regionHint": "CN supports Alipay (CNY); Global supports USD billing & Google / GitHub sign-in. Account region is fixed after sign-up.",
   "account.waitingBrowser": "Sign-in page opened in your browser. Waiting for authorization…",
   "account.signIn": "Sign in to DayNote",
   "account.pkceHint": "Authorizes securely via your system browser (PKCE)",

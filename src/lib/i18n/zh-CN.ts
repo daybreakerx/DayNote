@@ -205,6 +205,7 @@ export const zhCN = {
   "account.regionLabel": "服务区（登录前可切换）",
   "account.regionCn": "中国大陆 (CN)",
   "account.regionGlobal": "海外 (Global)",
+  "account.regionHint": "中国大陆支持支付宝（¥），国际版支持海外支付与 Google / GitHub 登录；新账号归属区注册后固定。",
   "account.waitingBrowser": "已在系统浏览器打开登录页，等待授权回调…",
   "account.signIn": "登录 DayNote 账号",
   "account.pkceHint": "将通过系统浏览器安全授权（PKCE）",
