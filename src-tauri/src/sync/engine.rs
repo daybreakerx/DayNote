@@ -830,9 +830,15 @@ pub async fn run_sync_cycle(
             }
 
             if !push_res.conflicts.is_empty() {
+                let live_dirty_notes = app
+                    .try_state::<crate::sync::SyncManager>()
+                    .map(|mgr| mgr.snapshot_editing_dirty_notes())
+                    .unwrap_or_default();
                 handle_push_conflicts(
                     app,
                     &push_res.conflicts,
+                    editing_dirty_notes,
+                    &live_dirty_notes,
                     &mut sync_state,
                     &mut new_conflicts,
                 )?;
@@ -971,9 +977,21 @@ fn move_colliding_unbound_note(
     Ok(())
 }
 
+/// Returns true when a REV_CONFLICT overwrite must be deferred because the user is actively
+/// editing the note (checked against both the cycle-start snapshot and the post-push live set).
+pub(crate) fn should_defer_rev_conflict_overwrite(
+    local_id: &str,
+    initial_dirty_notes: &HashSet<String>,
+    live_dirty_notes: &HashSet<String>,
+) -> bool {
+    initial_dirty_notes.contains(local_id) || live_dirty_notes.contains(local_id)
+}
+
 fn handle_push_conflicts(
     app: &AppHandle,
     conflicts: &[PushConflict],
+    initial_dirty_notes: &HashSet<String>,
+    live_dirty_notes: &HashSet<String>,
     sync_state: &mut SyncStateFile,
     out_items: &mut Vec<SyncConflictItem>,
 ) -> Result<(), String> {
@@ -1025,6 +1043,15 @@ fn handle_push_conflicts(
                 }
                 "REV_CONFLICT" => {
                     if let Some(latest) = &conflict.latest {
+                        if should_defer_rev_conflict_overwrite(
+                            &conflict.local_id,
+                            initial_dirty_notes,
+                            live_dirty_notes,
+                        ) {
+                            // User is actively editing this note while push was in flight;
+                            // preserve live local edits and defer conflict resolution to the next cycle.
+                            continue;
+                        }
                         if let Ok(local_note) = store.get_note(&conflict.local_id) {
                             let conflict_title =
                                 build_conflict_title(&local_note.meta.title, crate::i18n::pick("冲突", "Conflict"), &existing_lower);
@@ -1139,4 +1166,26 @@ pub fn validate_target_directory_account(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod rev_conflict_dirty_guard_tests {
+    use super::*;
+
+    #[test]
+    fn defers_rev_conflict_overwrite_when_note_is_dirty_in_initial_or_live_set() {
+        let mut initial = HashSet::new();
+        let mut live = HashSet::new();
+
+        assert!(!should_defer_rev_conflict_overwrite("note-1", &initial, &live));
+
+        initial.insert("note-1".to_string());
+        assert!(should_defer_rev_conflict_overwrite("note-1", &initial, &live));
+        assert!(!should_defer_rev_conflict_overwrite("note-2", &initial, &live));
+
+        initial.clear();
+        live.insert("note-2".to_string());
+        assert!(!should_defer_rev_conflict_overwrite("note-1", &initial, &live));
+        assert!(should_defer_rev_conflict_overwrite("note-2", &initial, &live));
+    }
 }

@@ -437,7 +437,7 @@ export function AccountSettingsPanel({
                   style={{ color: THEME.muted }}
                 >
                   {sync.email ? `${sync.email} · ` : ""}
-                  Account ID：{sync.accountId ?? "—"}
+                  Account ID: {sync.accountId ?? "—"}
                 </span>
               </Tooltip>
               <div
