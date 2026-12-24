@@ -78,14 +78,6 @@
 - **Structured Settings**: Clean sidebar navigation for **General** (language, default new-note mode, storage folder, launch at startup), **Edge Docking**, **Shortcuts**, **Account**, **MCP**, and **About**.
 - **Built-in Updater**: Silently checks for new releases and downloads/installs updates in-app with one click.
 
-<p align="center">
-  <img src="docs/screenshots/settings-dock-cloud.png" alt="DayNote Settings: Edge Docking live preview and Cloud Account" width="100%" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/tray-and-cheatsheet.png" alt="DayNote Tray Control Center and Floating Markdown Cheat Sheet" width="92%" />
-</p>
-
 ---
 
 ## Download & Install (Windows)
