@@ -78,14 +78,6 @@
 - **分区设置中心**：左侧导航清晰划分**常规**（界面语言、默认新建模式、数据存储目录、开机自启）、**贴边隐藏**、**快捷键**、**账号**、**MCP** 与**关于**。
 - **内置一键更新**：支持后台静默检测新版本与软件内一键下载升级重启。
 
-<p align="center">
-  <img src="docs/screenshots/settings-dock-cloud.png" alt="DayNote 设置中心：贴边隐藏实时预览与云端账号" width="100%" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/tray-and-cheatsheet.png" alt="DayNote 托盘控制中心与浮动语法快捷键速查" width="92%" />
-</p>
-
 ---
 
 ## 下载与安装（Windows）
