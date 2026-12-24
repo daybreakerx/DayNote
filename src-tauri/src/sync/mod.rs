@@ -330,6 +330,13 @@ impl SyncManager {
         });
     }
 
+    pub(crate) fn snapshot_editing_dirty_notes(&self) -> HashSet<String> {
+        self.inner
+            .lock()
+            .map(|g| g.editing_dirty_notes.clone())
+            .unwrap_or_default()
+    }
+
     fn should_auto_sync(&self) -> bool {
         let Ok(guard) = self.inner.lock() else {
             return false;
