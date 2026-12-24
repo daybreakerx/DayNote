@@ -9,7 +9,8 @@
   - Open Staging Test Lab visual console (`/__test-lab`)
   - Inspect `/v1/flags` evaluation results (with optional desktopVersion)
   - Inspect `/v1/test-lab/session` gateway mode status
-  - Create / reset / wipe Staging test data via `/v1/test-lab/*` (requires TEST_LAB_SECRET)
+  - Create / reset / wipe Staging test data via `/v1/test-lab/*` (requires TEST_LAB_SECRET,
+    sent via the `X-Test-Lab-Secret` header so cookie-authenticated CSRF checks do not block CLI calls)
   - Initialize ignored local `.env.dev` pointing to Staging
 
   Safety guard: refuses to invoke `/v1/test-lab/*` against Production origins.
@@ -83,7 +84,7 @@ function Resolve-StagingOrigin {
 function Assert-NotProductionOrigin {
   param([string]$Origin)
   $uri = [Uri]$Origin
-  $hostName = $uri.Host.ToLowerInvariant()
+  $hostName = $uri.Host.TrimEnd('.').ToLowerInvariant()
   if ($hostName -eq "note.daybreaker.cn" -or $hostName -eq "note-global.daybreaker.cn") {
     throw "[Safety Block] Refusing to run Test Lab action against Production host '$hostName'. Set DAYNOTE_CLOUD_CN_URL=$DefaultStagingCn in .env.dev or pass -CloudUrl."
   }
@@ -99,15 +100,13 @@ function Resolve-AppVersion {
   return "0.1.4"
 }
 
-function Get-TestLabSession {
-  param([string]$Origin, [hashtable]$EnvMap)
-  Assert-NotProductionOrigin -Origin $Origin
-
+function Resolve-TestLabSecret {
+  param([hashtable]$EnvMap, [switch]$Prompt)
   $resolvedSecret = $Secret
   if (-not $resolvedSecret) { $resolvedSecret = $env:TEST_LAB_SECRET }
   if (-not $resolvedSecret) { $resolvedSecret = $EnvMap["TEST_LAB_SECRET"] }
-  if (-not $resolvedSecret) {
-    $secure = Read-Host "Enter TEST_LAB_SECRET for $Origin" -AsSecureString
+  if (-not $resolvedSecret -and $Prompt) {
+    $secure = Read-Host "Enter TEST_LAB_SECRET" -AsSecureString
     $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     try {
       $resolvedSecret = [Runtime.InteropServices.Marshal]::PtrToStringAuto($ptr)
@@ -115,16 +114,28 @@ function Get-TestLabSession {
       [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
     }
   }
+  return $resolvedSecret
+}
+
+function Get-TestLabAuthHeaders {
+  param([string]$Origin, [hashtable]$EnvMap)
+  Assert-NotProductionOrigin -Origin $Origin
+
+  $resolvedSecret = Resolve-TestLabSecret -EnvMap $EnvMap -Prompt
   if (-not $resolvedSecret) {
     throw "TEST_LAB_SECRET is required."
   }
 
-  $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+  # Validate the secret and read gateway info via the session endpoint.
   $body = @{ secret = $resolvedSecret } | ConvertTo-Json -Compress
   $resp = Invoke-RestMethod -Method Post -Uri "$Origin/v1/test-lab/session" `
-    -ContentType "application/json" -Body $body -WebSession $session
+    -ContentType "application/json" -Body $body
   Write-Host "[OK] Authenticated to Test Lab ($Origin) - appEnv=$($resp.appEnv), alipayNowPayMode=$($resp.alipayNowPayMode)" -ForegroundColor Green
-  return $session
+
+  # Use header auth (X-Test-Lab-Secret) for API calls: the server only runs its
+  # Origin/Sec-Fetch-Site CSRF check for cookie-authenticated requests, and a
+  # PowerShell CLI client does not send browser Origin headers.
+  return @{ "X-Test-Lab-Secret" = $resolvedSecret }
 }
 
 function Invoke-StartDev {
@@ -164,10 +175,13 @@ function Invoke-CheckFlags {
 }
 
 function Invoke-CheckSession {
-  param([string]$Origin)
+  param([string]$Origin, [hashtable]$EnvMap)
   Assert-NotProductionOrigin -Origin $Origin
   Write-Host "[DayNote] GET $Origin/v1/test-lab/session" -ForegroundColor Cyan
-  $resp = Invoke-RestMethod -Method Get -Uri "$Origin/v1/test-lab/session"
+  $headers = @{}
+  $resolvedSecret = Resolve-TestLabSecret -EnvMap $EnvMap
+  if ($resolvedSecret) { $headers["X-Test-Lab-Secret"] = $resolvedSecret }
+  $resp = Invoke-RestMethod -Method Get -Uri "$Origin/v1/test-lab/session" -Headers $headers
   $resp | ConvertTo-Json -Depth 6
 }
 
@@ -184,13 +198,15 @@ function Invoke-InitEnvDev {
   } else {
     $lines += "# TEST_LAB_SECRET=<paste from /opt/daynote-cloud-staging/.env>"
   }
-  Set-Content -Path $EnvDevPath -Value ($lines -join "`n") -Encoding UTF8
+  # Write UTF-8 without BOM so Windows `start.cmd` / `for /f` can parse the first line cleanly.
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($EnvDevPath, (($lines -join "`r`n") + "`r`n"), $utf8NoBom)
   Write-Host "[OK] Wrote $EnvDevPath (git-ignored)." -ForegroundColor Green
 }
 
 function Invoke-SeedMockAccount {
   param([string]$Origin, [hashtable]$EnvMap)
-  $session = Get-TestLabSession -Origin $Origin -EnvMap $EnvMap
+  $headers = Get-TestLabAuthHeaders -Origin $Origin -EnvMap $EnvMap
   $defaultEmail = "mock-$(Get-Date -Format 'yyyyMMdd-HHmmss')@test.daybreaker.cn"
   $email = Read-Host "Mock account email [default: $defaultEmail]"
   if (-not $email.Trim()) { $email = $defaultEmail }
@@ -202,13 +218,13 @@ function Invoke-SeedMockAccount {
   }
   $body = $payload | ConvertTo-Json -Compress
   $resp = Invoke-RestMethod -Method Post -Uri "$Origin/v1/test-lab/accounts" `
-    -ContentType "application/json" -Body $body -WebSession $session
+    -ContentType "application/json" -Body $body -Headers $headers
   $resp | ConvertTo-Json -Depth 6
 }
 
 function Invoke-ResetSingleAccount {
   param([string]$Origin, [hashtable]$EnvMap)
-  $session = Get-TestLabSession -Origin $Origin -EnvMap $EnvMap
+  $headers = Get-TestLabAuthHeaders -Origin $Origin -EnvMap $EnvMap
   $userId = Read-Host "Target userId to reset (check /__test-lab for IDs)"
   if (-not $userId.Trim()) {
     Write-Host "[Cancelled] Empty userId." -ForegroundColor Yellow
@@ -223,13 +239,13 @@ function Invoke-ResetSingleAccount {
   }
   $body = @{ mode = $mode.Trim(); clearTrialHistory = $true } | ConvertTo-Json -Compress
   $resp = Invoke-RestMethod -Method Post -Uri "$Origin/v1/test-lab/accounts/$($userId.Trim())/reset" `
-    -ContentType "application/json" -Body $body -WebSession $session
+    -ContentType "application/json" -Body $body -Headers $headers
   $resp | ConvertTo-Json -Depth 6
 }
 
 function Invoke-WipeDatabase {
   param([string]$Origin, [hashtable]$EnvMap)
-  $session = Get-TestLabSession -Origin $Origin -EnvMap $EnvMap
+  $headers = Get-TestLabAuthHeaders -Origin $Origin -EnvMap $EnvMap
   Write-Host "[WARNING] This will wipe ALL accounts and data on $Origin!" -ForegroundColor Red
   $phrase = Read-Host "Type WIPE_STAGING_DB to confirm"
   if ($phrase -cne "WIPE_STAGING_DB") {
@@ -238,7 +254,7 @@ function Invoke-WipeDatabase {
   }
   $body = @{ confirm = "WIPE_STAGING_DB"; keepFeatureFlags = $true; seedStandardAccounts = $false } | ConvertTo-Json -Compress
   $resp = Invoke-RestMethod -Method Post -Uri "$Origin/v1/test-lab/wipe" `
-    -ContentType "application/json" -Body $body -WebSession $session
+    -ContentType "application/json" -Body $body -Headers $headers
   $resp | ConvertTo-Json -Depth 6
 }
 
@@ -250,7 +266,7 @@ switch ($Action) {
   "CleanStart" { Invoke-StartDev -CleanFirst $true; return }
   "OpenLab"    { Invoke-OpenLab -Origin $origin; return }
   "Flags"      { Invoke-CheckFlags -Origin $origin; return }
-  "Session"    { Invoke-CheckSession -Origin $origin; return }
+  "Session"    { Invoke-CheckSession -Origin $origin -EnvMap $envMap; return }
   "InitEnv"    { Invoke-InitEnvDev; return }
   "Help"       { Get-Help $PSCommandPath -Detailed; return }
 }
@@ -277,7 +293,7 @@ while ($true) {
       "2" { Invoke-StartDev -CleanFirst $true }
       "3" { Invoke-OpenLab -Origin $origin }
       "4" { Invoke-CheckFlags -Origin $origin }
-      "5" { Invoke-CheckSession -Origin $origin }
+      "5" { Invoke-CheckSession -Origin $origin -EnvMap $envMap }
       "6" { Invoke-SeedMockAccount -Origin $origin -EnvMap $envMap }
       "7" { Invoke-ResetSingleAccount -Origin $origin -EnvMap $envMap }
       "8" { Invoke-WipeDatabase -Origin $origin -EnvMap $envMap }
