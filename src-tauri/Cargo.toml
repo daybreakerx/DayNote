@@ -1,6 +1,6 @@
 [package]
 name = "daynote-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "DayNote — Lightweight multi-window Markdown sticky notes"
 authors = ["Daybreaker"]
 edition = "2021"
