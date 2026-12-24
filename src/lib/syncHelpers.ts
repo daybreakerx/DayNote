@@ -88,3 +88,18 @@ export function buildLocalConflictCopyTitle(
     .slice(2, 8)}`;
   return fallback;
 }
+
+/**
+ * Reads a server-evaluated boolean feature flag from `SyncSnapshot.featureFlags`.
+ * Defaults to `defaultValue` (false) when logged out, offline, or the flag is absent.
+ */
+export function isFeatureFlagEnabled(
+  flags: Record<string, boolean> | null | undefined,
+  key: string,
+  defaultValue: boolean = false
+): boolean {
+  if (!flags || !Object.prototype.hasOwnProperty.call(flags, key)) {
+    return defaultValue;
+  }
+  return Boolean(flags[key]);
+}

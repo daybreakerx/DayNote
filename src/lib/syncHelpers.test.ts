@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   SYNC_SPINNER_DELAY_MS,
   buildLocalConflictCopyTitle,
+  isFeatureFlagEnabled,
   shouldCreateRemotePullConflictCopy,
 } from "./syncHelpers";
 
@@ -69,5 +70,12 @@ describe("syncHelpers", () => {
     expect(third).not.toBe(first);
     expect(third).not.toBe(second);
     expect(new Set([first, second, third]).size).toBe(3);
+  });
+  it("reads feature flags safely with fallback when missing or logged out", () => {
+    expect(isFeatureFlagEnabled(undefined, "beta_editor")).toBe(false);
+    expect(isFeatureFlagEnabled(null, "beta_editor", true)).toBe(true);
+    expect(isFeatureFlagEnabled({}, "beta_editor")).toBe(false);
+    expect(isFeatureFlagEnabled({ beta_editor: true }, "beta_editor")).toBe(true);
+    expect(isFeatureFlagEnabled({ beta_editor: false }, "beta_editor", true)).toBe(false);
   });
 });
