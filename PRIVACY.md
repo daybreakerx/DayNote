@@ -31,7 +31,11 @@
 - **打开外部链接**：当您主动点击便签正文或设置页中的网页链接时，应用会调用系统默认浏览器打开目标地址。
 - **加载便签内远程图片**：若您在便签中手动写入了外链图片地址（`http://` / `https://`），编辑器会向对应图片地址发起只读展示请求；剪贴板粘贴的本地图片仅从本地磁盘读取。
 
-### 5. 联系我们
+### 5. AI 爬虫与数据挖掘保留声明
+- DayNote 及其关联公开服务明确拒绝 Anthropic / Claude 的自动化训练与搜索爬虫（`ClaudeBot`、`Claude-SearchBot`、`anthropic-ai`、`Claude-Web`）抓取或用于模型训练。
+- 上述限制仅针对自动化爬虫与模型训练，**不影响正常用户（含海外用户）通过经本人 OAuth/令牌授权的 MCP 客户端（包括 Claude）访问自己的 DayNote Cloud 便签数据**。
+
+### 6. 联系我们
 如您对本隐私策略或 DayNote 有任何疑问或建议，请通过以下方式联系我们：
 - GitHub Issues：[https://github.com/daybreakerx/DayNote/issues](https://github.com/daybreakerx/DayNote/issues)
 
@@ -62,6 +66,10 @@ Outside of opt-in DayNote Cloud sync, DayNote initiates network requests only in
 - **External Links**: Clicking a web link inside a note or Settings opens that URL in your default system browser.
 - **Remote Images in Markdown**: If you manually reference a remote image URL (`http://` / `https://`) in a note, the editor fetches it for display. Clipboard-pasted images are read purely from local disk.
 
-### 5. Contact
+### 5. AI Crawler & Text/Data Mining Opt-Out
+- DayNote and its associated public services explicitly opt out of and block automated crawling, indexing, and model training by Anthropic / Claude crawlers (`ClaudeBot`, `Claude-SearchBot`, `anthropic-ai`, `Claude-Web`).
+- This restriction applies only to automated crawlers and training pipelines and **does not restrict independent end users from connecting user-authorized MCP clients (including Claude) to access their own DayNote Cloud notes**.
+
+### 6. Contact
 If you have any questions regarding this Privacy Policy or DayNote, please reach out via:
 - GitHub Issues: [https://github.com/daybreakerx/DayNote/issues](https://github.com/daybreakerx/DayNote/issues)
