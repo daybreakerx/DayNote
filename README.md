@@ -31,6 +31,10 @@
 - **默认 100% 离线免费**：无需注册或登录，开箱即用。每一条想法都是一张干净的桌面贴纸，以标准 `.md` 文件保存在本地目录，原生兼容 Obsidian 与 Git。
 - **可选开启 DayNote Cloud**：按需登录即可开启多端增量云同步、随时可用的 **Web / PWA 工作台**（[中国大陆版](https://note.daybreaker.cn) / [国际版](https://note-global.daybreaker.cn)）以及个人 **AI MCP（OAuth 2.1）** 接入。
 
+<p align="center">
+  <img src="docs/screenshots/desktop-notes.png" alt="DayNote 桌面多浮窗便签与 Obsidian 实时预览" width="100%" />
+</p>
+
 ## 核心亮点
 
 ### 1. 自由多浮窗 & 动态多标签页
@@ -64,11 +68,23 @@
   - 国际版（Global）：[https://note-global.daybreaker.cn](https://note-global.daybreaker.cn)（支持邮箱、Google / GitHub 登录与海外支付）
 - **个人云端 AI MCP（OAuth 2.1）**：在「设置 → MCP」开启云端 MCP 网关后，可将便签安全接入 **Gemini、Claude、Cursor、ChatGPT** 等支持 MCP 的 AI 客户端，并在桌面端按篇精细控制哪些便签对 AI 可见。
 
+<p align="center">
+  <img src="docs/screenshots/cloud-web-workbench.png" alt="DayNote Cloud Web / PWA 暖纸风格工作台" width="100%" />
+</p>
+
 ### 6. 中英双语界面、托盘控制中心与内置更新
 - **完整中英双语体验**：界面内置简体中文与英文（`中文 / English`），默认跟随系统语言，也可在「设置 → 常规」随时切换。
 - **暖纸风格托盘控制中心**：右键系统托盘图标可快速新建、显示或隐藏全部便签，按桌面、贴边、已隐藏状态一览全部便签；鼠标悬停列表项即在侧边展开摘要预览卡片，支持一键置前查看、隐藏或恢复。
 - **分区设置中心**：左侧导航清晰划分**常规**（界面语言、默认新建模式、数据存储目录、开机自启）、**贴边隐藏**、**快捷键**、**账号**、**MCP** 与**关于**。
 - **内置一键更新**：支持后台静默检测新版本与软件内一键下载升级重启。
+
+<p align="center">
+  <img src="docs/screenshots/settings-dock-cloud.png" alt="DayNote 设置中心：贴边隐藏实时预览与云端账号" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/tray-and-cheatsheet.png" alt="DayNote 托盘控制中心与浮动语法快捷键速查" width="92%" />
+</p>
 
 ---
 
