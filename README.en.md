@@ -31,6 +31,10 @@
 - **100% Free & Offline by Default**: No account or sign-in required. Every note is a clean floating desktop sticker saved as a standard `.md` file in your local folder—natively compatible with Obsidian and Git.
 - **Optional DayNote Cloud**: Sign in whenever you want incremental multi-device cloud sync, the **Web / PWA workspace** ([Global](https://note-global.daybreaker.cn) / [China Mainland](https://note.daybreaker.cn)), and personal **AI MCP (OAuth 2.1)** integration.
 
+<p align="center">
+  <img src="docs/screenshots/desktop-notes.png" alt="DayNote floating Markdown sticky notes with Obsidian-style live preview" width="100%" />
+</p>
+
 ## Highlights
 
 ### 1. Floating Multi-Window & Dynamic Tabs
@@ -64,11 +68,23 @@
   - China Mainland Edition: [https://note.daybreaker.cn](https://note.daybreaker.cn) (email OTP sign-in & Alipay CNY billing)
 - **Personal Cloud AI MCP (OAuth 2.1)**: Enable the Cloud MCP gateway under *Settings → MCP* to connect your notes securely to **Gemini, Claude, Cursor, ChatGPT**, and other MCP clients, with per-note AI visibility toggles right on your desktop.
 
+<p align="center">
+  <img src="docs/screenshots/cloud-web-workbench.png" alt="DayNote Cloud Web and PWA warm-paper workbench" width="100%" />
+</p>
+
 ### 6. Full English & Chinese UI, Tray Hub & Built-in Updates
 - **Bilingual Interface (`English / 中文`)**: Follows your system language by default and can be switched anytime in *Settings → General*.
 - **Warm-Paper Tray Control Center**: Right-click the system tray icon to create, show, or hide notes and browse all desktop, docked, and hidden notes with hover preview cards.
 - **Structured Settings**: Clean sidebar navigation for **General** (language, default new-note mode, storage folder, launch at startup), **Edge Docking**, **Shortcuts**, **Account**, **MCP**, and **About**.
 - **Built-in Updater**: Silently checks for new releases and downloads/installs updates in-app with one click.
+
+<p align="center">
+  <img src="docs/screenshots/settings-dock-cloud.png" alt="DayNote Settings: Edge Docking live preview and Cloud Account" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/tray-and-cheatsheet.png" alt="DayNote Tray Control Center and Floating Markdown Cheat Sheet" width="92%" />
+</p>
 
 ---
 
