@@ -2,7 +2,10 @@
   "version": "0.1.4",
   "description": "Lightweight local-first Markdown sticky notes for desktop (本地 Markdown 桌面浮窗便签)",
   "homepage": "https://github.com/daybreakerx/DayNote",
-  "license": "Freeware",
+  "license": {
+    "identifier": "MITNC-1.0",
+    "url": "https://github.com/daybreakerx/DayNote/blob/main/LICENSE"
+  },
   "architecture": {
     "64bit": {
       "url": "https://github.com/daybreakerx/DayNote/releases/download/v0.1.4/DayNote_0.1.4_x64-setup.exe#/dl.7z",
