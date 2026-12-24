@@ -95,6 +95,25 @@ jobs:
           prerelease: false
           args: --bundles nsis
 
+      - name: Package and upload NSIS installer ZIP to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $installers = Get-ChildItem "target/release/bundle/nsis" -Filter "*-setup.exe" -File
+          if (-not $installers) {
+            Write-Error "No NSIS setup.exe found in target/release/bundle/nsis"
+            exit 1
+          }
+          foreach ($file in $installers) {
+            $zipName = [System.IO.Path]::ChangeExtension($file.Name, ".zip")
+            $zipPath = Join-Path $file.DirectoryName $zipName
+            Compress-Archive -Path $file.FullName -DestinationPath $zipPath -Force
+            Write-Output "Created ZIP: $zipPath"
+            gh release upload $tag $zipPath --clobber
+          }
+
       - name: Stage NSIS installer for GitHub Pages
         shell: pwsh
         run: |
