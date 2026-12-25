@@ -831,6 +831,60 @@ pub fn reveal_file_in_folder(path: &Path) -> Result<(), String> {
     Err("Unsupported platform".to_string())
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownFileAssocStatus {
+    pub supported: bool,
+    pub is_default: bool,
+    pub current_handler: Option<String>,
+    pub can_set_directly: bool,
+    pub deep_link_supported: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetDefaultMarkdownResult {
+    pub status: MarkdownFileAssocStatus,
+    pub opened_system_settings: bool,
+}
+
+pub fn get_markdown_file_assoc_status() -> MarkdownFileAssocStatus {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::get_markdown_file_assoc_status();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::get_markdown_file_assoc_status();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::get_markdown_file_assoc_status();
+    }
+    #[allow(unreachable_code)]
+    MarkdownFileAssocStatus::default()
+}
+
+pub fn set_default_markdown_handler() -> Result<SetDefaultMarkdownResult, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::set_default_markdown_handler();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::set_default_markdown_handler();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::set_default_markdown_handler();
+    }
+    #[allow(unreachable_code)]
+    Ok(SetDefaultMarkdownResult {
+        status: MarkdownFileAssocStatus::default(),
+        opened_system_settings: false,
+    })
+}
+
 pub fn open_system_default_apps_settings() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {

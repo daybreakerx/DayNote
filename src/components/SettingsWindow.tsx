@@ -25,6 +25,7 @@ import {
 } from "../lib/bridge";
 import type { SyncSnapshot } from "../types/sync";
 import { AccountSettingsPanel } from "./AccountSettingsPanel";
+import { MarkdownFileAssocCard } from "./MarkdownFileAssocCard";
 import { McpSettingsPanel } from "./McpSettingsPanel";
 import { UnreferencedAssetsPanel } from "./UnreferencedAssetsPanel";
 import { getNoteColorLabel, setLocale, useI18n, type TranslationKey } from "../lib/i18n";
@@ -1262,54 +1263,7 @@ export function SettingsWindow() {
                     <UnreferencedAssetsPanel notesDir={settings.notesDir} />
                   </section>
 
-                  <div className={GROUP_TITLE_CLASS}>
-                    {t("settings.general.fileAssocGroup")}
-                  </div>
-                  <section
-                    className={SECTION_CARD_CLASS}
-                    style={SECTION_CARD_STYLE}
-                  >
-                    <div className="flex flex-col gap-2.5 p-3.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-semibold">
-                            {t("settings.general.fileAssocTitle")}
-                          </div>
-                          <p
-                            className="mt-0.5 text-[11.5px] leading-relaxed"
-                            style={{ color: THEME.muted }}
-                          >
-                            {t("settings.general.fileAssocDesc")}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          className={`${SECONDARY_BUTTON_CLASS} shrink-0`}
-                          onClick={() =>
-                            void settingsBridge
-                              .openSystemDefaultAppsSettings()
-                              .catch((err) =>
-                                setDirFeedback({
-                                  type: "error",
-                                  message: t("settings.general.fileAssocFailed", {
-                                    error: getErrorMessage(err),
-                                  }),
-                                })
-                              )
-                          }
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          {t("settings.general.fileAssocOpenDefaultApps")}
-                        </button>
-                      </div>
-                      <p
-                        className="text-[11px] leading-relaxed"
-                        style={{ color: THEME.muted }}
-                      >
-                        {t("settings.general.fileAssocHint")}
-                      </p>
-                    </div>
-                  </section>
+                  <MarkdownFileAssocCard />
 
                   <div className={GROUP_TITLE_CLASS}>{t("settings.general.startupGroup")}</div>
                   <section

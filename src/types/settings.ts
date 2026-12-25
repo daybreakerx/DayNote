@@ -74,6 +74,19 @@ export interface TrashAssetsResult {
   failed: string[];
 }
 
+export interface MarkdownFileAssocStatus {
+  supported: boolean;
+  isDefault: boolean;
+  currentHandler: string | null;
+  canSetDirectly: boolean;
+  deepLinkSupported: boolean;
+}
+
+export interface SetDefaultMarkdownResult {
+  status: MarkdownFileAssocStatus;
+  openedSystemSettings: boolean;
+}
+
 export type TrayNoteStatus = "desktop" | "docked" | "hidden";
 
 export interface TrayNoteSummary {

@@ -252,6 +252,8 @@ pub fn run() {
             commands::open_notes_directory,
             commands::set_autostart_enabled,
             commands::open_system_startup_settings,
+            commands::get_markdown_file_assoc_status,
+            commands::set_default_markdown_handler,
             commands::open_system_default_apps_settings,
             commands::scan_unreferenced_assets,
             commands::trash_unreferenced_assets,

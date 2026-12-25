@@ -1352,6 +1352,16 @@ pub async fn open_system_startup_settings() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn get_markdown_file_assoc_status() -> Result<platform::MarkdownFileAssocStatus, String> {
+    Ok(platform::get_markdown_file_assoc_status())
+}
+
+#[tauri::command]
+pub async fn set_default_markdown_handler() -> Result<platform::SetDefaultMarkdownResult, String> {
+    platform::set_default_markdown_handler()
+}
+
+#[tauri::command]
 pub async fn open_system_default_apps_settings() -> Result<(), String> {
     let _ = platform::register_markdown_file_association();
     platform::open_system_default_apps_settings()

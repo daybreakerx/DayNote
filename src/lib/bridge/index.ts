@@ -29,8 +29,10 @@ import {
   MIN_DOCK_STRIP_WIDTH,
   type DirectorySwitchMode,
   type AppLanguage,
+  type MarkdownFileAssocStatus,
   type NewNoteMode,
   type ResolvedLocale,
+  type SetDefaultMarkdownResult,
   type SettingsSnapshot,
   type ShortcutAction,
   type ShortcutCheckResult,
@@ -1180,6 +1182,35 @@ export const settingsBridge = {
     if (isTauriRuntime()) {
       await invoke<void>("open_system_startup_settings");
     }
+  },
+
+  async getMarkdownFileAssocStatus(): Promise<MarkdownFileAssocStatus> {
+    if (isTauriRuntime()) {
+      return invoke<MarkdownFileAssocStatus>("get_markdown_file_assoc_status");
+    }
+    return {
+      supported: true,
+      isDefault: false,
+      currentHandler: "Visual Studio Code",
+      canSetDirectly: false,
+      deepLinkSupported: true,
+    };
+  },
+
+  async setDefaultMarkdownHandler(): Promise<SetDefaultMarkdownResult> {
+    if (isTauriRuntime()) {
+      return invoke<SetDefaultMarkdownResult>("set_default_markdown_handler");
+    }
+    return {
+      status: {
+        supported: true,
+        isDefault: true,
+        currentHandler: "DayNote",
+        canSetDirectly: false,
+        deepLinkSupported: true,
+      },
+      openedSystemSettings: false,
+    };
   },
 
   async openSystemDefaultAppsSettings(): Promise<void> {

@@ -2,7 +2,9 @@ use std::path::Path;
 use std::process::Command;
 use tauri::{AppHandle, WebviewWindow};
 
-use super::{DockHandleVisual, NativeTooltipVisual};
+use super::{
+    DockHandleVisual, MarkdownFileAssocStatus, NativeTooltipVisual, SetDefaultMarkdownResult,
+};
 
 pub fn uses_css_rounded_frame() -> bool {
     false
@@ -80,6 +82,17 @@ pub fn reveal_file_in_folder(path: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+pub fn get_markdown_file_assoc_status() -> MarkdownFileAssocStatus {
+    MarkdownFileAssocStatus::default()
+}
+
+pub fn set_default_markdown_handler() -> Result<SetDefaultMarkdownResult, String> {
+    Ok(SetDefaultMarkdownResult {
+        status: MarkdownFileAssocStatus::default(),
+        opened_system_settings: false,
+    })
 }
 
 pub fn open_system_default_apps_settings() -> Result<(), String> {
