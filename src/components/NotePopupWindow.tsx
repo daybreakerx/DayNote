@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   notePopupBridge,
   type MoreMenuPopupPayload,
@@ -37,6 +37,8 @@ export function NotePopupWindow() {
   const [state, setState] = useState<NotePopupStatePayload | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const lastRequestedHeightRef = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -82,6 +84,33 @@ export function NotePopupWindow() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  useLayoutEffect(() => {
+    lastRequestedHeightRef.current = null;
+    if (!state) return;
+    const el = contentRef.current;
+    if (!el) return;
+
+    const syncHeight = () => {
+      const node = contentRef.current;
+      if (!node) return;
+      const measuredHeight = Math.ceil(node.scrollHeight) + 2;
+      if (
+        lastRequestedHeightRef.current !== null &&
+        Math.abs(measuredHeight - lastRequestedHeightRef.current) < 1
+      ) {
+        return;
+      }
+      lastRequestedHeightRef.current = measuredHeight;
+      void notePopupBridge.resizeHeight(measuredHeight);
+    };
+
+    syncHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [state]);
 
   if (!state) {
     return <div className="h-screen w-screen" />;
@@ -259,7 +288,7 @@ export function NotePopupWindow() {
     if (state.kind === "overflow-tabs") {
       const payload = state.payload as OverflowTabsPopupPayload;
       return (
-        <div className="flex h-full flex-col p-1.5">
+        <div className="flex flex-col p-1.5">
           <div
             className="flex items-center justify-between px-2 pb-1.5 pt-1 text-[10.5px] font-semibold"
             style={{ color: theme.muted }}
@@ -269,7 +298,13 @@ export function NotePopupWindow() {
             </span>
             <span className="font-normal opacity-75">{t("note.clickToSwitch")}</span>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div
+            className={`max-h-[210px] overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full ${
+              theme.isDark
+                ? "[&::-webkit-scrollbar-thumb]:bg-white/[0.22] hover:[&::-webkit-scrollbar-thumb]:bg-white/[0.32]"
+                : "[&::-webkit-scrollbar-thumb]:bg-black/[0.16] hover:[&::-webkit-scrollbar-thumb]:bg-black/[0.26]"
+            }`}
+          >
             {payload.tabs.map(({ tab, slotNumber }) => {
               const tabTheme = NOTE_THEMES[tab.color] ?? NOTE_THEMES.yellow;
               const shortcutHint =
@@ -344,7 +379,7 @@ export function NotePopupWindow() {
     const payload = state.payload as SyncAlertPopupPayload;
     const { alert } = payload;
     return (
-      <div className="flex h-full flex-col justify-between p-2.5">
+      <div className="flex flex-col justify-between p-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-start gap-1.5">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
@@ -423,7 +458,7 @@ export function NotePopupWindow() {
           color: theme.text,
         }}
       >
-        {renderContent()}
+        <div ref={contentRef}>{renderContent()}</div>
       </div>
     </Win10FrameWrapper>
   );

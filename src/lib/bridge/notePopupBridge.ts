@@ -84,6 +84,11 @@ export const notePopupBridge = {
     await invoke("hide_note_popup");
   },
 
+  async resizeHeight(height: number): Promise<void> {
+    if (!isTauri()) return;
+    await invoke("resize_note_popup", { height });
+  },
+
   async getState(): Promise<NotePopupStatePayload | null> {
     if (!isTauri()) return null;
     return invoke<NotePopupStatePayload | null>("get_note_popup_state");

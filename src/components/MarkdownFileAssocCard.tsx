@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, FileText } from "lucide-react";
+import { CheckCircle2, ExternalLink, FileText, Info } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { settingsBridge } from "../lib/bridge";
 import { useI18n } from "../lib/i18n";
@@ -100,7 +100,7 @@ export function MarkdownFileAssocCard() {
         }}
       >
         <div className="flex flex-col gap-2.5 p-3.5">
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[13px] font-semibold">
@@ -120,12 +120,6 @@ export function MarkdownFileAssocCard() {
                   </span>
                 )}
               </div>
-              <p
-                className="mt-0.5 text-[11.5px] leading-relaxed"
-                style={{ color: THEME.muted }}
-              >
-                {t("settings.general.fileAssocDesc")}
-              </p>
             </div>
             <button
               type="button"
@@ -153,11 +147,21 @@ export function MarkdownFileAssocCard() {
           </div>
 
           <p
-            className="text-[11px] leading-relaxed"
+            className="text-[11.5px] leading-relaxed"
             style={{ color: THEME.muted }}
           >
-            {hintText}
+            {t("settings.general.fileAssocDesc")}
           </p>
+
+          <div className="h-px" style={{ backgroundColor: THEME.border }} />
+
+          <div
+            className="flex items-start gap-1.5 text-[11px] leading-relaxed"
+            style={{ color: THEME.muted }}
+          >
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{hintText}</span>
+          </div>
 
           {feedback && (
             <div

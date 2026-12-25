@@ -171,7 +171,7 @@ export const zhCN = {
   "settings.note.modeTab": "当前窗口新标签",
   "settings.note.tabsGroup": "多标签页",
   "settings.note.tabsTitle": "顶栏标签与下拉切换",
-  "settings.note.tabsDesc": "每个窗口顶部最多显示 2 个标签页，其余便签自动收进标题栏溢出下拉菜单；拖入标题栏合并，拖出窗口拆分",
+  "settings.note.tabsDesc": "顶栏根据窗口宽度自适应显示标签页，其余便签自动收纳进「+N」下拉菜单；支持拖拽排序、拖入标题栏合并，以及拖出窗口拆分",
 
   // Settings - Dock
   "settings.dock.styleGroup": "贴边隐藏样式",
@@ -220,6 +220,7 @@ export const zhCN = {
   "settings.about.checking": "检查中…",
   "settings.about.checkUpdates": "检查更新",
   "settings.about.linksGroup": "获取与反馈",
+  "settings.about.storeAppName": "DayNote 便签",
 
   // AccountSettingsPanel
   "account.justNow": "刚刚",
@@ -295,18 +296,17 @@ export const zhCN = {
   // McpSettingsPanel
   "mcp.cloudGroup": "个人云端 MCP",
   "mcp.signInTitle": "登录后启用 AI（MCP）接入",
-  "mcp.signInDesc": "登录 DayNote 账号并开启云同步后，可将便签安全接入 Claude、Cursor、Gemini 等支持 MCP 的 AI 客户端，并在此统一控制哪些便签对 AI 可见。",
+  "mcp.signInDesc": "登录 DayNote 账号并开启云同步后，可将便签安全接入 WorkBuddy、ChatGPT、Gemini 等支持 MCP 的 AI 客户端，并在此统一控制哪些便签对 AI 可见。",
   "mcp.goToAccount": "前往「账号」登录",
   "mcp.accessGroup": "MCP 接入",
   "mcp.enableGateway": "启用云端 MCP 网关",
   "mcp.statusExpired": "订阅到期不可用",
   "mcp.statusRunning": "运行中",
   "mcp.statusOff": "已关闭",
-  "mcp.enableDesc": "允许已授权的 AI 客户端通过 OAuth 2.1 或个人令牌读写你的云端便签",
-  "mcp.docsHint": "支持 Claude、Cursor、Windsurf、Antigravity 等客户端，可随时查看兼容矩阵与接入说明",
-  "mcp.docsLinkBtn": "查看 MCP 接入文档",
-  "mcp.endpointLabel": "MCP 接入端点（Gemini / Claude / Cursor / ChatGPT）",
-  "mcp.copyAgentPrompt": "一键复制 Agent 接入提示词",
+  "mcp.enableDesc": "允许 WorkBuddy、ChatGPT、Gemini 等支持 MCP 的 AI 客户端通过 OAuth 2.1 或个人令牌读写你的云端便签",
+  "mcp.docsLinkBtn": "查看 MCP 文档",
+  "mcp.endpointLabel": "MCP 接入端点",
+  "mcp.copyAgentPrompt": "复制提示词发给 Agent",
   "mcp.agentPromptCopied": "已复制提示词",
   "mcp.agentPromptTemplate": "请帮我配置 DayNote 远程 MCP 服务（OAuth 2.1 授权，无需 API Key）：\n- 服务名称：daynote\n- 传输方式：Streamable HTTP\n- 端点地址：{{url}}\n配置完成后请触发 OAuth 登录授权，并调用工具确认连接成功。",
   "mcp.webManageHint": "个人访问令牌、已授权客户端与 AI 调用审计日志可在网页端管理",

@@ -57,12 +57,47 @@ struct NotePopupClosedPayload {
     kind: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct PopupLayoutContext {
+    owner_inner_x: i32,
+    owner_inner_y: i32,
+    owner_inner_h: i32,
+    anchor_x: f64,
+    anchor_width: f64,
+    align: String,
+    work_rect: RectPx,
+    scale: f64,
+    pad: f64,
+    card_w: f64,
+    card_h: f64,
+    active_show_gen: u64,
+}
+
+impl PopupLayoutContext {
+    fn compute_position(&self) -> (i32, i32) {
+        compute_note_popup_position(
+            self.owner_inner_x,
+            self.owner_inner_y,
+            self.owner_inner_h,
+            self.anchor_x,
+            self.anchor_width,
+            self.card_w,
+            self.card_h,
+            self.pad,
+            &self.align,
+            self.work_rect,
+            self.scale,
+        )
+    }
+}
+
 struct PopupInner {
     owner_label: Option<String>,
     kind: Option<String>,
     focus_mode: bool,
     last_shown_at: Option<Instant>,
     latest_payload: Option<NotePopupStatePayload>,
+    layout: Option<PopupLayoutContext>,
 }
 
 #[derive(Clone)]
@@ -87,6 +122,7 @@ impl NotePopupManager {
                 focus_mode: false,
                 last_shown_at: None,
                 latest_payload: None,
+                layout: None,
             })),
             show_gen: Arc::new(AtomicU64::new(0)),
             blur_gen: Arc::new(AtomicU64::new(0)),
@@ -98,6 +134,41 @@ impl NotePopupManager {
             .lock()
             .ok()
             .and_then(|g| g.latest_payload.clone())
+    }
+
+    pub(crate) fn apply_resize(&self, height: f64) -> Option<(u64, f64, f64, i32, i32)> {
+        if !height.is_finite() {
+            return None;
+        }
+        let next_h = height.clamp(40.0, 420.0);
+        let mut guard = self.inner.lock().ok()?;
+        if guard.owner_label.is_none() {
+            return None;
+        }
+        let layout = guard.layout.as_mut()?;
+        if (layout.card_h - next_h).abs() < 1.0 {
+            return None;
+        }
+        layout.card_h = next_h;
+        let (pos_x, pos_y) = layout.compute_position();
+        let win_w = layout.card_w + 2.0 * layout.pad;
+        let win_h = layout.card_h + 2.0 * layout.pad;
+        Some((layout.active_show_gen, win_w, win_h, pos_x, pos_y))
+    }
+
+    fn current_geometry_for_show(&self, expected_gen: u64) -> Option<(f64, f64, i32, i32)> {
+        if !self.is_show_gen_current(expected_gen) {
+            return None;
+        }
+        let guard = self.inner.lock().ok()?;
+        let layout = guard.layout.as_ref()?;
+        if layout.active_show_gen != expected_gen {
+            return None;
+        }
+        let (pos_x, pos_y) = layout.compute_position();
+        let win_w = layout.card_w + 2.0 * layout.pad;
+        let win_h = layout.card_h + 2.0 * layout.pad;
+        Some((win_w, win_h, pos_x, pos_y))
     }
 
     fn next_show_gen(&self) -> u64 {
@@ -325,19 +396,6 @@ pub fn show_note_popup_blocking(
     let card_w = request.width.clamp(120.0, 420.0);
     let card_h = request.height.clamp(40.0, 420.0);
     let pad = platform::popup_shadow_pad_logical();
-    let (pos_x, pos_y) = compute_note_popup_position(
-        inner_pos.x,
-        inner_pos.y,
-        inner_size.height as i32,
-        request.anchor_x,
-        request.anchor_width,
-        card_w,
-        card_h,
-        pad,
-        &request.align,
-        work_rect,
-        scale,
-    );
 
     let state_payload = NotePopupStatePayload {
         owner_label: owner_label.clone(),
@@ -360,6 +418,20 @@ pub fn show_note_popup_blocking(
                 g.focus_mode = request.focus;
                 g.last_shown_at = Some(Instant::now());
                 g.latest_payload = Some(state_payload.clone());
+                g.layout = Some(PopupLayoutContext {
+                    owner_inner_x: inner_pos.x,
+                    owner_inner_y: inner_pos.y,
+                    owner_inner_h: inner_size.height as i32,
+                    anchor_x: request.anchor_x,
+                    anchor_width: request.anchor_width,
+                    align: request.align.clone(),
+                    work_rect,
+                    scale,
+                    pad,
+                    card_w,
+                    card_h,
+                    active_show_gen: show_gen,
+                });
                 prev
             })
             .flatten();
@@ -380,17 +452,16 @@ pub fn show_note_popup_blocking(
     let main_app = app.clone();
     let should_focus = request.focus;
     let _ = app.run_on_main_thread(move || {
-        let is_current = main_app
+        let Some((win_w, win_h, pos_x, pos_y)) = main_app
             .try_state::<NotePopupManager>()
-            .map(|m| m.is_show_gen_current(show_gen))
-            .unwrap_or(true);
-        if !is_current {
+            .and_then(|m| m.current_geometry_for_show(show_gen))
+        else {
             return;
-        }
+        };
         let Some(popup) = main_app.get_webview_window(NOTE_POPUP_LABEL) else {
             return;
         };
-        let _ = popup.set_size(LogicalSize::new(card_w + 2.0 * pad, card_h + 2.0 * pad));
+        let _ = popup.set_size(LogicalSize::new(win_w, win_h));
         let _ = popup.set_position(PhysicalPosition::new(pos_x, pos_y));
         platform::set_window_no_activate(&popup, !should_focus);
         if should_focus {
@@ -406,6 +477,30 @@ pub fn show_note_popup_blocking(
     Ok(())
 }
 
+pub fn resize_note_popup(app: &AppHandle, height: f64) {
+    let Some(mgr) = app.try_state::<NotePopupManager>() else {
+        return;
+    };
+    let Some((show_gen, win_w, win_h, pos_x, pos_y)) = mgr.apply_resize(height) else {
+        return;
+    };
+    let main_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let is_current = main_app
+            .try_state::<NotePopupManager>()
+            .map(|m| m.is_show_gen_current(show_gen))
+            .unwrap_or(false);
+        if !is_current {
+            return;
+        }
+        let Some(popup) = main_app.get_webview_window(NOTE_POPUP_LABEL) else {
+            return;
+        };
+        let _ = popup.set_size(LogicalSize::new(win_w, win_h));
+        let _ = popup.set_position(PhysicalPosition::new(pos_x, pos_y));
+    });
+}
+
 pub fn hide_note_popup(app: &AppHandle) {
     let released = if let Some(mgr) = app.try_state::<NotePopupManager>() {
         mgr.next_show_gen();
@@ -418,6 +513,7 @@ pub fn hide_note_popup(app: &AppHandle) {
                 let kind = g.kind.take();
                 g.focus_mode = false;
                 g.last_shown_at = None;
+                g.layout = None;
                 owner.map(|o| (o, kind))
             })
     } else {
@@ -549,5 +645,58 @@ mod tests {
         assert_eq!(x, 3489);
         // owner_bottom = 166; + gap 9 = 175; - pad 12 = 163
         assert_eq!(y, 163);
+    }
+
+    #[test]
+    fn apply_resize_updates_height_and_recomputes_bottom_flip_position() {
+        let mgr = NotePopupManager::new();
+        let show_gen = mgr.next_show_gen();
+        let work = RectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            g.owner_label = Some("note-1".to_string());
+            g.kind = Some("overflow-tabs".to_string());
+            g.layout = Some(PopupLayoutContext {
+                owner_inner_x: 100,
+                owner_inner_y: 860,
+                owner_inner_h: 44,
+                anchor_x: 12.0,
+                anchor_width: 24.0,
+                align: "start".to_string(),
+                work_rect: work,
+                scale: 1.0,
+                pad: 8.0,
+                card_w: 216.0,
+                card_h: 110.0,
+                active_show_gen: show_gen,
+            });
+        }
+
+        // Initially 860 + 44 + 6 + 110 = 1020 <= 1034, so fits below.
+        let initial = mgr.current_geometry_for_show(show_gen).unwrap();
+        assert_eq!(initial, (232.0, 126.0, 104, 902));
+
+        // Sub-1px change is ignored.
+        assert!(mgr.apply_resize(110.4).is_none());
+
+        // Growing to 220px overflows bottom (910 + 220 > 1034) and flips above owner:
+        // above_y = 860 - 220 - 6 = 634; minus pad 8 = 626.
+        let resized = mgr.apply_resize(220.0).unwrap();
+        assert_eq!(resized, (show_gen, 232.0, 236.0, 104, 626));
+
+        // Subsequent show main-thread read sees the resized geometry (no overwrite race).
+        let latest = mgr.current_geometry_for_show(show_gen).unwrap();
+        assert_eq!(latest, (232.0, 236.0, 104, 626));
+    }
+
+    #[test]
+    fn apply_resize_returns_none_without_active_owner() {
+        let mgr = NotePopupManager::new();
+        assert!(mgr.apply_resize(180.0).is_none());
     }
 }

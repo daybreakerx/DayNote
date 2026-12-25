@@ -173,7 +173,7 @@ export const en: Record<TranslationKey, string> = {
   "settings.note.modeTab": "New tab in window",
   "settings.note.tabsGroup": "Multi-Tab",
   "settings.note.tabsTitle": "Title bar tabs & overflow menu",
-  "settings.note.tabsDesc": "Up to 2 tabs show in the title bar, with extras tucked into the overflow menu. Drag into a title bar to merge, or drag out to detach.",
+  "settings.note.tabsDesc": "Top tabs adapt automatically to window width, tucking overflow notes into the \"+N\" menu. Drag to reorder, drop onto a title bar to merge, or drag out to detach.",
 
   // Settings - Dock
   "settings.dock.styleGroup": "Edge Auto-Hide Style",
@@ -222,6 +222,7 @@ export const en: Record<TranslationKey, string> = {
   "settings.about.checking": "Checking…",
   "settings.about.checkUpdates": "Check for Updates",
   "settings.about.linksGroup": "Links & Feedback",
+  "settings.about.storeAppName": "DayNote Markdown",
 
   // AccountSettingsPanel
   "account.justNow": "Just now",
@@ -297,18 +298,17 @@ export const en: Record<TranslationKey, string> = {
   // McpSettingsPanel
   "mcp.cloudGroup": "Personal Cloud MCP",
   "mcp.signInTitle": "Sign in to enable AI (MCP) access",
-  "mcp.signInDesc": "Sign in to your DayNote account and enable cloud sync to connect your notes securely to Claude, Cursor, Gemini, and other MCP clients, with per-note visibility controls.",
+  "mcp.signInDesc": "Sign in to your DayNote account and enable cloud sync to connect your notes securely to Claude, Cursor, Gemini, ChatGPT, and other MCP clients, with per-note visibility controls.",
   "mcp.goToAccount": "Sign in under Account",
   "mcp.accessGroup": "MCP Access",
   "mcp.enableGateway": "Enable Cloud MCP Gateway",
   "mcp.statusExpired": "Unavailable (expired)",
   "mcp.statusRunning": "Active",
   "mcp.statusOff": "Off",
-  "mcp.enableDesc": "Allow authorized AI clients to read and write your cloud notes via OAuth 2.1 or personal tokens",
-  "mcp.docsHint": "Works with Claude, Cursor, Windsurf, Antigravity & more — view the setup guide and client matrix",
-  "mcp.docsLinkBtn": "View MCP Docs",
-  "mcp.endpointLabel": "MCP Endpoint (Gemini / Claude / Cursor / ChatGPT)",
-  "mcp.copyAgentPrompt": "Copy Agent Setup Prompt",
+  "mcp.enableDesc": "Allow Claude, Cursor, Gemini, ChatGPT, and other MCP clients to read and write your cloud notes via OAuth 2.1 or personal tokens",
+  "mcp.docsLinkBtn": "MCP Docs",
+  "mcp.endpointLabel": "MCP Endpoint",
+  "mcp.copyAgentPrompt": "Copy Agent Prompt",
   "mcp.agentPromptCopied": "Prompt Copied",
   "mcp.agentPromptTemplate": "Please configure the DayNote remote MCP server (OAuth 2.1, no API key required):\n- Server name: daynote\n- Transport: Streamable HTTP\n- Endpoint URL: {{url}}\nAfter configuring, trigger OAuth sign-in and verify the connection with a tool call.",
   "mcp.webManageHint": "Manage personal access tokens, authorized clients, and AI audit logs on the web",

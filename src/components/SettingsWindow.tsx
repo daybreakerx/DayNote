@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   BookOpen,
+  Check,
+  Copy,
   ExternalLink,
   Folder,
   Info,
@@ -122,7 +124,10 @@ const SECTION_CARD_STYLE = {
 
 const GITHUB_URL = "https://github.com/daybreakerx/DayNote";
 const STORE_URL = "https://apps.microsoft.com/detail/9P3XSNWM5Q2J";
-const PACKAGE_ID = "Daybreaker.DayNote";
+const WINGET_CMD = "winget install Daybreaker.DayNote";
+const SCOOP_PREVIEW_CMD = "scoop install daynote/daynote";
+const SCOOP_FULL_CMD =
+  "scoop bucket add daynote https://github.com/daybreakerx/DayNote\nscoop install daynote/daynote";
 
 interface ShortcutRowConfig {
   action: ShortcutAction;
@@ -345,6 +350,9 @@ export function SettingsWindow() {
 
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [aboutError, setAboutError] = useState<string | null>(null);
+  const [copiedPkgKey, setCopiedPkgKey] = useState<"winget" | "scoop" | null>(
+    null
+  );
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
 
   const mountedRef = useRef(true);
@@ -352,6 +360,7 @@ export function SettingsWindow() {
   const recordingActionRef = useRef<ShortcutAction | null>(null);
   const requestTokenRef = useRef(0);
   const appliedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedPkgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockStripWidthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
@@ -401,6 +410,21 @@ export function SettingsWindow() {
     }, 2000);
   }, []);
 
+  const handleCopyPkgCmd = useCallback(
+    (key: "winget" | "scoop", cmd: string) => {
+      void navigator.clipboard?.writeText(cmd).catch(() => {});
+      setCopiedPkgKey(key);
+      if (copiedPkgTimerRef.current) {
+        clearTimeout(copiedPkgTimerRef.current);
+      }
+      copiedPkgTimerRef.current = setTimeout(() => {
+        copiedPkgTimerRef.current = null;
+        if (mountedRef.current) setCopiedPkgKey(null);
+      }, 1500);
+    },
+    []
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -410,6 +434,10 @@ export function SettingsWindow() {
       if (appliedTimerRef.current) {
         clearTimeout(appliedTimerRef.current);
         appliedTimerRef.current = null;
+      }
+      if (copiedPkgTimerRef.current) {
+        clearTimeout(copiedPkgTimerRef.current);
+        copiedPkgTimerRef.current = null;
       }
       if (dockStripWidthTimerRef.current) {
         clearTimeout(dockStripWidthTimerRef.current);
@@ -1967,122 +1995,157 @@ export function SettingsWindow() {
                     className={SECTION_CARD_CLASS}
                     style={SECTION_CARD_STYLE}
                   >
-                    {SHORTCUT_ROWS.map(({ action, labelKey, statusKey }, index) => {
-                      const value = settings.shortcuts[action];
-                      const formatted = formatShortcutLabel(value);
-                      const isRecording = recordingAction === action;
-                      const rowError =
-                        shortcutError?.action === action
-                          ? shortcutError.message
-                          : null;
-                      const statusConflict =
-                        settings.shortcutStatus?.[statusKey] ?? null;
-                      const hasValue = Boolean(value);
-                      const isDefault = value === DEFAULT_SHORTCUTS[action];
+                    {(() => {
+                      const showResetSlot = SHORTCUT_ROWS.some(
+                        ({ action }) =>
+                          Boolean(settings.shortcuts[action]) &&
+                          settings.shortcuts[action] !==
+                            DEFAULT_SHORTCUTS[action]
+                      );
 
-                      return (
-                        <div
-                          key={action}
-                          className={index > 0 ? "border-t px-3.5 py-2.5" : "px-3.5 py-2.5"}
-                          style={{ borderColor: THEME.border }}
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="shrink-0 text-[13px] font-semibold">
-                              {t(labelKey)}
-                            </span>
+                      return SHORTCUT_ROWS.map(
+                        ({ action, labelKey, statusKey }, index) => {
+                          const value = settings.shortcuts[action];
+                          const formatted = formatShortcutLabel(value);
+                          const isRecording = recordingAction === action;
+                          const rowError =
+                            shortcutError?.action === action
+                              ? shortcutError.message
+                              : null;
+                          const statusConflict =
+                            settings.shortcutStatus?.[statusKey] ?? null;
+                          const hasValue = Boolean(value);
+                          const isDefault = value === DEFAULT_SHORTCUTS[action];
 
-                            <div className="flex min-w-0 items-center justify-end gap-1.5">
-                              {appliedAction === action && (
-                                <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                  {t("settings.keys.active")}
-                                </span>
-                              )}
-
+                          const clearBtn = (
+                            <Tooltip content={t("settings.keys.clear")}>
                               <button
                                 type="button"
-                                onClick={() => handleStartRecording(action)}
-                                className={`inline-flex h-7 min-w-[152px] shrink items-center justify-center rounded-lg border px-2.5 text-[11.5px] whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 ${
-                                  isRecording ? "font-medium" : ""
-                                }`}
-                                style={{
-                                  backgroundColor: isRecording
-                                    ? "rgba(232, 132, 78, 0.10)"
-                                    : "#FFFBEA",
-                                  borderColor: isRecording
-                                    ? THEME.accent
-                                    : THEME.borderStrong,
-                                  color: isRecording
-                                    ? THEME.accent
-                                    : THEME.text,
-                                  boxShadow: isRecording
-                                    ? "0 0 0 3px rgba(232, 132, 78, 0.15)"
-                                    : undefined,
-                                }}
+                                aria-label={t("settings.keys.clear")}
+                                onClick={() => handleClearShortcut(action)}
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
+                                style={{ color: THEME.muted }}
                               >
-                                {isRecording ? (
-                                  t("settings.keys.recording")
-                                ) : formatted ? (
-                                  <KeycapSequence label={formatted} />
-                                ) : (
-                                  <span style={{ color: THEME.faint }}>
-                                    {t("common.notSet")}
-                                  </span>
-                                )}
+                                <X className="h-3.5 w-3.5" />
                               </button>
+                            </Tooltip>
+                          );
 
-                              {hasValue && (
-                                <Tooltip content={t("settings.keys.clear")}>
-                                  <button
-                                    type="button"
-                                    aria-label={t("settings.keys.clear")}
-                                    onClick={() => handleClearShortcut(action)}
-                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
-                                    style={{ color: THEME.muted }}
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
-                                </Tooltip>
-                              )}
+                          const resetBtn = (
+                            <Tooltip content={t("common.resetDefault")}>
+                              <button
+                                type="button"
+                                aria-label={t("common.resetDefault")}
+                                onClick={() =>
+                                  handleRestoreDefaultShortcut(action)
+                                }
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
+                                style={{ color: THEME.muted }}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              </button>
+                            </Tooltip>
+                          );
 
-                              {!isDefault && (
-                                <Tooltip content={t("common.resetDefault")}>
-                                  <button
-                                    type="button"
-                                    aria-label={t("common.resetDefault")}
-                                    onClick={() =>
-                                      handleRestoreDefaultShortcut(action)
-                                    }
-                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
-                                    style={{ color: THEME.muted }}
-                                  >
-                                    <RotateCcw className="h-3.5 w-3.5" />
-                                  </button>
-                                </Tooltip>
-                              )}
-                            </div>
-                          </div>
+                          const emptySlot = (
+                            <span
+                              className="h-7 w-7 shrink-0"
+                              aria-hidden="true"
+                            />
+                          );
 
-                          {rowError && (
+                          return (
                             <div
-                              role="alert"
-                              className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-red-600"
+                              key={action}
+                              className={
+                                index > 0
+                                  ? "border-t px-3.5 py-2.5"
+                                  : "px-3.5 py-2.5"
+                              }
+                              style={{ borderColor: THEME.border }}
                             >
-                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                              <span className="break-all">{rowError}</span>
-                            </div>
-                          )}
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="shrink-0 text-[13px] font-semibold">
+                                  {t(labelKey)}
+                                </span>
 
-                          {statusConflict && (
-                            <div className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-amber-600">
-                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                              <span className="break-all">
-                                {statusConflict}
-                              </span>
+                                <div className="flex min-w-0 items-center justify-end gap-1.5">
+                                  {appliedAction === action && (
+                                    <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                      {t("settings.keys.active")}
+                                    </span>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartRecording(action)}
+                                    className={`inline-flex h-7 min-w-[152px] shrink items-center justify-center rounded-lg border px-2.5 text-[11.5px] whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 ${
+                                      isRecording ? "font-medium" : ""
+                                    }`}
+                                    style={{
+                                      backgroundColor: isRecording
+                                        ? "rgba(232, 132, 78, 0.10)"
+                                        : "#FFFBEA",
+                                      borderColor: isRecording
+                                        ? THEME.accent
+                                        : THEME.borderStrong,
+                                      color: isRecording
+                                        ? THEME.accent
+                                        : THEME.text,
+                                      boxShadow: isRecording
+                                        ? "0 0 0 3px rgba(232, 132, 78, 0.15)"
+                                        : undefined,
+                                    }}
+                                  >
+                                    {isRecording ? (
+                                      t("settings.keys.recording")
+                                    ) : formatted ? (
+                                      <KeycapSequence label={formatted} />
+                                    ) : (
+                                      <span style={{ color: THEME.faint }}>
+                                        {t("common.notSet")}
+                                      </span>
+                                    )}
+                                  </button>
+
+                                  {showResetSlot ? (
+                                    <>
+                                      {hasValue ? clearBtn : emptySlot}
+                                      {!isDefault ? resetBtn : emptySlot}
+                                    </>
+                                  ) : hasValue ? (
+                                    clearBtn
+                                  ) : !isDefault ? (
+                                    resetBtn
+                                  ) : (
+                                    emptySlot
+                                  )}
+                                </div>
+                              </div>
+
+                              {rowError && (
+                                <div
+                                  role="alert"
+                                  className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-red-600"
+                                >
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                                  <span className="break-all">{rowError}</span>
+                                </div>
+                              )}
+
+                              {statusConflict && (
+                                <div className="mt-1.5 flex items-start gap-1 text-[11px] font-medium text-amber-600">
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                                  <span className="break-all">
+                                    {statusConflict}
+                                  </span>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
+                          );
+                        }
                       );
-                    })}
+                    })()}
                   </section>
 
                   <div className={GROUP_TITLE_CLASS}>{t("settings.keys.inNoteGroup")}</div>
@@ -2189,7 +2252,7 @@ export function SettingsWindow() {
                         className="inline-flex items-center gap-1 text-[12px] font-medium transition hover:underline"
                         style={{ color: THEME.accent }}
                       >
-                        <span>9P3XSNWM5Q2J</span>
+                        <span>{t("settings.about.storeAppName")}</span>
                         <ExternalLink className="h-3 w-3 shrink-0" />
                       </button>
                     </div>
@@ -2198,13 +2261,90 @@ export function SettingsWindow() {
                       className="flex items-center justify-between gap-3 border-t px-3.5 py-2.5 text-[12.5px]"
                       style={{ borderColor: THEME.border }}
                     >
-                      <span className="font-medium">Scoop / WinGet</span>
-                      <span
-                        className="font-mono text-[11.5px] font-medium select-text"
-                        style={{ color: THEME.muted }}
-                      >
-                        {PACKAGE_ID}
-                      </span>
+                      <span className="shrink-0 font-medium">WinGet</span>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="truncate font-mono text-[11.5px] font-medium select-text"
+                          style={{ color: THEME.muted }}
+                        >
+                          {WINGET_CMD}
+                        </span>
+                        <Tooltip
+                          content={
+                            copiedPkgKey === "winget"
+                              ? t("common.copied")
+                              : t("common.copy")
+                          }
+                          align="end"
+                        >
+                          <button
+                            type="button"
+                            aria-label={t("common.copy")}
+                            onClick={() =>
+                              handleCopyPkgCmd("winget", WINGET_CMD)
+                            }
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
+                            style={{
+                              color:
+                                copiedPkgKey === "winget"
+                                  ? "#047857"
+                                  : THEME.muted,
+                            }}
+                          >
+                            {copiedPkgKey === "winget" ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </Tooltip>
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center justify-between gap-3 border-t px-3.5 py-2.5 text-[12.5px]"
+                      style={{ borderColor: THEME.border }}
+                    >
+                      <span className="shrink-0 font-medium">Scoop</span>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Tooltip content={SCOOP_FULL_CMD} align="end" shrinkable>
+                          <span
+                            className="truncate font-mono text-[11.5px] font-medium select-text"
+                            style={{ color: THEME.muted }}
+                          >
+                            {SCOOP_PREVIEW_CMD}
+                          </span>
+                        </Tooltip>
+                        <Tooltip
+                          content={
+                            copiedPkgKey === "scoop"
+                              ? t("common.copied")
+                              : t("common.copy")
+                          }
+                          align="end"
+                        >
+                          <button
+                            type="button"
+                            aria-label={t("common.copy")}
+                            onClick={() =>
+                              handleCopyPkgCmd("scoop", SCOOP_FULL_CMD)
+                            }
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition hover:bg-black/8"
+                            style={{
+                              color:
+                                copiedPkgKey === "scoop"
+                                  ? "#047857"
+                                  : THEME.muted,
+                            }}
+                          >
+                            {copiedPkgKey === "scoop" ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </Tooltip>
+                      </div>
                     </div>
                   </section>
                 </div>

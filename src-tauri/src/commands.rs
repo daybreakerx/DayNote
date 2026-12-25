@@ -2024,6 +2024,12 @@ pub async fn hide_note_popup(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn resize_note_popup(app: AppHandle, height: f64) -> Result<(), String> {
+    crate::note_popup::resize_note_popup(&app, height);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_note_popup_state(
     manager: State<'_, crate::note_popup::NotePopupManager>,
 ) -> Result<Option<crate::note_popup::NotePopupStatePayload>, String> {

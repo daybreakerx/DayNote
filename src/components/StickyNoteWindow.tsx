@@ -306,6 +306,15 @@ export function StickyNoteWindow({
   const overflowCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
+  const collapsedOverflowModeRef = useRef<OverflowOpenMode>("closed");
+  const collapsedOverflowOpenedAtRef = useRef(0);
+  const collapsedOverflowHoveredRef = useRef(false);
+  const collapsedOverflowCloseTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const showCollapsedOverflowPopupRef = useRef<(focus: boolean) => void>(
+    () => {}
+  );
   const overflowTriangleCleanupRef = useRef<(() => void) | null>(null);
   const hoverIntentRef = useRef<ReturnType<
     typeof createHoverIntentController
@@ -454,12 +463,90 @@ export function StickyNoteWindow({
     [clearOverflowCloseTimer, closeOverflow]
   );
 
+  const clearCollapsedOverflowCloseTimer = useCallback(() => {
+    if (collapsedOverflowCloseTimerRef.current) {
+      clearTimeout(collapsedOverflowCloseTimerRef.current);
+      collapsedOverflowCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const hideCollapsedOverflowPopup = useCallback(
+    (withCooldown = false) => {
+      clearCollapsedOverflowCloseTimer();
+      hoverIntentRef.current?.cancel();
+      if (withCooldown) {
+        overflowCooldownUntilRef.current =
+          Date.now() + HOVER_INTENT_CONSTANTS.COOLDOWN_MS;
+      }
+      collapsedOverflowModeRef.current = "closed";
+      collapsedOverflowHoveredRef.current = false;
+      if (collapsedPopupKindRef.current === "overflow-tabs") {
+        setCollapsedPopupKind(null);
+        fireAndForget(notePopupBridge.hide());
+      }
+    },
+    [clearCollapsedOverflowCloseTimer]
+  );
+
+  const scheduleCollapsedOverflowClose = useCallback(
+    (delayMs = 200) => {
+      clearCollapsedOverflowCloseTimer();
+      collapsedOverflowCloseTimerRef.current = setTimeout(() => {
+        collapsedOverflowCloseTimerRef.current = null;
+        if (
+          collapsedOverflowModeRef.current === "hover" &&
+          !collapsedOverflowHoveredRef.current
+        ) {
+          hideCollapsedOverflowPopup(false);
+        }
+      }, delayMs);
+    },
+    [clearCollapsedOverflowCloseTimer, hideCollapsedOverflowPopup]
+  );
+
+  const showCollapsedOverflowPopup = useCallback(
+    (focus: boolean) => {
+      const btnEl = overflowButtonRef.current;
+      if (!btnEl || overflowTabs.length === 0) return;
+      clearCollapsedOverflowCloseTimer();
+      const rect = btnEl.getBoundingClientRect();
+      const estHeight = Math.min(296, 86 + overflowTabs.length * 30);
+      collapsedOverflowModeRef.current = focus ? "pinned" : "hover";
+      collapsedOverflowOpenedAtRef.current = Date.now();
+      setCollapsedPopupKind("overflow-tabs");
+      fireAndForget(
+        notePopupBridge.show({
+          kind: "overflow-tabs",
+          anchorX: rect.left,
+          anchorY: rect.top,
+          anchorWidth: rect.width,
+          anchorHeight: rect.height,
+          align: "start",
+          width: 216,
+          height: estHeight,
+          focus,
+          payload: {
+            color: note.meta.color,
+            tabs: overflowTabs.map(({ tab, slotNumber }) => ({
+              tab,
+              slotNumber,
+            })),
+            newNoteTabShortcut:
+              formatShortcutLabel("CmdOrCtrl+T") || "Ctrl+T",
+          },
+        })
+      );
+    },
+    [clearCollapsedOverflowCloseTimer, note.meta.color, overflowTabs]
+  );
+  showCollapsedOverflowPopupRef.current = showCollapsedOverflowPopup;
+
   const isOverflowHoverMuted = useCallback((buttons: number) => {
-    if (collapsedRef.current) return true;
     if (dockVisualStateRef.current === "hidden") return true;
     if (
       titleEditingRef.current ||
       menuOpenRef.current ||
+      collapsedPopupKindRef.current === "more-menu" ||
       Boolean(tabDragRef.current?.started)
     ) {
       return true;
@@ -477,8 +564,13 @@ export function StickyNoteWindow({
     if (!hoverIntentRef.current) {
       hoverIntentRef.current = createHoverIntentController({
         onTrigger: () => {
-          if (overflowModeRef.current !== "closed") return;
           if (isOverflowHoverMuted(0)) return;
+          if (collapsedRef.current && isTauriRuntime()) {
+            if (collapsedOverflowModeRef.current !== "closed") return;
+            showCollapsedOverflowPopupRef.current(false);
+            return;
+          }
+          if (overflowModeRef.current !== "closed") return;
           openOverflow("hover");
         },
       });
@@ -488,17 +580,34 @@ export function StickyNoteWindow({
 
   const handleOverflowPointerEnter = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
+      if (collapsedRef.current && isTauriRuntime()) {
+        clearCollapsedOverflowCloseTimer();
+        if (collapsedOverflowModeRef.current !== "closed") return;
+        if (isOverflowHoverMuted(event.buttons)) return;
+        getHoverIntent().enter(event.clientX, event.clientY);
+        return;
+      }
       // Always cancel any pending close/triangle first (e.g. cursor bouncing back from popover).
       clearCloseTimers();
       if (overflowModeRef.current !== "closed") return;
       if (isOverflowHoverMuted(event.buttons)) return;
       getHoverIntent().enter(event.clientX, event.clientY);
     },
-    [clearCloseTimers, getHoverIntent, isOverflowHoverMuted]
+    [
+      clearCloseTimers,
+      clearCollapsedOverflowCloseTimer,
+      getHoverIntent,
+      isOverflowHoverMuted,
+    ]
   );
 
   const handleOverflowPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
+      if (collapsedRef.current && isTauriRuntime()) {
+        if (collapsedOverflowModeRef.current !== "closed") return;
+        hoverIntentRef.current?.move(event.clientX, event.clientY);
+        return;
+      }
       if (overflowModeRef.current !== "closed") return;
       hoverIntentRef.current?.move(event.clientX, event.clientY);
     },
@@ -508,6 +617,15 @@ export function StickyNoteWindow({
   const handleOverflowPointerLeave = useCallback(
     (event: ReactPointerEvent<HTMLButtonElement>) => {
       hoverIntentRef.current?.leave();
+      if (collapsedRef.current && isTauriRuntime()) {
+        if (
+          collapsedOverflowModeRef.current === "hover" &&
+          !collapsedOverflowHoveredRef.current
+        ) {
+          scheduleCollapsedOverflowClose(200);
+        }
+        return;
+      }
       if (overflowModeRef.current !== "hover") return;
       const popoverEl = overflowPopoverRef.current;
       if (!popoverEl) {
@@ -583,6 +701,7 @@ export function StickyNoteWindow({
     [
       clearOverflowCloseTimer,
       clearOverflowTriangle,
+      scheduleCollapsedOverflowClose,
       scheduleOverflowClose,
     ]
   );
@@ -607,38 +726,15 @@ export function StickyNoteWindow({
     resetDeleteConfirm();
     hoverIntentRef.current?.cancel();
     if (collapsedRef.current && isTauriRuntime()) {
-      if (collapsedPopupKindRef.current === "overflow-tabs") {
-        setCollapsedPopupKind(null);
-        fireAndForget(notePopupBridge.hide());
-        return;
-      }
-      const btnEl = overflowButtonRef.current;
-      if (btnEl && overflowTabs.length > 0) {
-        const rect = btnEl.getBoundingClientRect();
-        const estHeight = Math.min(286, 76 + overflowTabs.length * 30);
-        setCollapsedPopupKind("overflow-tabs");
-        fireAndForget(
-          notePopupBridge.show({
-            kind: "overflow-tabs",
-            anchorX: rect.left,
-            anchorY: rect.top,
-            anchorWidth: rect.width,
-            anchorHeight: rect.height,
-            align: "start",
-            width: 216,
-            height: estHeight,
-            focus: true,
-            payload: {
-              color: note.meta.color,
-              tabs: overflowTabs.map(({ tab, slotNumber }) => ({
-                tab,
-                slotNumber,
-              })),
-              newNoteTabShortcut:
-                formatShortcutLabel("CmdOrCtrl+T") || "Ctrl+T",
-            },
-          })
-        );
+      const action = resolveOverflowClickAction(
+        collapsedOverflowModeRef.current,
+        collapsedOverflowOpenedAtRef.current,
+        Date.now()
+      );
+      if (action === "close") {
+        hideCollapsedOverflowPopup(true);
+      } else {
+        showCollapsedOverflowPopup(true);
       }
       return;
     }
@@ -654,21 +750,31 @@ export function StickyNoteWindow({
     }
   }, [
     closeOverflow,
-    note.meta.color,
+    hideCollapsedOverflowPopup,
     openOverflow,
-    overflowTabs,
     resetDeleteConfirm,
+    showCollapsedOverflowPopup,
   ]);
 
   // Never leave the overflow state "open" when there is nothing to overflow or the docked window hides.
   useEffect(() => {
-    if (
-      (overflowTabs.length === 0 || dockVisualState === "hidden") &&
-      overflowModeRef.current !== "closed"
-    ) {
-      closeOverflow(false);
+    if (overflowTabs.length === 0 || dockVisualState === "hidden") {
+      if (overflowModeRef.current !== "closed") {
+        closeOverflow(false);
+      }
+      if (
+        collapsedOverflowModeRef.current !== "closed" ||
+        collapsedPopupKindRef.current === "overflow-tabs"
+      ) {
+        hideCollapsedOverflowPopup(false);
+      }
     }
-  }, [overflowTabs.length, dockVisualState, closeOverflow]);
+  }, [
+    overflowTabs.length,
+    dockVisualState,
+    closeOverflow,
+    hideCollapsedOverflowPopup,
+  ]);
 
   // Position the overflow popover relative to the `+N` button, keeping it in sync on resize/tab changes.
   useLayoutEffect(() => {
@@ -735,10 +841,15 @@ export function StickyNoteWindow({
     return () => {
       clearOverflowCloseTimer();
       clearOverflowTriangle();
+      clearCollapsedOverflowCloseTimer();
       hoverIntentRef.current?.cancel();
       hoverIntentRef.current = null;
     };
-  }, [clearOverflowCloseTimer, clearOverflowTriangle]);
+  }, [
+    clearCollapsedOverflowCloseTimer,
+    clearOverflowCloseTimer,
+    clearOverflowTriangle,
+  ]);
 
   const showTitleError = useCallback((message: string) => {
     setTitleError(message);
@@ -770,11 +881,17 @@ export function StickyNoteWindow({
       if (overflowModeRef.current === "hover") {
         closeOverflow(false);
       }
+      if (
+        collapsedOverflowModeRef.current === "hover" &&
+        !collapsedOverflowHoveredRef.current
+      ) {
+        hideCollapsedOverflowPopup(false);
+      }
       void flushContentSave(true);
     };
     window.addEventListener("blur", onBlur);
     return () => window.removeEventListener("blur", onBlur);
-  }, [closeOverflow, flushContentSave]);
+  }, [closeOverflow, flushContentSave, hideCollapsedOverflowPopup]);
 
   // Flush unsaved local buffer immediately when the tray Quit action requests pre-exit flush.
   useEffect(() => {
@@ -1751,6 +1868,9 @@ export function StickyNoteWindow({
         .subscribeClosed((payload) => {
           if (!active || payload.ownerLabel !== effectiveWindowLabel) return;
           syncAlertPopupHoveredRef.current = false;
+          collapsedOverflowModeRef.current = "closed";
+          collapsedOverflowHoveredRef.current = false;
+          clearCollapsedOverflowCloseTimer();
           setCollapsedPopupKind(null);
         })
         .then((fn) => {
@@ -1764,7 +1884,7 @@ export function StickyNoteWindow({
       unsubAction?.();
       unsubClosed?.();
     };
-  }, [effectiveWindowLabel]);
+  }, [clearCollapsedOverflowCloseTimer, effectiveWindowLabel]);
 
   // Hold docked window open while popover menu, overflow dropdown, sync alert, or title editing is active
   useEffect(() => {
@@ -2250,6 +2370,11 @@ export function StickyNoteWindow({
   const handleToggleCollapse = async () => {
     setMenuOpen(false);
     closeOverflow(false);
+    hideCollapsedOverflowPopup(false);
+    if (collapsedPopupKindRef.current !== null) {
+      setCollapsedPopupKind(null);
+      fireAndForget(notePopupBridge.hide());
+    }
     resetDeleteConfirm();
     const nextCollapsed = !collapsed;
     if (
@@ -2639,12 +2764,22 @@ export function StickyNoteWindow({
         handleSyncAlertDismiss(action.alertKey);
         break;
       case "popup-hover-enter":
-        syncAlertPopupHoveredRef.current = true;
-        clearSyncAlertTimers();
+        if (collapsedPopupKindRef.current === "overflow-tabs") {
+          collapsedOverflowHoveredRef.current = true;
+          clearCollapsedOverflowCloseTimer();
+        } else if (collapsedPopupKindRef.current === "sync-alert") {
+          syncAlertPopupHoveredRef.current = true;
+          clearSyncAlertTimers();
+        }
         break;
       case "popup-hover-leave":
-        syncAlertPopupHoveredRef.current = false;
-        scheduleSyncAlertClose();
+        if (collapsedPopupKindRef.current === "overflow-tabs") {
+          collapsedOverflowHoveredRef.current = false;
+          scheduleCollapsedOverflowClose(200);
+        } else if (collapsedPopupKindRef.current === "sync-alert") {
+          syncAlertPopupHoveredRef.current = false;
+          scheduleSyncAlertClose();
+        }
         break;
     }
   };
@@ -2906,40 +3041,46 @@ export function StickyNoteWindow({
               );
             })}
 
-            {overflowTabs.length > 0 && (
-              <Tooltip
-                content={t("note.moreTabsCount", { count: tabs.length })}
-                disabled={!collapsed || overflowOpen}
-                wrapperClassName="self-center"
-              >
-                <button
-                  ref={overflowButtonRef}
-                  type="button"
-                  aria-label={t("note.moreTabsCount", { count: tabs.length })}
-                  aria-expanded={overflowOpen}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onPointerEnter={handleOverflowPointerEnter}
-                  onPointerMove={handleOverflowPointerMove}
-                  onPointerLeave={handleOverflowPointerLeave}
-                  onClick={handleOverflowButtonClick}
-                  className={`inline-flex h-6 shrink-0 items-center gap-[3px] self-center rounded-[7px] pl-[7px] pr-[6px] font-mono text-[11px] font-semibold transition-colors ${
-                    overflowOpen
-                      ? ""
-                      : theme.isDark
-                        ? "bg-white/[0.09] hover:bg-white/[0.15]"
-                        : "bg-black/[0.055] hover:bg-black/[0.09]"
-                  }`}
-                  style={{
-                    backgroundColor: overflowOpen ? activeBtnBg : undefined,
-                    color: overflowOpen ? theme.text : theme.muted,
-                  }}
+            {overflowTabs.length > 0 && (() => {
+              const overflowVisualOpen =
+                overflowOpen || collapsedPopupKind === "overflow-tabs";
+              return (
+                <Tooltip
+                  content={t("note.moreTabsCount", { count: tabs.length })}
+                  disabled={!collapsed || overflowVisualOpen}
+                  wrapperClassName="self-center"
                 >
-                  <span>+{overflowTabs.length}</span>
-                  <ChevronDown className="h-3 w-3 stroke-[2.2]" />
-                </button>
-              </Tooltip>
-            )}
+                  <button
+                    ref={overflowButtonRef}
+                    type="button"
+                    aria-label={t("note.moreTabsCount", { count: tabs.length })}
+                    aria-expanded={overflowVisualOpen}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onPointerEnter={handleOverflowPointerEnter}
+                    onPointerMove={handleOverflowPointerMove}
+                    onPointerLeave={handleOverflowPointerLeave}
+                    onClick={handleOverflowButtonClick}
+                    className={`inline-flex h-6 shrink-0 items-center gap-[3px] self-center rounded-[7px] pl-[7px] pr-[6px] font-mono text-[11px] font-semibold transition-colors ${
+                      overflowVisualOpen
+                        ? ""
+                        : theme.isDark
+                          ? "bg-white/[0.09] hover:bg-white/[0.15]"
+                          : "bg-black/[0.055] hover:bg-black/[0.09]"
+                    }`}
+                    style={{
+                      backgroundColor: overflowVisualOpen
+                        ? activeBtnBg
+                        : undefined,
+                      color: overflowVisualOpen ? theme.text : theme.muted,
+                    }}
+                  >
+                    <span>+{overflowTabs.length}</span>
+                    <ChevronDown className="h-3 w-3 stroke-[2.2]" />
+                  </button>
+                </Tooltip>
+              );
+            })()}
 
             {overflowTabs.length === 0 && (
               <Tooltip
@@ -3174,6 +3315,9 @@ export function StickyNoteWindow({
               aria-label={t("note.moreOptions")}
               onClick={() => {
                 closeOverflow(false);
+                clearCollapsedOverflowCloseTimer();
+                collapsedOverflowModeRef.current = "closed";
+                collapsedOverflowHoveredRef.current = false;
                 setSyncAlertOpen(false);
                 if (collapsed && isTauriRuntime()) {
                   if (collapsedPopupKind === "more-menu") {
@@ -3183,7 +3327,7 @@ export function StickyNoteWindow({
                     const btnEl = moreButtonRef.current;
                     if (btnEl) {
                       const rect = btnEl.getBoundingClientRect();
-                      const estHeight = isMultiTab ? 302 : 242;
+                      const estHeight = isMultiTab ? 282 : 226;
                       setCollapsedPopupKind("more-menu");
                       fireAndForget(
                         notePopupBridge.show({
@@ -3517,7 +3661,13 @@ export function StickyNoteWindow({
                 <span>{t("note.overflowTabsTitle", { count: overflowTabs.length })}</span>
                 <span className="font-normal opacity-75">{t("note.clickToSwitch")}</span>
               </div>
-              <div className="max-h-[220px] overflow-y-auto">
+              <div
+                className={`max-h-[220px] overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full ${
+                  theme.isDark
+                    ? "[&::-webkit-scrollbar-thumb]:bg-white/[0.22] hover:[&::-webkit-scrollbar-thumb]:bg-white/[0.32]"
+                    : "[&::-webkit-scrollbar-thumb]:bg-black/[0.16] hover:[&::-webkit-scrollbar-thumb]:bg-black/[0.26]"
+                }`}
+              >
                 {overflowTabs.map(({ tab, slotNumber }) => {
                   const tabTheme = NOTE_THEMES[tab.color] ?? NOTE_THEMES.yellow;
                   const shortcutHint =

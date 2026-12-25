@@ -295,9 +295,13 @@ export function Tooltip({
           id={tooltipId}
           role="tooltip"
           style={floatingStyle}
-          className="pointer-events-none z-50 flex max-w-[min(230px,calc(100vw-12px))] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#26231E]/95 px-2.5 py-1 text-[11px] font-medium leading-tight text-[#FBF7EC] shadow-[0_6px_18px_rgba(24,20,14,0.28)] backdrop-blur-sm"
+          className={`pointer-events-none z-50 flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#26231E]/95 px-2.5 py-1 text-[11px] font-medium leading-tight text-[#FBF7EC] shadow-[0_6px_18px_rgba(24,20,14,0.28)] backdrop-blur-sm ${
+            content.includes("\n")
+              ? "max-w-[min(420px,calc(100vw-12px))] whitespace-pre font-mono text-[10.5px] leading-relaxed"
+              : "max-w-[min(230px,calc(100vw-12px))] whitespace-nowrap"
+          }`}
         >
-          <span className="truncate">{content}</span>
+          <span className={content.includes("\n") ? "" : "truncate"}>{content}</span>
           {shortcut && (
             <kbd className="shrink-0 rounded bg-white/14 px-1.5 py-0.5 font-mono text-[10px] font-normal tracking-tight text-[#F6E8B8]">
               {shortcut}

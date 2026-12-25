@@ -6,7 +6,7 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey, type TranslationParams } from "../lib/i18n";
 import {
@@ -108,6 +108,112 @@ function planLabel(
     default:
       return "Pro";
   }
+}
+
+export function shouldStackAccountMeta(
+  emailWidth: number,
+  sepWidth: number,
+  expiryWidth: number,
+  containerWidth: number
+): boolean {
+  if (containerWidth <= 0) return false;
+  return emailWidth + sepWidth + expiryWidth > containerWidth;
+}
+
+function AccountMetaSubtitle({
+  emailText,
+  expiryText,
+}: {
+  emailText: string;
+  expiryText: string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const emailRef = useRef<HTMLSpanElement | null>(null);
+  const sepRef = useRef<HTMLSpanElement | null>(null);
+  const expiryRef = useRef<HTMLSpanElement | null>(null);
+  const [stacked, setStacked] = useState(false);
+
+  const hasBoth = Boolean(emailText && expiryText);
+
+  useLayoutEffect(() => {
+    if (!hasBoth) {
+      setStacked(false);
+      return;
+    }
+    const measure = () => {
+      const container = containerRef.current;
+      if (!container) return;
+      const containerWidth = container.getBoundingClientRect().width;
+      const emailWidth = emailRef.current?.getBoundingClientRect().width ?? 0;
+      const sepWidth = sepRef.current?.getBoundingClientRect().width ?? 0;
+      const expiryWidth = expiryRef.current?.getBoundingClientRect().width ?? 0;
+      setStacked(
+        shouldStackAccountMeta(emailWidth, sepWidth, expiryWidth, containerWidth)
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined" || !containerRef.current) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(containerRef.current);
+    return () => ro.disconnect();
+  }, [hasBoth, emailText, expiryText]);
+
+  if (!emailText && !expiryText) return null;
+
+  if (!hasBoth) {
+    return (
+      <div
+        className={`mt-0.5 text-[11px] leading-snug ${
+          emailText ? "break-all" : "break-words"
+        }`}
+        style={{ color: THEME.muted }}
+      >
+        {emailText || expiryText}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative mt-0.5 text-[11px] leading-snug"
+      style={{ color: THEME.muted }}
+    >
+      <span
+        ref={emailRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute left-0 top-0 whitespace-nowrap"
+      >
+        {emailText}
+      </span>
+      <span
+        ref={sepRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute left-0 top-0 whitespace-pre"
+      >
+        {" · "}
+      </span>
+      <span
+        ref={expiryRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute left-0 top-0 whitespace-nowrap"
+      >
+        {expiryText}
+      </span>
+      {stacked ? (
+        <>
+          <div className="break-all">{emailText}</div>
+          <div className="break-words">{expiryText}</div>
+        </>
+      ) : (
+        <div>
+          <span className="whitespace-nowrap">{emailText}</span>
+          <span>{" · "}</span>
+          <span className="whitespace-nowrap">{expiryText}</span>
+        </div>
+      )}
+    </div>
+  );
 }
 
 interface AccountSettingsPanelProps {
@@ -364,7 +470,23 @@ export function AccountSettingsPanel({
   const isDeletionPending =
     sync.deletionPending || sync.status === "deletion_pending";
   const deletionScheduledLabel = formatDateTime(sync.deletionScheduledAt);
-  const accountTitle = sync.displayName || sync.email || sync.accountId || t("account.defaultName");
+  const trimmedDisplayName = sync.displayName?.trim() ?? "";
+  const trimmedEmail = sync.email?.trim() ?? "";
+  const accountTitle =
+    trimmedDisplayName || trimmedEmail || sync.accountId || t("account.defaultName");
+  const subtitleEmail =
+    trimmedDisplayName && trimmedEmail && trimmedDisplayName !== trimmedEmail
+      ? trimmedEmail
+      : "";
+  const subtitleExpiry = sync.subscription?.currentPeriodEnd
+    ? isExpired
+      ? t("account.expiredAt", {
+          date: formatDateOnly(sync.subscription.currentPeriodEnd),
+        })
+      : t("account.validUntil", {
+          date: formatDateOnly(sync.subscription.currentPeriodEnd),
+        })
+    : "";
 
   const noteCount = sync.quota?.noteCount ?? 0;
   const noteQuota = sync.quota?.noteQuotaCount ?? sync.subscription?.noteQuotaCount ?? 2000;
@@ -446,12 +568,12 @@ export function AccountSettingsPanel({
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-[13px] font-semibold">
+              <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
+                <span className="min-w-0 truncate text-[13px] font-semibold">
                   {accountTitle}
                 </span>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
                     isExpired
                       ? "bg-[#503E14]/[0.08] text-[#7A725A]"
                       : "bg-emerald-600/10 text-emerald-700"
@@ -460,34 +582,10 @@ export function AccountSettingsPanel({
                   {planLabel(sync.subscription?.planCode, sync.subscription?.status, t)}
                 </span>
               </div>
-              <Tooltip
-                content={sync.accountId ?? ""}
-                disabled={!sync.accountId}
-                align="start"
-                wrapperClassName="mt-0.5 max-w-full min-w-0"
-              >
-                <span
-                  className="block min-w-0 max-w-full truncate text-[11px]"
-                  style={{ color: THEME.muted }}
-                >
-                  {sync.email ? `${sync.email} · ` : ""}
-                  Account ID: {sync.accountId ?? "—"}
-                </span>
-              </Tooltip>
-              <div
-                className="mt-0.5 text-[11px]"
-                style={{ color: THEME.muted }}
-              >
-                {t("account.regionPrefix", { region: sync.region === "cn" ? t("account.regionCn") : t("account.regionGlobal") })}
-                {sync.subscription?.currentPeriodEnd && (
-                  <>
-                    {" · "}
-                    {isExpired
-                      ? t("account.expiredAt", { date: formatDateOnly(sync.subscription.currentPeriodEnd) })
-                      : t("account.validUntil", { date: formatDateOnly(sync.subscription.currentPeriodEnd) })}
-                  </>
-                )}
-              </div>
+              <AccountMetaSubtitle
+                emailText={subtitleEmail}
+                expiryText={subtitleExpiry}
+              />
             </div>
             <Tooltip content={t("account.manageTooltip")} align="end">
               <button

@@ -261,36 +261,14 @@ export function McpSettingsPanel({
           )}
 
           <div className="h-px" style={{ backgroundColor: THEME.border }} />
-          <div className="flex items-center justify-between gap-3">
-            <span
-              className="text-[11px] leading-snug"
-              style={{ color: THEME.muted }}
-            >
-              {t("mcp.docsHint")}
-            </span>
-            <button
-              type="button"
-              className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
-              onClick={() =>
-                void noteBridge
-                  .openExternalUrl(`${baseOrigin}/docs/mcp`)
-                  .catch(() => {})
-              }
-            >
-              <BookOpen className="h-3 w-3" />
-              <span>{t("mcp.docsLinkBtn")}</span>
-              <ExternalLink className="h-3 w-3" />
-            </button>
-          </div>
 
-          {sync.mcpEnabled && !isExpired && (
-            <>
-              <div className="h-px" style={{ backgroundColor: THEME.border }} />
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[11.5px] font-semibold">
-                    {t("mcp.endpointLabel")}
-                  </div>
+          {sync.mcpEnabled && !isExpired ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11.5px] font-semibold">
+                  {t("mcp.endpointLabel")}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
@@ -307,54 +285,89 @@ export function McpSettingsPanel({
                         : t("mcp.copyAgentPrompt")}
                     </span>
                   </button>
-                </div>
-                <div
-                  className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
-                  style={{
-                    backgroundColor: "rgba(255, 255, 255, 0.62)",
-                    borderColor: THEME.border,
-                    color: "#4B4535",
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate select-text">
-                    {stdUrl}
-                  </span>
-                  <button
-                    type="button"
-                    className={GHOST_BUTTON_CLASS}
-                    onClick={() => handleCopy("standard", stdUrl)}
-                  >
-                    {copiedKey === "standard" ? (
-                      <Check className="h-3 w-3 text-emerald-700" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    <span>{copiedKey === "standard" ? t("common.copied") : t("common.copy")}</span>
-                  </button>
-                </div>
-
-                <div className="mt-1 flex items-center justify-between gap-3">
-                  <span
-                    className="text-[11px] leading-snug"
-                    style={{ color: THEME.muted }}
-                  >
-                    {t("mcp.webManageHint")}
-                  </span>
                   <button
                     type="button"
                     className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
                     onClick={() =>
                       void noteBridge
-                        .openExternalUrl(`${baseOrigin}/?tab=mcp`)
+                        .openExternalUrl(`${baseOrigin}/docs/mcp`)
                         .catch(() => {})
                     }
                   >
-                    <span>{t("mcp.webManageBtn")}</span>
+                    <BookOpen className="h-3 w-3" />
+                    <span>{t("mcp.docsLinkBtn")}</span>
                     <ExternalLink className="h-3 w-3" />
                   </button>
                 </div>
               </div>
-            </>
+              <div
+                className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
+                style={{
+                  backgroundColor: "rgba(255, 255, 255, 0.62)",
+                  borderColor: THEME.border,
+                  color: "#4B4535",
+                }}
+              >
+                <span className="min-w-0 flex-1 truncate select-text">
+                  {stdUrl}
+                </span>
+                <button
+                  type="button"
+                  className={GHOST_BUTTON_CLASS}
+                  onClick={() => handleCopy("standard", stdUrl)}
+                >
+                  {copiedKey === "standard" ? (
+                    <Check className="h-3 w-3 text-emerald-700" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{copiedKey === "standard" ? t("common.copied") : t("common.copy")}</span>
+                </button>
+              </div>
+
+              <div className="mt-1 flex items-center justify-between gap-3">
+                <span
+                  className="text-[11px] leading-snug"
+                  style={{ color: THEME.muted }}
+                >
+                  {t("mcp.webManageHint")}
+                </span>
+                <button
+                  type="button"
+                  className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
+                  onClick={() =>
+                    void noteBridge
+                      .openExternalUrl(`${baseOrigin}/?tab=mcp`)
+                      .catch(() => {})
+                  }
+                >
+                  <span>{t("mcp.webManageBtn")}</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3">
+              <span
+                className="text-[11px] leading-snug"
+                style={{ color: THEME.muted }}
+              >
+                {t("mcp.webManageHint")}
+              </span>
+              <button
+                type="button"
+                className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
+                onClick={() =>
+                  void noteBridge
+                    .openExternalUrl(`${baseOrigin}/docs/mcp`)
+                    .catch(() => {})
+                }
+              >
+                <BookOpen className="h-3 w-3" />
+                <span>{t("mcp.docsLinkBtn")}</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </div>
           )}
         </div>
       </section>

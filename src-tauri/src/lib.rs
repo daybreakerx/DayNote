@@ -361,6 +361,7 @@ pub fn run() {
             commands::dismiss_sync_alert,
             commands::show_note_popup,
             commands::hide_note_popup,
+            commands::resize_note_popup,
             commands::get_note_popup_state,
             commands::emit_note_popup_action,
             commands::get_mcp_overview,
