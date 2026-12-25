@@ -16,7 +16,6 @@ import {
 } from "react";
 import type { InsertMarkdownPayload } from "../lib/bridge";
 import { toSharedInsertPayload } from "../lib/insertMarkdownPayload";
-import { createOrderedListMarkerExtension } from "../lib/orderedListMarker";
 import { adaptResolvedImageSrc } from "../lib/resolveImageSrc";
 import {
   createSelectionHoldController,
@@ -189,7 +188,6 @@ export const MarkdownEditor = forwardRef<
   const extraExtensions = useMemo(
     () => [
       createViewCaptureExtension(viewRef),
-      createOrderedListMarkerExtension(),
       createSelectionHoldExtension(
         selectionHoldRef as { current: SelectionHoldController }
       ),

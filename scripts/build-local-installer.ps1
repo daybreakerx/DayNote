@@ -162,6 +162,22 @@ try {
   $env:DAYNOTE_CLOUD_CN_URL = $null
   $env:DAYNOTE_CLOUD_GLOBAL_URL = $null
 
+  # Inherit Windows system proxy so Tauri bundler can download NSIS tools from GitHub reliably.
+  if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) {
+    try {
+      $inet = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction Stop
+      if ($inet.ProxyEnable -eq 1 -and $inet.ProxyServer) {
+        $proxyAddr = "$($inet.ProxyServer)".Trim()
+        if ($proxyAddr -notmatch "^https?://") {
+          $proxyAddr = "http://$proxyAddr"
+        }
+        $env:HTTP_PROXY = $proxyAddr
+        $env:HTTPS_PROXY = $proxyAddr
+        Add-Content -Path $LogPath -Encoding UTF8 -Value "Proxy   : $proxyAddr (from Windows Internet Settings)"
+      }
+    } catch {}
+  }
+
   # Run via cmd.exe so Cargo/Tauri stderr progress lines neither abort under
   # PowerShell 5.1 ErrorActionPreference=Stop nor mix UTF-16LE into UTF-8 logs.
   $cmdLine = "chcp 65001>nul & pnpm tauri build --bundles nsis --config `"$OverrideConfigPath`" >> `"$LogPath`" 2>&1"

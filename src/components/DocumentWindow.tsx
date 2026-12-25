@@ -42,7 +42,6 @@ import {
   setSearchHighlightsEffect,
   wrapMatchIndex,
 } from "../lib/documentSearch";
-import { createOrderedListMarkerExtension } from "../lib/orderedListMarker";
 import { getEditorLabels, useI18n } from "../lib/i18n";
 import { adaptResolvedImageSrc } from "../lib/resolveImageSrc";
 import {
@@ -567,11 +566,7 @@ export function DocumentWindow() {
   }, [confirmCloseOpen, handleSave, openFindBar]);
 
   const extraExtensions = useMemo(
-    () => [
-      createViewCaptureExtension(viewRef),
-      createSearchHighlightExtension(),
-      createOrderedListMarkerExtension(),
-    ],
+    () => [createViewCaptureExtension(viewRef), createSearchHighlightExtension()],
     []
   );
 

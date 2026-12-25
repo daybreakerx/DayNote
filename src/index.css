@@ -180,16 +180,3 @@ body,
 .dn-editor-host .dme-reading .dme-image-wrap img {
   max-height: 260px;
 }
-
-/* 有序列表数字序号（1. / 2. / 1)）：与无序列表实心圆点（.cm-lp-bullet）统一使用正文主色与视觉份量。 */
-.dn-editor-host .dme-editor .cm-lp-ordered-mark {
-  color: var(--dme-text);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.dn-editor-host .dme-reading ol.dme-list > li::marker {
-  color: var(--dme-text);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
