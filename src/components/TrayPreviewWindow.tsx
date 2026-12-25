@@ -1,5 +1,5 @@
 import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, trayBridge } from "../lib/bridge";
 import { useI18n } from "../lib/i18n";
 import {
@@ -102,12 +102,12 @@ export function TrayPreviewWindow() {
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
 
-  const clearCloseTimer = () => {
+  const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current) {
       clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
-  };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -159,7 +159,7 @@ export function TrayPreviewWindow() {
       channel.close();
       channelRef.current = null;
     };
-  }, []);
+  }, [clearCloseTimer]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -170,7 +170,7 @@ export function TrayPreviewWindow() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [clearCloseTimer]);
 
   if (!note) {
     return (

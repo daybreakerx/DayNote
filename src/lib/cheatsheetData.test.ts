@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_SHORTCUTS } from "../types/settings";
 import {
   buildShortcutGroups,
+  getSyntaxCategories,
   matchesShortcutQuery,
   matchesSyntaxQuery,
   SHORTCUT_GROUPS,
@@ -96,5 +97,52 @@ describe("cheatsheetData", () => {
     expect(tabItems[2].keys).toBe("Ctrl+Tab · Ctrl+Shift+Tab");
     expect(tabItems[3].keys).toMatch(/^(Ctrl|Cmd)\+1…9$/);
     expect(tabItems[4].isGesture).toBe(true);
+  });
+
+  it("provides complete English syntax categories and shortcut groups without CJK text", () => {
+    const cjkPattern = /[\u4e00-\u9fff]/;
+    const enCategories = getSyntaxCategories("en");
+    expect(enCategories.map((c) => c.category)).toEqual([
+      "Text Formatting",
+      "Headings & Folding",
+      "Lists & Tasks",
+      "Quotes & Dividers",
+      "Links, Images & Properties",
+    ]);
+
+    for (const cat of enCategories) {
+      expect(cjkPattern.test(cat.category)).toBe(false);
+      for (const item of cat.items) {
+        expect(cjkPattern.test(item.label)).toBe(false);
+        expect(cjkPattern.test(item.src)).toBe(false);
+        if (item.staticDescription) {
+          expect(cjkPattern.test(item.staticDescription)).toBe(false);
+        }
+        if (item.insert?.placeholder) {
+          expect(cjkPattern.test(item.insert.placeholder)).toBe(false);
+        }
+      }
+    }
+
+    const highlight = enCategories[0].items.find((i) => i.id === "highlight")!;
+    expect(matchesSyntaxQuery(highlight, "Text Formatting", "highlight")).toBe(true);
+
+    const enGroups = buildShortcutGroups(DEFAULT_SHORTCUTS, "en");
+    expect(enGroups.map((g) => g.category)).toEqual([
+      "Global",
+      "Editing",
+      "Note Window",
+      "Tabs",
+    ]);
+    for (const group of enGroups) {
+      expect(cjkPattern.test(group.category)).toBe(false);
+      for (const entry of group.items) {
+        expect(cjkPattern.test(entry.label)).toBe(false);
+        if (entry.keys) {
+          expect(cjkPattern.test(entry.keys)).toBe(false);
+        }
+      }
+    }
+    expect(matchesShortcutQuery(enGroups[0].items[0], "Global", "new note")).toBe(true);
   });
 });

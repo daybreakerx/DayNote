@@ -46,6 +46,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFGNTAwRDQ0OTRDMzlFNTAKUldSUW5zT1VSQTFRcjdmZzlxV0MzZGFwZTAycjliMVh3NFRYZEQyK1FRaThTZW81WUVBZHBzUHgK",
       "endpoints": [
+        "https://releases-note.daybreaker.cn/latest.json",
         "https://github.com/daybreakerx/DayNote/releases/latest/download/latest.json"
       ],
       "windows": {

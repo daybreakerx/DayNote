@@ -1,5 +1,5 @@
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -104,6 +104,7 @@ impl MetaStore {
                 groups: Vec::new(),
             });
         }
+        backup_corrupt_file(&path);
         Ok(MetaDocument::default())
     }
 
@@ -153,7 +154,13 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), CoreError>
     let nonce = Uuid::new_v4().simple().to_string();
     let tmp_path = parent.join(format!(".{file_name}.{}.tmp", &nonce[..8]));
 
-    if let Err(err) = fs::write(&tmp_path, bytes) {
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
         let _ = fs::remove_file(&tmp_path);
         return Err(CoreError::Io(err));
     }
@@ -177,4 +184,16 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), CoreError>
     Err(CoreError::Io(last_err.unwrap_or_else(|| {
         std::io::Error::new(ErrorKind::InvalidInput, "failed to rename temporary file")
     })))
+}
+
+/// Preserves an unparseable metadata file as `<name>.corrupt` before falling back to
+/// recovery so user data is never silently overwritten.
+fn backup_corrupt_file(path: &Path) {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let backup_path = path.with_file_name(format!("{file_name}.corrupt"));
+    if fs::rename(path, &backup_path).is_err() {
+        let _ = fs::copy(path, &backup_path);
+    }
 }

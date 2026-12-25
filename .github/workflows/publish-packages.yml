@@ -41,6 +41,131 @@ jobs:
           gh release upload "${RELEASE_TAG}" /tmp/latest.json --repo "${GITHUB_REPOSITORY}" --clobber
           echo "Synced release notes into latest.json for ${RELEASE_TAG}."
 
+  sync-r2-mirror:
+    name: Sync Updater Assets & latest.json to R2 Mirror
+    needs: sync-updater-notes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check R2 Mirror Secrets
+        id: check
+        env:
+          R2_RELEASES_ENDPOINT: ${{ secrets.R2_RELEASES_ENDPOINT }}
+          R2_RELEASES_BUCKET: ${{ secrets.R2_RELEASES_BUCKET }}
+          R2_RELEASES_ACCESS_KEY_ID: ${{ secrets.R2_RELEASES_ACCESS_KEY_ID }}
+          R2_RELEASES_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASES_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "${R2_RELEASES_ENDPOINT}" ] || [ -z "${R2_RELEASES_BUCKET}" ] || [ -z "${R2_RELEASES_ACCESS_KEY_ID}" ] || [ -z "${R2_RELEASES_SECRET_ACCESS_KEY}" ]; then
+            echo "R2 mirror secrets are not fully configured; skipping R2 updater mirror sync."
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Download release updater artifacts and sync to R2
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_RELEASES_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASES_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_RELEASES_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_RELEASES_BUCKET }}
+          R2_PUBLIC_ORIGIN: ${{ vars.R2_RELEASES_PUBLIC_ORIGIN || 'https://releases-note.daybreaker.cn' }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="/tmp/r2-mirror"
+          rm -rf "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}"
+
+          gh release download "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern "latest.json" \
+            --dir "${WORK_DIR}" \
+            --clobber
+
+          # Extract every installer filename referenced by latest.json platforms
+          mapfile -t ASSET_NAMES < <(
+            node -e '
+              const fs = require("node:fs");
+              const data = JSON.parse(fs.readFileSync("/tmp/r2-mirror/latest.json", "utf8"));
+              const seen = new Set();
+              for (const entry of Object.values(data.platforms || {})) {
+                if (!entry || typeof entry.url !== "string") continue;
+                const url = new URL(entry.url);
+                const fileName = decodeURIComponent(url.pathname.split("/").pop() || "");
+                if (fileName && !seen.has(fileName)) {
+                  seen.add(fileName);
+                  console.log(fileName);
+                }
+              }
+            '
+          )
+
+          if [ "${#ASSET_NAMES[@]}" -eq 0 ]; then
+            echo "::error::No platform installer URLs found in latest.json for ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          # Upload immutable release binaries BEFORE publishing rewritten latest.json
+          for FILE_NAME in "${ASSET_NAMES[@]}"; do
+            echo "Downloading ${FILE_NAME} from release ${RELEASE_TAG}..."
+            gh release download "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --pattern "${FILE_NAME}" \
+              --dir "${WORK_DIR}" \
+              --clobber
+
+            aws s3 cp "${WORK_DIR}/${FILE_NAME}" \
+              "s3://${R2_BUCKET}/releases/${RELEASE_TAG}/${FILE_NAME}" \
+              --endpoint-url "${R2_ENDPOINT}" \
+              --cache-control "public, max-age=31536000, immutable"
+
+            # Mirror companion .sig file when present on the release
+            if gh release download "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --pattern "${FILE_NAME}.sig" \
+              --dir "${WORK_DIR}" \
+              --clobber 2>/dev/null; then
+              aws s3 cp "${WORK_DIR}/${FILE_NAME}.sig" \
+                "s3://${R2_BUCKET}/releases/${RELEASE_TAG}/${FILE_NAME}.sig" \
+                --endpoint-url "${R2_ENDPOINT}" \
+                --content-type "text/plain; charset=utf-8" \
+                --cache-control "public, max-age=31536000, immutable"
+            fi
+          done
+
+          # Rewrite platform download URLs to R2 public mirror origin (minisign signatures remain intact)
+          RELEASE_TAG="${RELEASE_TAG}" R2_PUBLIC_ORIGIN="${R2_PUBLIC_ORIGIN%/}" node -e '
+            const fs = require("node:fs");
+            const srcPath = "/tmp/r2-mirror/latest.json";
+            const outPath = "/tmp/r2-mirror/latest.mirror.json";
+            const data = JSON.parse(fs.readFileSync(srcPath, "utf8"));
+            const origin = process.env.R2_PUBLIC_ORIGIN;
+            const tag = encodeURIComponent(process.env.RELEASE_TAG);
+            for (const entry of Object.values(data.platforms || {})) {
+              if (!entry || typeof entry.url !== "string") continue;
+              const url = new URL(entry.url);
+              const fileName = encodeURIComponent(decodeURIComponent(url.pathname.split("/").pop() || ""));
+              entry.url = `${origin}/releases/${tag}/${fileName}`;
+            }
+            fs.writeFileSync(outPath, JSON.stringify(data, null, 2) + "\n", "utf8");
+          '
+
+          aws s3 cp "${WORK_DIR}/latest.mirror.json" \
+            "s3://${R2_BUCKET}/releases/${RELEASE_TAG}/latest.json" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=300"
+
+          aws s3 cp "${WORK_DIR}/latest.mirror.json" \
+            "s3://${R2_BUCKET}/latest.json" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=60, must-revalidate"
+
+          echo "Synced ${RELEASE_TAG} updater assets and latest.json to ${R2_PUBLIC_ORIGIN}."
+
   update-scoop:
     name: Update Scoop Manifest
     runs-on: ubuntu-latest
@@ -104,7 +229,7 @@ jobs:
 
       - name: Submit WinGet update PR
         if: steps.check.outputs.enabled == 'true'
-        uses: vedantmgoyal9/winget-releaser@main
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # main
         with:
           identifier: Daybreaker.DayNote
           version: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}

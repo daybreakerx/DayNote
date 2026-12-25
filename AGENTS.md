@@ -48,7 +48,7 @@ DayNote/
 
 - **GitHub 远端**：`https://github.com/daybreakerx/DayNote.git`（Public）
 - **Microsoft Store**：MSIX 应用（Product Identity `Daybreaker.DayNote`，Store ID `9P3XSNWM5Q2J`，`https://apps.microsoft.com/detail/9P3XSNWM5Q2J`）
-- **应用内更新**：`tauri-plugin-updater` 读取 `https://github.com/daybreakerx/DayNote/releases/latest/download/latest.json`，公钥已写入 `src-tauri/tauri.conf.json`，签名私钥保存在本地仓库外及 GitHub Actions Secret `TAURI_SIGNING_PRIVATE_KEY`（严禁入库）。
+- **应用内更新**：`tauri-plugin-updater` 采用双端点顺序回退（优先 R2 公开镜像 `https://releases-note.daybreaker.cn/latest.json`，回退 `https://github.com/daybreakerx/DayNote/releases/latest/download/latest.json`），公钥已写入 `src-tauri/tauri.conf.json`，签名私钥保存在本地仓库外及 GitHub Actions Secret `TAURI_SIGNING_PRIVATE_KEY`（严禁入库）。
 - **标准发版流程**（执行前必须先征得用户确认）：
   1. `pnpm bump <x.y.z>` 同步版本号，提交并推送至 `origin main`。
   2. 打 `v<x.y.z>` tag 并推送，触发 `.github/workflows/release.yml`：
@@ -56,6 +56,7 @@ DayNote/
      - 自动同步 `.exe` 到独立 `gh-pages` 分支；
      - 自动打包 `DayNote_<x.y.z>_x64.msix` 并上传为 Workflow Artifact（供上传微软商店更新）。
   3. 在 GitHub Releases 核对 Draft 更新说明并点击 **Publish release**，自动触发 `.github/workflows/publish-packages.yml`：
+     - 将更新说明同步到 Release `latest.json`，并将安装包与改写镜像 URL 后的 `latest.json` 同步到独立 R2 公开桶（`releases-note.daybreaker.cn`）；
      - 自动计算 SHA256 并更新 `bucket/daynote.json`（Scoop）；
      - 使用 `WINGET_TOKEN` Secret 自动向 `microsoft/winget-pkgs` 提 PR 更新 WinGet（`Daybreaker.DayNote`）。
 

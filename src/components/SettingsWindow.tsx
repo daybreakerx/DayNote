@@ -607,7 +607,7 @@ export function SettingsWindow() {
 
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [recordingAction, showAppliedBadge, updateSettings]);
+  }, [recordingAction, showAppliedBadge, updateSettings, t]);
 
   const handleSelectSection = (nextSection: SettingsSectionId) => {
     if (recordingActionRef.current !== null) {
@@ -1657,6 +1657,7 @@ export function SettingsWindow() {
                       </div>
 
                       <div
+                        role="img"
                         className="relative h-[148px] w-full overflow-hidden rounded-lg"
                         style={{
                           background:

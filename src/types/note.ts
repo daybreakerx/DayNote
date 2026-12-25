@@ -121,7 +121,7 @@ export interface NoteTheme {
 
 export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
   yellow: {
-    label: "米黄",
+    label: "Cream",
     isDark: false,
     bg: "#FCF6CE",
     headerBg: "#F5EDC0",
@@ -133,7 +133,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     edgeColor: "#F5EDC0",
   },
   pink: {
-    label: "樱粉",
+    label: "Blush",
     isDark: false,
     bg: "#FCE4EC",
     headerBg: "#F8CEDD",
@@ -145,7 +145,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     edgeColor: "#F8CEDD",
   },
   mint: {
-    label: "薄荷",
+    label: "Mint",
     isDark: false,
     bg: "#E0F5EA",
     headerBg: "#C9EBD9",
@@ -157,7 +157,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     edgeColor: "#C9EBD9",
   },
   sky: {
-    label: "晴蓝",
+    label: "Sky",
     isDark: false,
     bg: "#E1F2FE",
     headerBg: "#CAE5FC",
@@ -169,7 +169,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     edgeColor: "#CAE5FC",
   },
   lavender: {
-    label: "淡紫",
+    label: "Lavender",
     isDark: false,
     bg: "#EFE7FE",
     headerBg: "#E1D3FC",
@@ -181,7 +181,7 @@ export const NOTE_THEMES: Record<NoteColor, NoteTheme> = {
     edgeColor: "#E1D3FC",
   },
   graphite: {
-    label: "深灰",
+    label: "Graphite",
     isDark: true,
     bg: "#26282C",
     headerBg: "#1F2125",

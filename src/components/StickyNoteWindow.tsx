@@ -2308,6 +2308,7 @@ export function StickyNoteWindow({
                 <div
                   key={tab.id}
                   role="tab"
+                  tabIndex={isActive ? 0 : -1}
                   aria-selected={isActive}
                   data-top-tab-id={tab.id}
                   onPointerDown={(e) => handleTabPointerDown(e, tab.id)}

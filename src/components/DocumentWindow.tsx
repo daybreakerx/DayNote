@@ -664,6 +664,7 @@ export function DocumentWindow() {
                 </span>
                 {isDirty && (
                   <span
+                    role="img"
                     className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: DOC_THEME.accent }}
                     aria-label={t("doc.unsaved")}

@@ -632,8 +632,8 @@ export function AccountSettingsPanel({
                 </button>
               </div>
               <ul className="mt-1 list-disc pl-4 text-[11px] leading-relaxed">
-                {sync.preflight.warnings.map((w, idx) => (
-                  <li key={idx}>{w}</li>
+                {sync.preflight.warnings.map((w) => (
+                  <li key={w}>{w}</li>
                 ))}
               </ul>
               <div className="mt-2 flex items-center gap-2">

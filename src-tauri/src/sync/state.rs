@@ -1,7 +1,9 @@
 use std::collections::HashMap;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -111,10 +113,19 @@ impl Default for PersistedAccountConfig {
 impl PersistedAccountConfig {
     pub fn load(config_dir: &Path) -> Self {
         let path = config_dir.join(ACCOUNT_CONFIG_FILE_NAME);
-        let Ok(raw) = fs::read_to_string(path) else {
+        let Ok(raw) = fs::read_to_string(&path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        if raw.trim().is_empty() {
+            return Self::default();
+        }
+        match serde_json::from_str(&raw) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                backup_corrupt_file(&path);
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, config_dir: &Path) -> Result<(), String> {
@@ -195,9 +206,13 @@ impl SyncStateFile {
         if raw.trim().is_empty() {
             return Ok(None);
         }
-        let parsed: Self =
-            serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", crate::i18n::pick("解析 sync-state.json 失败", "Failed to parse sync-state.json")))?;
-        Ok(Some(parsed))
+        match serde_json::from_str(&raw) {
+            Ok(parsed) => Ok(Some(parsed)),
+            Err(_) => {
+                backup_corrupt_file(&path);
+                Ok(None)
+            }
+        }
     }
 
     pub fn save(&self, notes_dir: &Path) -> Result<(), String> {
@@ -224,15 +239,22 @@ pub struct SyncPreflightReport {
 }
 
 /// Heuristically detects whether `notes_dir` resides inside a third-party cloud-drive
-/// sync folder (OneDrive, Google Drive / My Drive, Dropbox, iCloud Drive).
+/// sync folder (OneDrive, Google Drive / My Drive / 我的云端硬盘, Dropbox, iCloud Drive,
+/// 坚果云 / Nutstore, 百度网盘 / Baidu Netdisk).
 pub fn detect_cloud_drive_provider(path: &Path) -> Option<&'static str> {
     let raw = path.to_string_lossy();
     for segment in raw.split(|c| c == '/' || c == '\\') {
-        let lower = segment.trim().to_ascii_lowercase();
+        let trimmed = segment.trim();
+        let lower = trimmed.to_ascii_lowercase();
         if lower == "onedrive" || lower.starts_with("onedrive -") || lower.starts_with("onedrive_") {
             return Some("OneDrive");
         }
-        if lower == "google drive" || lower == "googledrive" || lower == "my drive" {
+        if lower == "google drive"
+            || lower == "googledrive"
+            || lower == "my drive"
+            || trimmed == "我的云端硬盘"
+            || trimmed.starts_with("我的云端硬盘")
+        {
             return Some("Google Drive");
         }
         if lower == "dropbox" || lower.starts_with("dropbox ") {
@@ -240,6 +262,23 @@ pub fn detect_cloud_drive_provider(path: &Path) -> Option<&'static str> {
         }
         if lower == "iclouddrive" || lower == "icloud drive" || lower == "mobile documents" {
             return Some("iCloud Drive");
+        }
+        if trimmed.contains("坚果云")
+            || lower == "nutstore"
+            || lower.starts_with("nutstore ")
+            || lower.starts_with("nutstore_")
+            || lower.starts_with("nutstore-")
+        {
+            return Some("坚果云");
+        }
+        if trimmed.contains("百度网盘")
+            || trimmed.contains("百度云")
+            || lower == "baidunetdisk"
+            || lower == "baiduyun"
+            || lower == "baidu netdisk"
+            || lower.starts_with("baidunetdisk")
+        {
+            return Some("百度网盘");
         }
     }
     None
@@ -355,12 +394,46 @@ pub fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
         ".{name}.{}.tmp",
         &Uuid::new_v4().simple().to_string()[..8]
     ));
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    if let Err(err) = fs::rename(&tmp, target) {
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
         let _ = fs::remove_file(&tmp);
         return Err(err.to_string());
     }
-    Ok(())
+
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match fs::rename(&tmp, target) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && attempt < 2 => {
+                last_err = Some(err);
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                last_err = Some(err);
+                break;
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp);
+    Err(last_err
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "failed to rename temporary file".to_string()))
+}
+
+fn backup_corrupt_file(path: &Path) {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let backup_path = path.with_file_name(format!("{file_name}.corrupt"));
+    if fs::rename(path, &backup_path).is_err() {
+        let _ = fs::copy(path, &backup_path);
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +459,26 @@ mod tests {
             Some("Google Drive")
         );
         assert_eq!(
+            detect_cloud_drive_provider(Path::new(r"G:\我的云端硬盘\DayNote")),
+            Some("Google Drive")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new(r"D:\我的坚果云\DayNote")),
+            Some("坚果云")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new("/Users/alice/Nutstore Files/notes")),
+            Some("坚果云")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new(r"D:\百度网盘\DayNote")),
+            Some("百度网盘")
+        );
+        assert_eq!(
+            detect_cloud_drive_provider(Path::new(r"D:\BaiduNetdisk\DayNote")),
+            Some("百度网盘")
+        );
+        assert_eq!(
             detect_cloud_drive_provider(Path::new("/Users/alice/Dropbox/notes")),
             Some("Dropbox")
         );
@@ -397,6 +490,40 @@ mod tests {
             detect_cloud_drive_provider(Path::new("/home/alice/Documents/DayNote")),
             None
         );
+    }
+
+    #[test]
+    fn corrupt_sync_state_and_account_config_create_corrupt_backups() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-corrupt-state-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        let meta_dir = dir.join(".daynote");
+        fs::create_dir_all(&meta_dir).unwrap();
+
+        let sync_path = SyncStateFile::path_for(&dir);
+        fs::write(&sync_path, "{ broken sync state").unwrap();
+        let loaded_sync = SyncStateFile::load(&dir).unwrap();
+        assert!(loaded_sync.is_none());
+        let sync_backup = meta_dir.join("sync-state.json.corrupt");
+        assert!(sync_backup.is_file());
+        assert_eq!(
+            fs::read_to_string(&sync_backup).unwrap(),
+            "{ broken sync state"
+        );
+
+        let account_path = dir.join(ACCOUNT_CONFIG_FILE_NAME);
+        fs::write(&account_path, "{ broken account config").unwrap();
+        let loaded_account = PersistedAccountConfig::load(&dir);
+        assert!(loaded_account.account_id.is_none());
+        let account_backup = dir.join("cloud-account.json.corrupt");
+        assert!(account_backup.is_file());
+        assert_eq!(
+            fs::read_to_string(&account_backup).unwrap(),
+            "{ broken account config"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

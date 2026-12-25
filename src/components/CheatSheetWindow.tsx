@@ -626,7 +626,7 @@ export function CheatSheetWindow() {
                     : "border-transparent text-[#7A725A] hover:text-[#23201A]"
                 }`}
               >
-                {cat}
+                {cat === ALL_CATEGORY ? t("common.all") : cat}
               </button>
             );
           })}

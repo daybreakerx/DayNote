@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { NOTE_COLORS, NOTE_THEMES } from "../../types/note";
 import { en } from "./en";
-import { getEditorLabels, resolveLocale, translate } from "./index";
+import { getEditorLabels, getNoteColorLabel, resolveLocale, translate } from "./index";
 import { zhCN, type TranslationKey } from "./zh-CN";
 
 function extractPlaceholders(value: string): string[] {
@@ -41,5 +42,17 @@ describe("i18n dictionaries", () => {
     expect(labels.placeholder).toBe("Start writing…");
     expect(labels.foldHeadingAria).toBe("Fold section");
     expect(labels.todoFabTooltip).toBe("Add / toggle task");
+  });
+
+  it("localizes all note color labels and uses English canonical labels in NOTE_THEMES", () => {
+    const cjkPattern = /[\u4e00-\u9fff]/;
+    for (const color of NOTE_COLORS) {
+      const enLabel = getNoteColorLabel(color, "en");
+      const zhLabel = getNoteColorLabel(color, "zh-CN");
+      expect(enLabel.length).toBeGreaterThan(0);
+      expect(cjkPattern.test(enLabel)).toBe(false);
+      expect(zhLabel.length).toBeGreaterThan(0);
+      expect(NOTE_THEMES[color].label).toBe(enLabel);
+    }
   });
 });

@@ -1437,6 +1437,9 @@ fn corrupt_meta_json_recovers_from_markdown_files() {
 
     let report = store.sync_directory().unwrap();
     assert_eq!(report.added.len(), 1);
+    let corrupt_backup = dir.path().join(".daynote").join("meta.json.corrupt");
+    assert!(corrupt_backup.is_file());
+    assert_eq!(fs::read_to_string(&corrupt_backup).unwrap(), "{ broken json");
     let records = load_records(dir.path());
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].meta.title, "恢复");
