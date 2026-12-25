@@ -120,8 +120,13 @@ pub fn run() {
     let builder = tauri::Builder::default();
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+    let mut builder = builder;
+
+    // Skip single-instance lock in debug/dev builds so `pnpm tauri dev` (`start.cmd`) and CLI
+    // document testing can run side-by-side with an already-installed resident release build.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if !cfg!(debug_assertions) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let cwd_path = (!cwd.trim().is_empty()).then(|| Path::new(&cwd));
             let files = document::extract_markdown_file_args(argv.iter(), cwd_path);
             if !files.is_empty() {
@@ -137,7 +142,11 @@ pub fn run() {
                     tray::show_all_notes(app);
                 }
             }
-        }))
+        }));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
