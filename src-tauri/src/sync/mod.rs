@@ -171,6 +171,7 @@ pub struct SyncManager {
     inner: Arc<Mutex<RuntimeState>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     sync_trigger: Arc<Notify>,
+    poll_reschedule: Arc<Notify>,
     local_change_notify: Arc<Notify>,
     urgent_change_notify: Arc<Notify>,
     exiting: Arc<AtomicBool>,
@@ -186,7 +187,7 @@ impl SyncManager {
                     .app_config_dir()
                     .unwrap_or_else(|_| std::env::temp_dir().join("DayNote"))
             });
-        let config = PersistedAccountConfig::load(&config_dir);
+        let mut config = PersistedAccountConfig::load(&config_dir);
         let logged_in = config.account_id.is_some();
         let initial_last_error = if !logged_in {
             config.auth_expired_reason.clone()
@@ -207,6 +208,9 @@ impl SyncManager {
         } else {
             SyncStatusKind::Paused
         };
+        if apply_region_for_language(&mut config, initial_status, crate::i18n::current_language()) {
+            let _ = config.save(&config_dir);
+        }
 
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -249,6 +253,7 @@ impl SyncManager {
             })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_trigger: Arc::new(Notify::new()),
+            poll_reschedule: Arc::new(Notify::new()),
             local_change_notify: Arc::new(Notify::new()),
             urgent_change_notify: Arc::new(Notify::new()),
             exiting: Arc::new(AtomicBool::new(false)),
@@ -319,6 +324,7 @@ impl SyncManager {
         // 3. Main sync worker (driven by triggers + 180s healthy SSE / 30s fallback poll)
         let worker_app = app.clone();
         let trigger = Arc::clone(&self.sync_trigger);
+        let reschedule = Arc::clone(&self.poll_reschedule);
         tauri::async_runtime::spawn(async move {
             // Initial startup sync ONLY if user already opted in & logged in
             if worker_app.state::<SyncManager>().should_auto_sync() {
@@ -334,6 +340,7 @@ impl SyncManager {
                 };
                 let woke_by_poll = tokio::select! {
                     _ = trigger.notified() => false,
+                    _ = reschedule.notified() => continue,
                     _ = tokio::time::sleep(Duration::from_secs(poll_secs)) => true,
                 };
                 let mgr = worker_app.state::<SyncManager>();
@@ -877,6 +884,7 @@ impl SyncManager {
                 guard.sse_replaced_paused = false;
                 if succeeded {
                     guard.conflicts.clear();
+                    guard.consecutive_error_count = 0;
                 }
             }
         }
@@ -1088,7 +1096,7 @@ impl SyncManager {
             }
         }
 
-        let (err_to_return, should_rerun) = {
+        let (err_to_return, should_rerun, should_reschedule_error_poll) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             guard.sync_in_flight = false;
             let err_opt = match result {
@@ -1182,13 +1190,18 @@ impl SyncManager {
             let rerun = std::mem::take(&mut guard.pending_rerun)
                 && err_opt.is_none()
                 && should_schedule_sync(&guard.config, guard.status, guard.paused_for_dir_switch);
-            (err_opt, rerun)
+            let reschedule_error_poll = guard.status == SyncStatusKind::Error
+                && guard.consecutive_error_count > 0
+                && should_schedule_sync(&guard.config, guard.status, guard.paused_for_dir_switch);
+            (err_opt, rerun, reschedule_error_poll)
         };
 
         // Emit OUTSIDE self.inner mutex lock to avoid non-reentrant deadlock via snapshot().
         self.emit_changed(app);
         if should_rerun {
             self.sync_trigger.notify_one();
+        } else if should_reschedule_error_poll {
+            self.poll_reschedule.notify_one();
         }
         if let Some(err) = err_to_return {
             return Err(err);
@@ -1286,6 +1299,7 @@ impl SyncManager {
                                         let _ = state.config.save(&mgr.config_dir);
                                     }
                                     state.status = SyncStatusKind::DeletionPending;
+                                    state.consecutive_error_count = 0;
                                     state.last_error = Some(crate::i18n::pick(DELETION_PENDING_MESSAGE, "Account is in a deletion cooling-off period and cloud sync is paused. Cancel deletion on the web, then click Sync Now.").to_string());
                                 }
                                 CloudGuard::SessionRevoked => {
@@ -1674,7 +1688,7 @@ fn compute_next_poll_secs(
     base_poll
 }
 
-/// 未登录、未处于授权中且用户未手动选择过服务区时，随界面语言联动默认服务区。
+/// 未登录、未处于授权中或凭据失效待重登，且用户未手动选择过服务区时，随界面语言联动默认服务区。
 fn apply_region_for_language(
     config: &mut PersistedAccountConfig,
     status: SyncStatusKind,
@@ -1682,6 +1696,7 @@ fn apply_region_for_language(
 ) -> bool {
     if config.account_id.is_some()
         || status == SyncStatusKind::Authorizing
+        || status == SyncStatusKind::AuthExpired
         || config.region_manually_selected
     {
         return false;
@@ -2133,6 +2148,14 @@ mod tests {
         assert!(!apply_region_for_language(
             &mut cfg,
             SyncStatusKind::Authorizing,
+            ResolvedLanguage::En
+        ));
+        assert_eq!(cfg.region, CloudRegion::Cn);
+
+        // AuthExpired -> keep expired account's region for re-sign-in
+        assert!(!apply_region_for_language(
+            &mut cfg,
+            SyncStatusKind::AuthExpired,
             ResolvedLanguage::En
         ));
         assert_eq!(cfg.region, CloudRegion::Cn);

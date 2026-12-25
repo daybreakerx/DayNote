@@ -44,6 +44,37 @@ const SECONDARY_BUTTON_CLASS =
 const GHOST_BUTTON_CLASS =
   "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0";
 
+export type AutoSyncBadgeKind =
+  | "pausedDeletion"
+  | "pausedOffline"
+  | "syncing"
+  | "error"
+  | "syncedWithConflicts"
+  | "paused"
+  | "pending"
+  | "synced";
+
+export function resolveAutoSyncBadge(
+  sync: Pick<
+    SyncSnapshot,
+    "status" | "syncEnabled" | "lastSyncedAt" | "conflicts"
+  >,
+  options: {
+    isDeletionPending: boolean;
+    isExpired: boolean;
+    showSyncSpinner: boolean;
+  }
+): AutoSyncBadgeKind {
+  if (options.isDeletionPending) return "pausedDeletion";
+  if (options.isExpired) return "pausedOffline";
+  if (options.showSyncSpinner) return "syncing";
+  if (sync.status === "error") return "error";
+  if (sync.conflicts.length > 0) return "syncedWithConflicts";
+  if (!sync.syncEnabled) return "paused";
+  if (!sync.lastSyncedAt) return "pending";
+  return "synced";
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
   const gb = 1024 * 1024 * 1024;
@@ -695,40 +726,64 @@ export function AccountSettingsPanel({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[13px] font-semibold">{t("account.autoSync")}</span>
-                {isDeletionPending ? (
-                  <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    {t("account.status.pausedDeletion")}
-                  </span>
-                ) : isExpired ? (
-                  <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    {t("account.status.pausedOffline")}
-                  </span>
-                ) : showSyncSpinner ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
-                    <RefreshCw className="h-2.5 w-2.5 animate-spin" />
-                    {t("account.status.syncing")}
-                  </span>
-                ) : sync.status === "error" ? (
-                  <span className="rounded-full bg-red-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-red-600">
-                    {t("account.status.error")}
-                  </span>
-                ) : sync.conflicts.length > 0 ? (
-                  <span className="rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
-                    {t("account.status.syncedWithConflicts", { count: sync.conflicts.length })}
-                  </span>
-                ) : !sync.syncEnabled ? (
-                  <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    {t("account.status.paused")}
-                  </span>
-                ) : !sync.lastSyncedAt ? (
-                  <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                    {t("account.status.pending")}
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-emerald-600/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
-                    {t("account.status.synced")} · {formatSyncTime(sync.lastSyncedAt, t)}
-                  </span>
-                )}
+                {(() => {
+                  const badge = resolveAutoSyncBadge(sync, {
+                    isDeletionPending,
+                    isExpired,
+                    showSyncSpinner,
+                  });
+                  switch (badge) {
+                    case "pausedDeletion":
+                      return (
+                        <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
+                          {t("account.status.pausedDeletion")}
+                        </span>
+                      );
+                    case "pausedOffline":
+                      return (
+                        <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
+                          {t("account.status.pausedOffline")}
+                        </span>
+                      );
+                    case "syncing":
+                      return (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
+                          <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                          {t("account.status.syncing")}
+                        </span>
+                      );
+                    case "error":
+                      return (
+                        <span className="rounded-full bg-red-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-red-600">
+                          {t("account.status.error")}
+                        </span>
+                      );
+                    case "syncedWithConflicts":
+                      return (
+                        <span className="rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
+                          {t("account.status.syncedWithConflicts", { count: sync.conflicts.length })}
+                        </span>
+                      );
+                    case "paused":
+                      return (
+                        <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
+                          {t("account.status.paused")}
+                        </span>
+                      );
+                    case "pending":
+                      return (
+                        <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
+                          {t("account.status.pending")}
+                        </span>
+                      );
+                    case "synced":
+                      return (
+                        <span className="rounded-full bg-emerald-600/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
+                          {t("account.status.synced")} · {formatSyncTime(sync.lastSyncedAt, t)}
+                        </span>
+                      );
+                  }
+                })()}
               </div>
               <div
                 className="mt-0.5 text-[11px]"

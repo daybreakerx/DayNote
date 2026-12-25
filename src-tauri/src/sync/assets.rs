@@ -11,13 +11,15 @@ use super::state::{atomic_write_file, SyncStateFile, SyncedAssetEntry};
 
 pub const MAX_CLOUD_ASSET_BYTES: usize = 5 * 1024 * 1024;
 const ASSET_MAX_ATTEMPTS: usize = 3;
-const ASSET_RETRY_BACKOFF_SECS: [u64; 2] = [1, 2];
+const ASSET_RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
+fn retry_backoff_for_attempt_in(attempt: usize, backoff: &[Duration]) -> Option<Duration> {
+    backoff.get(attempt).copied()
+}
+
+#[cfg(test)]
 fn retry_backoff_for_attempt(attempt: usize) -> Option<Duration> {
-    ASSET_RETRY_BACKOFF_SECS
-        .get(attempt)
-        .copied()
-        .map(Duration::from_secs)
+    retry_backoff_for_attempt_in(attempt, &ASSET_RETRY_BACKOFF)
 }
 
 fn is_retryable_http_status(status: u16) -> bool {
@@ -175,6 +177,17 @@ async fn download_single_asset_with_retry(
     access_token: &str,
     sha256: &str,
 ) -> Result<Option<Vec<u8>>, String> {
+    download_single_asset_with_backoff(client, origin, access_token, sha256, &ASSET_RETRY_BACKOFF)
+        .await
+}
+
+async fn download_single_asset_with_backoff(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    sha256: &str,
+    backoff: &[Duration],
+) -> Result<Option<Vec<u8>>, String> {
     let url = format!(
         "{}/v1/assets/by-hash/{sha256}",
         origin.trim_end_matches('/')
@@ -184,7 +197,7 @@ async fn download_single_asset_with_retry(
         let resp = match client.get(&url).bearer_auth(access_token).send().await {
             Ok(resp) => resp,
             Err(e) => {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -207,7 +220,7 @@ async fn download_single_asset_with_retry(
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             if is_retryable_http_status(code) {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -218,7 +231,7 @@ async fn download_single_asset_with_retry(
         let info: DownloadUrlResponse = match resp.json().await {
             Ok(info) => info,
             Err(e) => {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -232,7 +245,7 @@ async fn download_single_asset_with_retry(
         let dl_resp = match client.get(&info.download_url).send().await {
             Ok(resp) => resp,
             Err(e) => {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -251,7 +264,7 @@ async fn download_single_asset_with_retry(
         if !dl_status.is_success() {
             let text = dl_resp.text().await.unwrap_or_default();
             if is_retryable_signed_storage_status(dl_code) {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -265,7 +278,7 @@ async fn download_single_asset_with_retry(
         match dl_resp.bytes().await {
             Ok(bytes) => return Ok(Some(bytes.to_vec())),
             Err(e) => {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -355,6 +368,29 @@ async fn upload_single_asset_with_retry(
     mime_type: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
+    upload_single_asset_with_backoff(
+        client,
+        origin,
+        access_token,
+        digest,
+        file_name,
+        mime_type,
+        bytes,
+        &ASSET_RETRY_BACKOFF,
+    )
+    .await
+}
+
+async fn upload_single_asset_with_backoff(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    digest: &str,
+    file_name: Option<&str>,
+    mime_type: &str,
+    bytes: &[u8],
+    backoff: &[Duration],
+) -> Result<(), String> {
     let presign_url = format!("{}/v1/assets/presign-upload", origin.trim_end_matches('/'));
     let mut pending_upload: Option<(String, String)> = None;
     let mut confirmed_upload_id: Option<String> = None;
@@ -375,7 +411,7 @@ async fn upload_single_asset_with_retry(
             {
                 Ok(resp) => resp,
                 Err(e) => {
-                    if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
@@ -395,7 +431,7 @@ async fn upload_single_asset_with_retry(
             if !status.is_success() {
                 let text = presign_resp.text().await.unwrap_or_default();
                 if is_retryable_http_status(code) {
-                    if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
@@ -409,7 +445,7 @@ async fn upload_single_asset_with_retry(
             let presign: PresignUploadResponse = match presign_resp.json().await {
                 Ok(parsed) => parsed,
                 Err(e) => {
-                    if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
@@ -444,7 +480,7 @@ async fn upload_single_asset_with_retry(
         {
             Ok(resp) => resp,
             Err(e) => {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -470,7 +506,7 @@ async fn upload_single_asset_with_retry(
                 // Signed upload URL expired; request a fresh presign URL on next attempt.
                 pending_upload = None;
             }
-            if let Some(delay) = retry_backoff_for_attempt(attempt) {
+            if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                 tokio::time::sleep(delay).await;
                 continue;
             }
@@ -498,7 +534,7 @@ async fn upload_single_asset_with_retry(
         {
             Ok(resp) => resp,
             Err(e) => {
-                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                     tokio::time::sleep(delay).await;
                     continue;
                 }
@@ -520,7 +556,7 @@ async fn upload_single_asset_with_retry(
         }
         let text = confirm_resp.text().await.unwrap_or_default();
         if is_retryable_http_status(code) {
-            if let Some(delay) = retry_backoff_for_attempt(attempt) {
+            if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                 tokio::time::sleep(delay).await;
                 continue;
             }
@@ -585,5 +621,192 @@ mod tests {
             r#"{"error":{"code":"STORAGE_QUOTA_EXCEEDED"}}"#,
         );
         assert!(err_403.starts_with("HTTP_403:"));
+    }
+
+    async fn spawn_mock_http_server(
+        responses: Vec<(&'static str, String)>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = std::sync::Arc::clone(&seen);
+
+        let handle = tokio::spawn(async move {
+            for (status_line, body) in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or_default().to_string();
+                seen_clone.lock().unwrap().push(first_line);
+
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        (format!("http://{addr}"), seen, handle)
+    }
+
+    #[tokio::test]
+    async fn download_by_hash_403_fails_fast_with_http_prefix_and_no_retry() {
+        let body = r#"{"error":{"code":"ACCOUNT_DELETION_PENDING"}}"#.to_string();
+        let (origin, seen, server) = spawn_mock_http_server(vec![("403 Forbidden", body)]).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fast_backoff = [Duration::from_millis(1), Duration::from_millis(1)];
+
+        let err = download_single_asset_with_backoff(&client, &origin, "tok", "abc", &fast_backoff)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+
+        assert!(err.starts_with("HTTP_403:"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn download_signed_url_403_refreshes_by_hash_and_succeeds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = std::sync::Arc::clone(&seen);
+        let origin_for_srv = origin.clone();
+
+        let server = tokio::spawn(async move {
+            let responses = vec![
+                (
+                    "200 OK",
+                    format!(r#"{{"downloadUrl":"{origin_for_srv}/r2/expired"}}"#),
+                ),
+                ("403 Forbidden", "Signature expired".to_string()),
+                (
+                    "200 OK",
+                    format!(r#"{{"downloadUrl":"{origin_for_srv}/r2/fresh"}}"#),
+                ),
+                ("200 OK", "PNGDATA".to_string()),
+            ];
+            for (status_line, body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let first_line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                seen_clone.lock().unwrap().push(first_line);
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fast_backoff = [Duration::from_millis(1), Duration::from_millis(1)];
+        let bytes = download_single_asset_with_backoff(&client, &origin, "tok", "abc", &fast_backoff)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(bytes.as_deref(), Some(b"PNGDATA".as_slice()));
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        assert!(reqs[0].starts_with("GET /v1/assets/by-hash/abc "));
+        assert!(reqs[1].starts_with("GET /r2/expired "));
+        assert!(reqs[2].starts_with("GET /v1/assets/by-hash/abc "));
+        assert!(reqs[3].starts_with("GET /r2/fresh "));
+    }
+
+    #[tokio::test]
+    async fn upload_put_403_re_presigns_and_confirm_403_fails_fast() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = std::sync::Arc::clone(&seen);
+        let origin_for_srv = origin.clone();
+
+        let server = tokio::spawn(async move {
+            let responses = vec![
+                (
+                    "200 OK",
+                    format!(r#"{{"exists":false,"uploadId":"up1","uploadUrl":"{origin_for_srv}/put/1"}}"#),
+                ),
+                ("403 Forbidden", "Expired presigned PUT".to_string()),
+                (
+                    "200 OK",
+                    format!(r#"{{"exists":false,"uploadId":"up2","uploadUrl":"{origin_for_srv}/put/2"}}"#),
+                ),
+                ("200 OK", String::new()),
+                (
+                    "403 Forbidden",
+                    r#"{"error":{"code":"STORAGE_QUOTA_EXCEEDED"}}"#.to_string(),
+                ),
+            ];
+            for (status_line, body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let first_line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                seen_clone.lock().unwrap().push(first_line);
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fast_backoff = [Duration::from_millis(1), Duration::from_millis(1)];
+        let err = upload_single_asset_with_backoff(
+            &client,
+            &origin,
+            "tok",
+            "deadbeef",
+            Some("a.png"),
+            "image/png",
+            b"img",
+            &fast_backoff,
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+
+        assert!(err.starts_with("HTTP_403:"));
+        assert!(err.contains("STORAGE_QUOTA_EXCEEDED"));
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 5);
+        assert!(reqs[0].starts_with("POST /v1/assets/presign-upload "));
+        assert!(reqs[1].starts_with("PUT /put/1 "));
+        assert!(reqs[2].starts_with("POST /v1/assets/presign-upload "));
+        assert!(reqs[3].starts_with("PUT /put/2 "));
+        assert!(reqs[4].starts_with("POST /v1/assets/up2/confirm "));
     }
 }
