@@ -1369,21 +1369,33 @@ pub fn ensure_dock_handle_topmost(app: &AppHandle, key: &str) {
     });
 }
 
+fn show_window_no_activate_sync(window: &WebviewWindow) {
+    // Apply WS_EX_TOOLWINDOW before showing so the window never flashes a taskbar button,
+    // then reveal directly via Win32 `SW_SHOWNOACTIVATE` rather than `tao`'s `window.show()`,
+    // which calls `ShowWindow(SW_SHOW)` (stealing focus) and overwrites `GWL_EXSTYLE`.
+    apply_tool_window_style_sync(window);
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            if !hwnd.0.is_null() && IsWindow(hwnd.0) != 0 {
+                ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+                return;
+            }
+        }
+    }
+    let _ = window.show();
+    apply_tool_window_style_sync(window);
+}
+
 pub fn show_window_no_activate(window: &WebviewWindow) {
-    // Run `show()` + tool-window style enforcement atomically on the main UI thread so `tao`'s
-    // `WindowFlags::apply_diff` inside `show()` never leaves `WS_EX_APPWINDOW` exposed between
-    // queued messages before `WS_EX_TOOLWINDOW` and `ITaskbarList::DeleteTab` are applied.
     let win = window.clone();
     if window
         .app_handle()
         .run_on_main_thread(move || {
-            let _ = win.show();
-            apply_tool_window_style_sync(&win);
+            show_window_no_activate_sync(&win);
         })
         .is_err()
     {
-        let _ = window.show();
-        apply_tool_window_style_sync(window);
+        show_window_no_activate_sync(window);
     }
 }
 

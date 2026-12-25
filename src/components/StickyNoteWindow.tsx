@@ -3095,40 +3095,34 @@ export function StickyNoteWindow({
               const overflowVisualOpen =
                 overflowOpen || collapsedPopupKind === "overflow-tabs";
               return (
-                <Tooltip
-                  content={t("note.moreTabsCount", { count: tabs.length })}
-                  disabled={!collapsed || overflowVisualOpen}
-                  wrapperClassName="self-center"
+                <button
+                  ref={overflowButtonRef}
+                  type="button"
+                  aria-label={t("note.moreTabsCount", { count: tabs.length })}
+                  aria-expanded={overflowVisualOpen}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onPointerEnter={handleOverflowPointerEnter}
+                  onPointerMove={handleOverflowPointerMove}
+                  onPointerLeave={handleOverflowPointerLeave}
+                  onClick={handleOverflowButtonClick}
+                  className={`inline-flex h-6 shrink-0 items-center gap-[3px] self-center rounded-[7px] pl-[7px] pr-[6px] font-mono text-[11px] font-semibold transition-colors ${
+                    overflowVisualOpen
+                      ? ""
+                      : theme.isDark
+                        ? "bg-white/[0.09] hover:bg-white/[0.15]"
+                        : "bg-black/[0.055] hover:bg-black/[0.09]"
+                  }`}
+                  style={{
+                    backgroundColor: overflowVisualOpen
+                      ? activeBtnBg
+                      : undefined,
+                    color: overflowVisualOpen ? theme.text : theme.muted,
+                  }}
                 >
-                  <button
-                    ref={overflowButtonRef}
-                    type="button"
-                    aria-label={t("note.moreTabsCount", { count: tabs.length })}
-                    aria-expanded={overflowVisualOpen}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onPointerEnter={handleOverflowPointerEnter}
-                    onPointerMove={handleOverflowPointerMove}
-                    onPointerLeave={handleOverflowPointerLeave}
-                    onClick={handleOverflowButtonClick}
-                    className={`inline-flex h-6 shrink-0 items-center gap-[3px] self-center rounded-[7px] pl-[7px] pr-[6px] font-mono text-[11px] font-semibold transition-colors ${
-                      overflowVisualOpen
-                        ? ""
-                        : theme.isDark
-                          ? "bg-white/[0.09] hover:bg-white/[0.15]"
-                          : "bg-black/[0.055] hover:bg-black/[0.09]"
-                    }`}
-                    style={{
-                      backgroundColor: overflowVisualOpen
-                        ? activeBtnBg
-                        : undefined,
-                      color: overflowVisualOpen ? theme.text : theme.muted,
-                    }}
-                  >
-                    <span>+{overflowTabs.length}</span>
-                    <ChevronDown className="h-3 w-3 stroke-[2.2]" />
-                  </button>
-                </Tooltip>
+                  <span>+{overflowTabs.length}</span>
+                  <ChevronDown className="h-3 w-3 stroke-[2.2]" />
+                </button>
               );
             })()}
 
