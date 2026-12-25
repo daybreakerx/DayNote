@@ -470,6 +470,14 @@ export function StickyNoteWindow({
     }
   }, []);
 
+  const updateCollapsedPopupKind = useCallback(
+    (next: NotePopupKind | null) => {
+      collapsedPopupKindRef.current = next;
+      setCollapsedPopupKind(next);
+    },
+    []
+  );
+
   const hideCollapsedOverflowPopup = useCallback(
     (withCooldown = false) => {
       clearCollapsedOverflowCloseTimer();
@@ -481,11 +489,11 @@ export function StickyNoteWindow({
       collapsedOverflowModeRef.current = "closed";
       collapsedOverflowHoveredRef.current = false;
       if (collapsedPopupKindRef.current === "overflow-tabs") {
-        setCollapsedPopupKind(null);
+        updateCollapsedPopupKind(null);
         fireAndForget(notePopupBridge.hide());
       }
     },
-    [clearCollapsedOverflowCloseTimer]
+    [clearCollapsedOverflowCloseTimer, updateCollapsedPopupKind]
   );
 
   const scheduleCollapsedOverflowClose = useCallback(
@@ -509,11 +517,20 @@ export function StickyNoteWindow({
       const btnEl = overflowButtonRef.current;
       if (!btnEl || overflowTabs.length === 0) return;
       clearCollapsedOverflowCloseTimer();
+      if (syncAlertOpenTimerRef.current) {
+        clearTimeout(syncAlertOpenTimerRef.current);
+        syncAlertOpenTimerRef.current = null;
+      }
+      if (syncAlertCloseTimerRef.current) {
+        clearTimeout(syncAlertCloseTimerRef.current);
+        syncAlertCloseTimerRef.current = null;
+      }
+      syncAlertPopupHoveredRef.current = false;
       const rect = btnEl.getBoundingClientRect();
       const estHeight = Math.min(296, 86 + overflowTabs.length * 30);
       collapsedOverflowModeRef.current = focus ? "pinned" : "hover";
       collapsedOverflowOpenedAtRef.current = Date.now();
-      setCollapsedPopupKind("overflow-tabs");
+      updateCollapsedPopupKind("overflow-tabs");
       fireAndForget(
         notePopupBridge.show({
           kind: "overflow-tabs",
@@ -537,7 +554,12 @@ export function StickyNoteWindow({
         })
       );
     },
-    [clearCollapsedOverflowCloseTimer, note.meta.color, overflowTabs]
+    [
+      clearCollapsedOverflowCloseTimer,
+      note.meta.color,
+      overflowTabs,
+      updateCollapsedPopupKind,
+    ]
   );
   showCollapsedOverflowPopupRef.current = showCollapsedOverflowPopup;
 
@@ -1820,11 +1842,11 @@ export function StickyNoteWindow({
       clearSyncAlertTimers();
       setSyncAlertOpen(false);
       if (collapsedPopupKindRef.current === "sync-alert") {
-        setCollapsedPopupKind(null);
+        updateCollapsedPopupKind(null);
         fireAndForget(notePopupBridge.hide());
       }
     }
-  }, [clearSyncAlertTimers, syncAlert]);
+  }, [clearSyncAlertTimers, syncAlert, updateCollapsedPopupKind]);
 
   useEffect(() => {
     if (!syncAlertOpen) return;
@@ -1871,7 +1893,7 @@ export function StickyNoteWindow({
           collapsedOverflowModeRef.current = "closed";
           collapsedOverflowHoveredRef.current = false;
           clearCollapsedOverflowCloseTimer();
-          setCollapsedPopupKind(null);
+          updateCollapsedPopupKind(null);
         })
         .then((fn) => {
           if (active) unsubClosed = fn;
@@ -1884,7 +1906,11 @@ export function StickyNoteWindow({
       unsubAction?.();
       unsubClosed?.();
     };
-  }, [clearCollapsedOverflowCloseTimer, effectiveWindowLabel]);
+  }, [
+    clearCollapsedOverflowCloseTimer,
+    effectiveWindowLabel,
+    updateCollapsedPopupKind,
+  ]);
 
   // Hold docked window open while popover menu, overflow dropdown, sync alert, or title editing is active
   useEffect(() => {
@@ -2086,6 +2112,7 @@ export function StickyNoteWindow({
           if (dist < TAB_DRAG_THRESHOLD_PX) return;
           started = true;
           closeOverflow(false);
+          hideCollapsedOverflowPopup(false);
           setMenuOpen(false);
           resetDeleteConfirm();
           try {
@@ -2182,6 +2209,7 @@ export function StickyNoteWindow({
       flushContentSave,
       handleDetachTab,
       handleSwitchTab,
+      hideCollapsedOverflowPopup,
       resetDeleteConfirm,
     ]
   );
@@ -2208,6 +2236,12 @@ export function StickyNoteWindow({
       ) {
         closeOverflow(false);
       }
+      if (
+        collapsedPopupKindRef.current === "overflow-tabs" &&
+        !overflowButtonRef.current?.contains(target)
+      ) {
+        hideCollapsedOverflowPopup(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -2222,6 +2256,7 @@ export function StickyNoteWindow({
           e.preventDefault();
           setMenuOpen(false);
           closeOverflow(false);
+          hideCollapsedOverflowPopup(false);
           resetDeleteConfirm();
           beginTitleEdit();
         }
@@ -2230,6 +2265,10 @@ export function StickyNoteWindow({
       if (e.key !== "Escape") return;
       if (overflowOpen) {
         closeOverflow(false);
+        return;
+      }
+      if (collapsedPopupKindRef.current === "overflow-tabs") {
+        hideCollapsedOverflowPopup(true);
         return;
       }
       if (menuOpen) {
@@ -2255,6 +2294,7 @@ export function StickyNoteWindow({
     dockVisualState,
     editingTitle,
     effectiveWindowLabel,
+    hideCollapsedOverflowPopup,
     menuOpen,
     overflowOpen,
     resetDeleteConfirm,
@@ -2372,7 +2412,7 @@ export function StickyNoteWindow({
     closeOverflow(false);
     hideCollapsedOverflowPopup(false);
     if (collapsedPopupKindRef.current !== null) {
-      setCollapsedPopupKind(null);
+      updateCollapsedPopupKind(null);
       fireAndForget(notePopupBridge.hide());
     }
     resetDeleteConfirm();
@@ -2578,7 +2618,7 @@ export function StickyNoteWindow({
       clearSyncAlertTimers();
       setSyncAlertOpen(false);
       if (collapsedPopupKindRef.current === "sync-alert") {
-        setCollapsedPopupKind(null);
+        updateCollapsedPopupKind(null);
         fireAndForget(notePopupBridge.hide());
       }
       if (action === "open_account") {
@@ -2587,7 +2627,7 @@ export function StickyNoteWindow({
         fireAndForget(syncBridge.syncNow());
       }
     },
-    [clearSyncAlertTimers]
+    [clearSyncAlertTimers, updateCollapsedPopupKind]
   );
 
   const handleSyncAlertDismiss = useCallback(
@@ -2595,7 +2635,7 @@ export function StickyNoteWindow({
       clearSyncAlertTimers();
       setSyncAlertOpen(false);
       if (collapsedPopupKindRef.current === "sync-alert") {
-        setCollapsedPopupKind(null);
+        updateCollapsedPopupKind(null);
         fireAndForget(notePopupBridge.hide());
       }
       fireAndForget(
@@ -2604,7 +2644,7 @@ export function StickyNoteWindow({
         })
       );
     },
-    [clearSyncAlertTimers]
+    [clearSyncAlertTimers, updateCollapsedPopupKind]
   );
 
   const openSyncAlert = useCallback(
@@ -2614,8 +2654,12 @@ export function StickyNoteWindow({
       if (collapsedRef.current && isTauriRuntime()) {
         const dotEl = syncAlertDotRef.current;
         if (!dotEl) return;
+        clearCollapsedOverflowCloseTimer();
+        hoverIntentRef.current?.cancel();
+        collapsedOverflowModeRef.current = "closed";
+        collapsedOverflowHoveredRef.current = false;
         const rect = dotEl.getBoundingClientRect();
-        setCollapsedPopupKind("sync-alert");
+        updateCollapsedPopupKind("sync-alert");
         fireAndForget(
           notePopupBridge.show({
             kind: "sync-alert",
@@ -2643,7 +2687,13 @@ export function StickyNoteWindow({
         setSyncAlertOpen(true);
       }
     },
-    [clearSyncAlertTimers, note.meta.color, syncAlert]
+    [
+      clearCollapsedOverflowCloseTimer,
+      clearSyncAlertTimers,
+      note.meta.color,
+      syncAlert,
+      updateCollapsedPopupKind,
+    ]
   );
 
   const scheduleSyncAlertClose = useCallback(() => {
@@ -2655,14 +2705,14 @@ export function StickyNoteWindow({
           !syncAlertPopupHoveredRef.current &&
           collapsedPopupKindRef.current === "sync-alert"
         ) {
-          setCollapsedPopupKind(null);
+          updateCollapsedPopupKind(null);
           fireAndForget(notePopupBridge.hide());
         }
       } else {
         setSyncAlertOpen(false);
       }
     }, 220);
-  }, [clearSyncAlertTimers]);
+  }, [clearSyncAlertTimers, updateCollapsedPopupKind]);
 
   const handleSyncAlertDotEnter = useCallback(() => {
     if (!syncAlert) return;
@@ -2688,7 +2738,7 @@ export function StickyNoteWindow({
       clearSyncAlertTimers();
       if (collapsedRef.current && isTauriRuntime()) {
         if (collapsedPopupKindRef.current === "sync-alert") {
-          setCollapsedPopupKind(null);
+          updateCollapsedPopupKind(null);
           fireAndForget(notePopupBridge.hide());
         } else {
           openSyncAlert(true);
@@ -2704,7 +2754,7 @@ export function StickyNoteWindow({
         });
       }
     },
-    [clearSyncAlertTimers, openSyncAlert, syncAlert]
+    [clearSyncAlertTimers, openSyncAlert, syncAlert, updateCollapsedPopupKind]
   );
 
   popupActionHandlersRef.current = (action: NotePopupAction) => {
@@ -3321,14 +3371,14 @@ export function StickyNoteWindow({
                 setSyncAlertOpen(false);
                 if (collapsed && isTauriRuntime()) {
                   if (collapsedPopupKind === "more-menu") {
-                    setCollapsedPopupKind(null);
+                    updateCollapsedPopupKind(null);
                     fireAndForget(notePopupBridge.hide());
                   } else {
                     const btnEl = moreButtonRef.current;
                     if (btnEl) {
                       const rect = btnEl.getBoundingClientRect();
                       const estHeight = isMultiTab ? 282 : 226;
-                      setCollapsedPopupKind("more-menu");
+                      updateCollapsedPopupKind("more-menu");
                       fireAndForget(
                         notePopupBridge.show({
                           kind: "more-menu",

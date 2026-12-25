@@ -116,7 +116,7 @@ export function shouldStackAccountMeta(
   expiryWidth: number,
   containerWidth: number
 ): boolean {
-  if (containerWidth <= 0) return false;
+  if (containerWidth <= 0 || emailWidth <= 0 || expiryWidth <= 0) return false;
   return emailWidth + sepWidth + expiryWidth > containerWidth;
 }
 
@@ -206,9 +206,9 @@ function AccountMetaSubtitle({
           <div className="break-words">{expiryText}</div>
         </>
       ) : (
-        <div>
+        <div className="whitespace-nowrap">
           <span className="whitespace-nowrap">{emailText}</span>
-          <span>{" · "}</span>
+          <span className="whitespace-pre">{" · "}</span>
           <span className="whitespace-nowrap">{expiryText}</span>
         </div>
       )}

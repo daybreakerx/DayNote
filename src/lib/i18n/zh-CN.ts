@@ -254,7 +254,6 @@ export const zhCN = {
   "account.cancelDeletionWeb": "前往网页端撤销注销",
   "account.exportData": "导出数据",
   "account.recheckAfterCancel": "已撤销？重新检查",
-  "account.regionPrefix": "服务区：{{region}}",
   "account.expiredAt": "已于 {{date}} 到期",
   "account.validUntil": "有效期至 {{date}}",
   "account.manageTooltip": "管理账号 / 修改头像与安全设置",

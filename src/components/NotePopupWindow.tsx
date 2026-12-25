@@ -94,7 +94,9 @@ export function NotePopupWindow() {
     const syncHeight = () => {
       const node = contentRef.current;
       if (!node) return;
-      const measuredHeight = Math.ceil(node.scrollHeight) + 2;
+      const measuredHeight =
+        Math.ceil(Math.max(node.scrollHeight, node.getBoundingClientRect().height)) +
+        2;
       if (
         lastRequestedHeightRef.current !== null &&
         Math.abs(measuredHeight - lastRequestedHeightRef.current) < 1
@@ -458,7 +460,9 @@ export function NotePopupWindow() {
           color: theme.text,
         }}
       >
-        <div ref={contentRef}>{renderContent()}</div>
+        <div ref={contentRef} className="shrink-0">
+          {renderContent()}
+        </div>
       </div>
     </Win10FrameWrapper>
   );

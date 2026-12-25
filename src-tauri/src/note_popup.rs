@@ -411,8 +411,9 @@ pub fn show_note_popup_blocking(
             .inner
             .lock()
             .ok()
-            .map(|mut g| {
+            .and_then(|mut g| {
                 let prev = g.owner_label.clone();
+                let prev_kind = g.kind.clone();
                 g.owner_label = Some(owner_label.clone());
                 g.kind = Some(request.kind.clone());
                 g.focus_mode = request.focus;
@@ -432,18 +433,27 @@ pub fn show_note_popup_blocking(
                     card_h,
                     active_show_gen: show_gen,
                 });
-                prev
-            })
-            .flatten();
+                prev.map(|owner| (owner, prev_kind))
+            });
         (show_gen, prev_owner)
     };
 
-    if let Some(dock) = app.try_state::<DockManager>() {
-        if let Some(prev) = prev_owner {
-            if prev != owner_label {
+    if let Some((prev, prev_kind)) = prev_owner {
+        if prev != owner_label {
+            if let Some(dock) = app.try_state::<DockManager>() {
                 dock.notify_activity(&prev, false, Some(false), None);
             }
+            let _ = app.emit_to(
+                &prev,
+                NOTE_POPUP_CLOSED_EVENT,
+                &NotePopupClosedPayload {
+                    owner_label: prev.clone(),
+                    kind: prev_kind,
+                },
+            );
         }
+    }
+    if let Some(dock) = app.try_state::<DockManager>() {
         dock.notify_activity(&owner_label, false, Some(true), None);
     }
 
@@ -481,18 +491,17 @@ pub fn resize_note_popup(app: &AppHandle, height: f64) {
     let Some(mgr) = app.try_state::<NotePopupManager>() else {
         return;
     };
-    let Some((show_gen, win_w, win_h, pos_x, pos_y)) = mgr.apply_resize(height) else {
+    let Some((show_gen, _, _, _, _)) = mgr.apply_resize(height) else {
         return;
     };
     let main_app = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let is_current = main_app
+        let Some((win_w, win_h, pos_x, pos_y)) = main_app
             .try_state::<NotePopupManager>()
-            .map(|m| m.is_show_gen_current(show_gen))
-            .unwrap_or(false);
-        if !is_current {
+            .and_then(|m| m.current_geometry_for_show(show_gen))
+        else {
             return;
-        }
+        };
         let Some(popup) = main_app.get_webview_window(NOTE_POPUP_LABEL) else {
             return;
         };
@@ -698,5 +707,49 @@ mod tests {
     fn apply_resize_returns_none_without_active_owner() {
         let mgr = NotePopupManager::new();
         assert!(mgr.apply_resize(180.0).is_none());
+    }
+
+    #[test]
+    fn apply_resize_clamps_height_rejects_non_finite_and_invalidates_stale_gen() {
+        let mgr = NotePopupManager::new();
+        let show_gen = mgr.next_show_gen();
+        let work = RectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            g.owner_label = Some("note-1".to_string());
+            g.kind = Some("more-menu".to_string());
+            g.layout = Some(PopupLayoutContext {
+                owner_inner_x: 100,
+                owner_inner_y: 100,
+                owner_inner_h: 44,
+                anchor_x: 10.0,
+                anchor_width: 24.0,
+                align: "start".to_string(),
+                work_rect: work,
+                scale: 1.0,
+                pad: 0.0,
+                card_w: 214.0,
+                card_h: 226.0,
+                active_show_gen: show_gen,
+            });
+        }
+
+        assert!(mgr.apply_resize(f64::NAN).is_none());
+        assert!(mgr.apply_resize(f64::INFINITY).is_none());
+
+        let min_clamped = mgr.apply_resize(12.0).unwrap();
+        assert_eq!(min_clamped.2, 40.0);
+
+        let max_clamped = mgr.apply_resize(999.0).unwrap();
+        assert_eq!(max_clamped.2, 420.0);
+
+        // Advancing show_gen invalidates prior main-thread closures.
+        let _next_gen = mgr.next_show_gen();
+        assert!(mgr.current_geometry_for_show(show_gen).is_none());
     }
 }

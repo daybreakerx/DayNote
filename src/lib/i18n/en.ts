@@ -256,7 +256,6 @@ export const en: Record<TranslationKey, string> = {
   "account.cancelDeletionWeb": "Cancel deletion on web",
   "account.exportData": "Export data",
   "account.recheckAfterCancel": "Cancelled? Recheck",
-  "account.regionPrefix": "Region: {{region}}",
   "account.expiredAt": "Expired on {{date}}",
   "account.validUntil": "Valid until {{date}}",
   "account.manageTooltip": "Manage account, avatar & security settings",

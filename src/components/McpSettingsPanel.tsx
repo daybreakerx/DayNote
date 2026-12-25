@@ -1,5 +1,5 @@
 import { BookOpen, Check, Copy, ExternalLink, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n } from "../lib/i18n";
 import { NOTE_THEMES, type Note } from "../types/note";
@@ -50,8 +50,18 @@ export function McpSettingsPanel({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<VisibilityFilter>("all");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toggleBusy, setToggleBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -109,7 +119,11 @@ export function McpSettingsPanel({
   const handleCopy = (key: string, value: string) => {
     void navigator.clipboard?.writeText(value).catch(() => {});
     setCopiedKey(key);
-    setTimeout(() => {
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
       setCopiedKey((prev) => (prev === key ? null : prev));
     }, 1500);
   };
