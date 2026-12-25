@@ -295,6 +295,31 @@ extern "system" {
         n_show_cmd: i32,
     ) -> usize;
     fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
+    fn SHChangeNotify(w_event_id: i32, u_flags: u32, dw_item1: *const core::ffi::c_void, dw_item2: *const core::ffi::c_void);
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegCreateKeyExW(
+        h_key: isize,
+        lp_sub_key: *const u16,
+        reserved: u32,
+        lp_class: *mut u16,
+        dw_options: u32,
+        sam_desired: u32,
+        lp_security_attributes: *const core::ffi::c_void,
+        phk_result: *mut isize,
+        lpdw_disposition: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(
+        h_key: isize,
+        lp_value_name: *const u16,
+        reserved: u32,
+        dw_type: u32,
+        lp_data: *const u8,
+        cb_data: u32,
+    ) -> i32;
+    fn RegCloseKey(h_key: isize) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -1311,6 +1336,137 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
 
 pub fn open_path(path: &Path) -> Result<(), String> {
     shell_open(&path_to_wide_null(path))
+}
+
+pub fn reveal_file_in_folder(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let display = path.to_string_lossy();
+    let stripped = display.strip_prefix(r"\\?\").unwrap_or(&display);
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{stripped}\""))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn open_system_default_apps_settings() -> Result<(), String> {
+    shell_open(&to_wide_null("ms-settings:defaultapps"))
+}
+
+const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+const KEY_SET_VALUE: u32 = 0x0002;
+const KEY_CREATE_SUB_KEY: u32 = 0x0004;
+const REG_SZ: u32 = 1;
+const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+const SHCNF_IDLIST: u32 = 0x0000;
+
+fn reg_set_hkcu_sz(sub_key: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+    let sub_key_w = to_wide_null(sub_key);
+    let mut hkey: isize = 0;
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub_key_w.as_ptr(),
+            0,
+            ptr::null_mut(),
+            0,
+            KEY_SET_VALUE | KEY_CREATE_SUB_KEY,
+            ptr::null(),
+            &mut hkey,
+            ptr::null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(format!("RegCreateKeyExW({sub_key}) failed with code {status}"));
+    }
+
+    let val_name_w = value_name.map(to_wide_null);
+    let data_w = to_wide_null(data);
+    let byte_len = (data_w.len() * std::mem::size_of::<u16>()) as u32;
+    let set_status = unsafe {
+        RegSetValueExW(
+            hkey,
+            val_name_w.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
+            0,
+            REG_SZ,
+            data_w.as_ptr() as *const u8,
+            byte_len,
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if set_status != ERROR_SUCCESS {
+        return Err(format!("RegSetValueExW({sub_key}) failed with code {set_status}"));
+    }
+    Ok(())
+}
+
+/// Registers DayNote as a per-user candidate Markdown handler under `HKCU\Software\Classes`
+/// and `HKCU\Software\RegisteredApplications` (skipped on MSIX where AppxManifest handles it).
+pub fn register_markdown_file_association() -> Result<bool, String> {
+    if cfg!(debug_assertions) {
+        return Ok(false);
+    }
+    if is_packaged_msix() {
+        return Ok(true);
+    }
+    let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_raw = exe_path.to_string_lossy();
+    let exe = exe_raw.strip_prefix(r"\\?\").unwrap_or(&exe_raw);
+    let prog_id = "DayNote.Markdown";
+
+    reg_set_hkcu_sz(
+        &format!(r"Software\Classes\{prog_id}"),
+        None,
+        "Markdown Document",
+    )?;
+    reg_set_hkcu_sz(
+        &format!(r"Software\Classes\{prog_id}\DefaultIcon"),
+        None,
+        &format!("\"{exe}\",0"),
+    )?;
+    reg_set_hkcu_sz(
+        &format!(r"Software\Classes\{prog_id}\shell\open\command"),
+        None,
+        &format!("\"{exe}\" \"%1\""),
+    )?;
+
+    for ext in [".md", ".markdown"] {
+        reg_set_hkcu_sz(
+            &format!(r"Software\Classes\{ext}\OpenWithProgids"),
+            Some(prog_id),
+            "",
+        )?;
+    }
+
+    reg_set_hkcu_sz(
+        r"Software\DayNote\Capabilities",
+        Some("ApplicationName"),
+        "DayNote",
+    )?;
+    reg_set_hkcu_sz(
+        r"Software\DayNote\Capabilities",
+        Some("ApplicationDescription"),
+        "DayNote Markdown Editor & Sticky Notes",
+    )?;
+    for ext in [".md", ".markdown"] {
+        reg_set_hkcu_sz(
+            r"Software\DayNote\Capabilities\FileAssociations",
+            Some(ext),
+            prog_id,
+        )?;
+    }
+    reg_set_hkcu_sz(
+        r"Software\RegisteredApplications",
+        Some("DayNote"),
+        r"Software\DayNote\Capabilities",
+    )?;
+
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, ptr::null(), ptr::null());
+    }
+    Ok(true)
 }
 
 /// Detects whether the current process is running inside an MSIX package by querying

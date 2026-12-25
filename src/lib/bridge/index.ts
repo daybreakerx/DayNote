@@ -35,13 +35,16 @@ import {
   type ShortcutAction,
   type ShortcutCheckResult,
   type ShortcutConfig,
+  type TrashAssetsResult,
   type TrayNoteStatus,
   type TrayNoteSummary,
   type TraySnapshot,
+  type UnreferencedAssetsScan,
 } from "../../types/settings";
 import type { UpdateStatusPayload } from "../../types/updater";
 
 export { isWin10CssFrame } from "../windowFrame";
+export { documentBridge } from "./documentBridge";
 
 export interface WindowBootstrapPayload {
   windowLabel: string;
@@ -1176,6 +1179,45 @@ export const settingsBridge = {
   async openSystemStartupSettings(): Promise<void> {
     if (isTauriRuntime()) {
       await invoke<void>("open_system_startup_settings");
+    }
+  },
+
+  async openSystemDefaultAppsSettings(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("open_system_default_apps_settings");
+    }
+  },
+
+  async scanUnreferencedAssets(): Promise<UnreferencedAssetsScan> {
+    if (isTauriRuntime()) {
+      return invoke<UnreferencedAssetsScan>("scan_unreferenced_assets");
+    }
+    return {
+      items: [],
+      totalBytes: 0,
+      scannedMarkdownCount: loadMockNotes().length,
+      skippedRecentCount: 0,
+    };
+  },
+
+  async trashUnreferencedAssets(relPaths: string[]): Promise<TrashAssetsResult> {
+    if (isTauriRuntime()) {
+      return invoke<TrashAssetsResult>("trash_unreferenced_assets", { relPaths });
+    }
+    for (const rel of relPaths) {
+      mockImageStore.delete(rel);
+      imageDataUrlCache.delete(rel);
+    }
+    return {
+      deletedCount: relPaths.length,
+      freedBytes: 0,
+      failed: [],
+    };
+  },
+
+  async revealAssetInFolder(relPath: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("reveal_asset_in_folder", { relPath });
     }
   },
 

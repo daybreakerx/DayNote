@@ -1,6 +1,7 @@
 mod cheatsheet;
 mod commands;
 mod dock;
+mod document;
 mod i18n;
 mod platform;
 mod settings;
@@ -11,6 +12,7 @@ mod utility_reveal;
 mod watcher;
 mod windows;
 
+use std::path::Path;
 use std::sync::Mutex;
 
 use daynote_core::NoteStore;
@@ -18,8 +20,82 @@ use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::commands::AppState;
 use crate::dock::DockManager;
+use crate::document::DocumentManager;
 use crate::settings::ShortcutAction;
 use crate::windows::{restore_visible_windows, WindowRegistry};
+
+/// Tracks whether the sticky-note resident subsystem (tray, shortcuts, note windows, sync, watcher)
+/// has been initialized. Cold-launching DayNote with `.md` file arguments stays in lightweight
+/// document-only mode until either all document windows close (clean exit) or DayNote is launched
+/// normally without file arguments (promoting seamlessly into sticky-note mode).
+pub(crate) struct StickySubsystemState {
+    started: Mutex<bool>,
+}
+
+impl StickySubsystemState {
+    fn new() -> Self {
+        Self {
+            started: Mutex::new(false),
+        }
+    }
+
+    pub(crate) fn is_started(&self) -> bool {
+        self.started.lock().map(|g| *g).unwrap_or(false)
+    }
+}
+
+/// Ensures the sticky-note resident subsystem is started (idempotent). Returns `true` if this call
+/// performed the initial startup, or `false` if it was already running.
+pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
+    let sticky_state = app.state::<StickySubsystemState>();
+    let should_start = {
+        let Ok(mut started) = sticky_state.started.lock() else {
+            return false;
+        };
+        if *started {
+            false
+        } else {
+            *started = true;
+            true
+        }
+    };
+    if !should_start {
+        return false;
+    }
+
+    {
+        let state = app.state::<AppState>();
+        if let Ok(store) = state.store.lock() {
+            let _ = store.ensure_welcome_note_with_locale(i18n::is_en());
+            let watcher_dir = store.notes_dir().to_path_buf();
+            drop(store);
+            if let Ok(watcher) = watcher::NotesWatcher::new(app, watcher_dir) {
+                app.manage(watcher);
+            }
+        };
+    }
+
+    if let Err(error) = tray::setup_tray(app) {
+        eprintln!("DayNote failed to initialize tray icon: {error}");
+    }
+    tray::prewarm_tray_menu(app);
+    settings::register_configured_shortcuts(app);
+
+    let dock_manager = app.state::<DockManager>().inner().clone();
+    dock_manager.start_coordinator(app.clone());
+
+    let sync_manager = app.state::<sync::SyncManager>();
+    sync_manager.start_background_tasks(app.clone());
+    updater::schedule_startup_check(app.clone());
+
+    // Restore existing visible groups & notes off the main UI thread with auto_focus_title = false.
+    let startup_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = restore_visible_windows(&startup_handle);
+    });
+
+    true
+}
 
 /// Spawns a brand-new note off the Win32 main UI thread so tray/shortcut callbacks never
 /// deadlock WebView2 window creation (`wry#583`).
@@ -45,6 +121,23 @@ pub fn run() {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let cwd_path = (!cwd.trim().is_empty()).then(|| Path::new(&cwd));
+            let files = document::extract_markdown_file_args(argv.iter(), cwd_path);
+            if !files.is_empty() {
+                let app_handle = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    for file in files {
+                        let _ = document::open_document_window(&app_handle, file);
+                    }
+                });
+            } else {
+                let newly_started = ensure_sticky_subsystem_started(app);
+                if !newly_started {
+                    tray::show_all_notes(app);
+                }
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -72,9 +165,6 @@ pub fn run() {
             let settings_manager = settings::SettingsManager::new(&handle);
             let notes_dir = settings_manager.resolve_notes_dir();
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
-            let _ = store
-                .ensure_welcome_note_with_locale(i18n::is_en())
-                .map_err(|e| e.to_string())?;
 
             let initial_hide_mode = settings_manager.dock_hide_mode();
             let initial_strip_width = settings_manager.dock_strip_width() as f64;
@@ -86,44 +176,37 @@ pub fn run() {
                 buffer_save_seqs: Mutex::new(std::collections::HashMap::new()),
             });
             app.manage(WindowRegistry::new());
+            app.manage(DocumentManager::new());
+            app.manage(StickySubsystemState::new());
             let dock_manager = DockManager::with_dock_settings(
                 initial_hide_mode,
                 initial_strip_width,
                 initial_peek_width,
                 initial_handle_length,
             );
-            app.manage(dock_manager.clone());
+            app.manage(dock_manager);
             app.manage(updater::UpdaterManager::new(&handle));
-            let sync_manager = sync::SyncManager::new(&handle);
-            sync_manager.start_background_tasks(handle.clone());
-            app.manage(sync_manager);
+            app.manage(sync::SyncManager::new(&handle));
             app.manage(tray::TrayMenuState::new());
             app.manage(cheatsheet::LastFocusedNoteState::new());
 
-            let watcher_dir = {
-                let state = app.state::<AppState>();
-                let store = state.store.lock().map_err(|e| e.to_string())?;
-                store.notes_dir().to_path_buf()
-            };
-            if let Ok(watcher) = watcher::NotesWatcher::new(&handle, watcher_dir) {
-                app.manage(watcher);
+            // Ensure Windows per-user Markdown handler ProgID stays registered on NSIS installs.
+            let _ = platform::register_markdown_file_association();
+
+            let startup_files = document::extract_markdown_file_args(
+                std::env::args_os(),
+                std::env::current_dir().ok().as_deref(),
+            );
+            if startup_files.is_empty() {
+                ensure_sticky_subsystem_started(&handle);
+            } else {
+                let doc_handle = handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    for file in startup_files {
+                        let _ = document::open_document_window(&doc_handle, file);
+                    }
+                });
             }
-
-            if let Err(error) = tray::setup_tray(&handle) {
-                eprintln!("DayNote failed to initialize tray icon: {error}");
-            }
-            tray::prewarm_tray_menu(&handle);
-
-            settings::register_configured_shortcuts(&handle);
-
-            // Restore existing visible groups & notes off the main UI thread with auto_focus_title = false.
-            let startup_handle = handle.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = restore_visible_windows(&startup_handle);
-            });
-
-            dock_manager.start_coordinator(handle.clone());
-            updater::schedule_startup_check(handle.clone());
 
             Ok(())
         })
@@ -169,6 +252,10 @@ pub fn run() {
             commands::open_notes_directory,
             commands::set_autostart_enabled,
             commands::open_system_startup_settings,
+            commands::open_system_default_apps_settings,
+            commands::scan_unreferenced_assets,
+            commands::trash_unreferenced_assets,
+            commands::reveal_asset_in_folder,
             commands::check_shortcut_availability,
             commands::update_shortcuts,
             commands::update_dock_hide_mode,
@@ -214,15 +301,36 @@ pub fn run() {
             commands::dismiss_sync_conflicts,
             commands::get_mcp_overview,
             commands::set_mcp_enabled,
+            commands::get_document_state,
+            commands::save_document_file,
+            commands::reload_document_file,
+            commands::read_document_image,
+            commands::save_document_pasted_image,
+            commands::open_document_file,
+            commands::reveal_document_in_folder,
+            commands::reveal_document_window,
+            commands::force_close_document_window,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DayNote");
 
-    // Keep DayNote resident in the system tray when the last sticky note window closes.
+    // Keep DayNote resident in the system tray when the sticky-note subsystem is active.
+    // When cold-launched purely with `.md` file args (document-only mode), exit cleanly once
+    // the last standalone document window closes.
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() {
-                api.prevent_exit();
+                let sticky_started = app_handle
+                    .try_state::<StickySubsystemState>()
+                    .map(|s| s.is_started())
+                    .unwrap_or(false);
+                let has_docs = app_handle
+                    .try_state::<DocumentManager>()
+                    .map(|m| m.has_open_windows())
+                    .unwrap_or(false);
+                if sticky_started || has_docs {
+                    api.prevent_exit();
+                }
             }
         }
         RunEvent::Exit => {

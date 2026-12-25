@@ -73,6 +73,23 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn reveal_file_in_folder(path: &Path) -> Result<(), String> {
+    Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn open_system_default_apps_settings() -> Result<(), String> {
+    Ok(())
+}
+
+pub fn register_markdown_file_association() -> Result<bool, String> {
+    Ok(false)
+}
+
 pub fn is_packaged_msix() -> bool {
     false
 }

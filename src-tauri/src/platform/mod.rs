@@ -814,6 +814,57 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     Err("Unsupported platform".to_string())
 }
 
+pub fn reveal_file_in_folder(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::reveal_file_in_folder(path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::reveal_file_in_folder(path);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::reveal_file_in_folder(path);
+    }
+    #[allow(unreachable_code)]
+    Err("Unsupported platform".to_string())
+}
+
+pub fn open_system_default_apps_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::open_system_default_apps_settings();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::open_system_default_apps_settings();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::open_system_default_apps_settings();
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+pub fn register_markdown_file_association() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::register_markdown_file_association();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::register_markdown_file_association();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::register_markdown_file_association();
+    }
+    #[allow(unreachable_code)]
+    Ok(false)
+}
+
 /// Returns true when running as a packaged Microsoft Store (MSIX) app on Windows.
 pub fn is_packaged_msix() -> bool {
     #[cfg(target_os = "windows")]

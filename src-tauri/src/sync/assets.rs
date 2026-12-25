@@ -1,7 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+pub use daynote_core::{extract_markdown_image_refs, normalize_asset_ref};
 use daynote_core::sha256_hex;
 use serde::Deserialize;
 
@@ -31,98 +32,6 @@ struct PresignUploadResponse {
 #[serde(rename_all = "camelCase")]
 struct DownloadUrlResponse {
     download_url: String,
-}
-
-/// Normalizes a Markdown image reference path (stripping Obsidian `|size` suffix,
-/// leading `./`, backslashes, and resolving bare filenames into `assets/`).
-pub fn normalize_asset_ref(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("data:")
-        || lower.starts_with("file:")
-    {
-        return None;
-    }
-    let without_pipe = trimmed.split('|').next().unwrap_or(trimmed).trim();
-    let without_angle = without_pipe
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(without_pipe);
-    let cleaned = without_angle.replace('\\', "/");
-    let stripped = cleaned.strip_prefix("./").unwrap_or(&cleaned);
-    if stripped.is_empty()
-        || stripped.starts_with('/')
-        || stripped.contains("..")
-        || stripped.contains(':')
-    {
-        return None;
-    }
-    // Skip SVG (local-only, strictly excluded from cloud sync)
-    if stripped.to_ascii_lowercase().ends_with(".svg") {
-        return None;
-    }
-    if !stripped.contains('/') {
-        Some(format!("assets/{stripped}"))
-    } else {
-        Some(stripped.to_string())
-    }
-}
-
-/// Extracts local syncable image reference paths from Markdown content:
-/// supports standard `![alt](path)` and Obsidian `![[path|size]]`.
-pub fn extract_markdown_image_refs(content: &str) -> Vec<String> {
-    let mut refs = Vec::new();
-    let mut seen = HashSet::new();
-    let bytes = content.as_bytes();
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        if bytes[i] == b'!' && i + 2 < bytes.len() && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
-            // Obsidian ![[target|size]]
-            if let Some(end_rel) = content[i + 3..].find("]]") {
-                let inner = &content[i + 3..i + 3 + end_rel];
-                if let Some(norm) = normalize_asset_ref(inner) {
-                    if seen.insert(norm.clone()) {
-                        refs.push(norm);
-                    }
-                }
-                i = i + 3 + end_rel + 2;
-                continue;
-            }
-        } else if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            // Standard ![alt](target "title")
-            if let Some(close_bracket) = content[i + 2..].find("](") {
-                let target_start = i + 2 + close_bracket + 2;
-                if let Some(close_paren) = content[target_start..].find(')') {
-                    let raw_target = content[target_start..target_start + close_paren].trim();
-                    // Strip optional title after whitespace unless wrapped in <...>
-                    let path_part = if raw_target.starts_with('<') {
-                        raw_target
-                            .find('>')
-                            .map(|idx| &raw_target[..=idx])
-                            .unwrap_or(raw_target)
-                    } else {
-                        raw_target.split_whitespace().next().unwrap_or(raw_target)
-                    };
-                    if let Some(norm) = normalize_asset_ref(path_part) {
-                        if seen.insert(norm.clone()) {
-                            refs.push(norm);
-                        }
-                    }
-                    i = target_start + close_paren + 1;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-
-    refs
 }
 
 fn mime_for_cloud_asset_path(rel_path: &str) -> Option<&'static str> {

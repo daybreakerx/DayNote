@@ -54,6 +54,26 @@ export interface ShortcutCheckResult {
   conflictReason: string | null;
 }
 
+export interface UnreferencedAsset {
+  fileName: string;
+  relPath: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface UnreferencedAssetsScan {
+  items: UnreferencedAsset[];
+  totalBytes: number;
+  scannedMarkdownCount: number;
+  skippedRecentCount: number;
+}
+
+export interface TrashAssetsResult {
+  deletedCount: number;
+  freedBytes: number;
+  failed: string[];
+}
+
 export type TrayNoteStatus = "desktop" | "docked" | "hidden";
 
 export interface TrayNoteSummary {

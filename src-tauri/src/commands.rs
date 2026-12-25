@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use daynote_core::{
+    resolve_cleanup_asset_path, scan_unreferenced_assets as core_scan_unreferenced_assets,
     CreateNoteInput, DirectorySwitchMode, DockEdge, Note, NoteColor, NotePatch, NoteStore,
-    TabGroupPatch,
+    TabGroupPatch, UnreferencedAssetsScan, DEFAULT_ASSET_CLEANUP_GRACE_PERIOD,
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -1351,6 +1352,111 @@ pub async fn open_system_startup_settings() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_system_default_apps_settings() -> Result<(), String> {
+    let _ = platform::register_markdown_file_association();
+    platform::open_system_default_apps_settings()
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashAssetsResult {
+    pub deleted_count: usize,
+    pub freed_bytes: u64,
+    pub failed: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn scan_unreferenced_assets(app: AppHandle) -> Result<UnreferencedAssetsScan, String> {
+    let notes_dir = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.notes_dir().to_path_buf()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        core_scan_unreferenced_assets(&notes_dir, DEFAULT_ASSET_CLEANUP_GRACE_PERIOD)
+            .map_err(|e| crate::i18n::format_core_error(&e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn trash_unreferenced_assets(
+    app: AppHandle,
+    rel_paths: Vec<String>,
+) -> Result<TrashAssetsResult, String> {
+    let notes_dir = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.notes_dir().to_path_buf()
+    };
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut deleted_count = 0usize;
+        let mut freed_bytes = 0u64;
+        let mut failed = Vec::new();
+        let mut removed_keys = std::collections::HashSet::new();
+
+        for rel_path in rel_paths {
+            let abs_path = match resolve_cleanup_asset_path(&notes_dir, &rel_path) {
+                Ok(p) => p,
+                Err(_) => {
+                    failed.push(rel_path);
+                    continue;
+                }
+            };
+            let size = std::fs::metadata(&abs_path).map(|m| m.len()).unwrap_or(0);
+            match trash::delete(&abs_path) {
+                Ok(()) => {
+                    deleted_count += 1;
+                    freed_bytes = freed_bytes.saturating_add(size);
+                    let normalized = rel_path.trim().replace('\\', "/");
+                    removed_keys.insert(normalized.to_ascii_lowercase());
+                }
+                Err(_) => {
+                    failed.push(rel_path);
+                }
+            }
+        }
+
+        if deleted_count > 0 {
+            watcher::mark_internal_write(&app_handle);
+            if let Ok(Some(mut sync_state)) = crate::sync::state::SyncStateFile::load(&notes_dir) {
+                let before = sync_state.assets.len();
+                sync_state
+                    .assets
+                    .retain(|key, _| !removed_keys.contains(&key.to_ascii_lowercase()));
+                if sync_state.assets.len() != before {
+                    let _ = sync_state.save(&notes_dir);
+                }
+            }
+        }
+
+        Ok(TrashAssetsResult {
+            deleted_count,
+            freed_bytes,
+            failed,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn reveal_asset_in_folder(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<(), String> {
+    let notes_dir = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.notes_dir().to_path_buf()
+    };
+    let abs_path = resolve_cleanup_asset_path(&notes_dir, &rel_path)
+        .map_err(|e| crate::i18n::format_core_error(&e))?;
+    platform::reveal_file_in_folder(&abs_path)
+}
+
+#[tauri::command]
 pub async fn check_shortcut_availability(
     app: AppHandle,
     manager: State<'_, SettingsManager>,
@@ -1866,4 +1972,93 @@ pub async fn set_mcp_enabled(
     enabled: bool,
 ) -> Result<crate::sync::SyncSnapshot, String> {
     sync.set_mcp_enabled(&app, enabled).await
+}
+
+#[tauri::command]
+pub async fn get_document_state(
+    app: AppHandle,
+    window_label: String,
+) -> Result<crate::document::DocumentSnapshot, String> {
+    crate::document::get_document_state(&app, &window_label)
+}
+
+#[tauri::command]
+pub async fn save_document_file(
+    app: AppHandle,
+    window_label: String,
+    content: String,
+) -> Result<crate::document::DocumentSaveResult, String> {
+    crate::document::save_document_file(&app, &window_label, content)
+}
+
+#[tauri::command]
+pub async fn reload_document_file(
+    app: AppHandle,
+    window_label: String,
+) -> Result<crate::document::DocumentSnapshot, String> {
+    crate::document::reload_document_file(&app, &window_label)
+}
+
+#[tauri::command]
+pub async fn read_document_image(
+    app: AppHandle,
+    window_label: String,
+    raw_src: String,
+) -> Result<String, String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::document::read_document_image(&app_handle, &window_label, raw_src)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_document_pasted_image(
+    app: AppHandle,
+    window_label: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+) -> Result<crate::document::DocumentSaveImageResult, String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::document::save_document_pasted_image(&app_handle, &window_label, &mime_type, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_document_file(app: AppHandle, path: String) -> Result<String, String> {
+    let app_handle = app.clone();
+    let target = PathBuf::from(path.trim());
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::document::open_document_window(&app_handle, target)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn reveal_document_in_folder(
+    app: AppHandle,
+    window_label: String,
+) -> Result<(), String> {
+    crate::document::reveal_document_in_folder(&app, &window_label)
+}
+
+#[tauri::command]
+pub async fn reveal_document_window(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    crate::document::reveal_document_window(&app, &window)
+}
+
+#[tauri::command]
+pub async fn force_close_document_window(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    crate::document::force_close_document_window(&app, &window)
 }

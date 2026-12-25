@@ -1,20 +1,31 @@
 ﻿; DayNote NSIS installer hooks
-; Encoding: UTF-8 with BOM (NSIS Unicode / Tauri v2 installerHooks compatible)
-; Tauri v2 invokes these hook macros only when they are defined in this file.
-; Keep every hook empty so the default Tauri NSIS installer flow stays unchanged.
+; Registers per-user Markdown (.md / .markdown) file type association under HKCU.
 
 !macro NSIS_HOOK_PREINSTALL
-  ; 安装前钩子：保留为空占位，避免影响 Tauri 默认安装流程
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; 安装后钩子：保留为空占位
+  WriteRegStr HKCU "Software\Classes\DayNote.Markdown" "" "Markdown Document"
+  WriteRegStr HKCU "Software\Classes\DayNote.Markdown\DefaultIcon" "" '"$INSTDIR\daynote-desktop.exe",0'
+  WriteRegStr HKCU "Software\Classes\DayNote.Markdown\shell\open\command" "" '"$INSTDIR\daynote-desktop.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\.md\OpenWithProgids" "DayNote.Markdown" ""
+  WriteRegStr HKCU "Software\Classes\.markdown\OpenWithProgids" "DayNote.Markdown" ""
+  WriteRegStr HKCU "Software\DayNote\Capabilities" "ApplicationName" "DayNote"
+  WriteRegStr HKCU "Software\DayNote\Capabilities" "ApplicationDescription" "DayNote Markdown Editor & Sticky Notes"
+  WriteRegStr HKCU "Software\DayNote\Capabilities\FileAssociations" ".md" "DayNote.Markdown"
+  WriteRegStr HKCU "Software\DayNote\Capabilities\FileAssociations" ".markdown" "DayNote.Markdown"
+  WriteRegStr HKCU "Software\RegisteredApplications" "DayNote" "Software\DayNote\Capabilities"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ; 卸载前钩子：保留为空占位
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ; 卸载后钩子：保留为空占位
+  DeleteRegKey HKCU "Software\Classes\DayNote.Markdown"
+  DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "DayNote.Markdown"
+  DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "DayNote.Markdown"
+  DeleteRegKey HKCU "Software\DayNote\Capabilities"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "DayNote"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

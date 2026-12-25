@@ -148,6 +148,28 @@ body,
   height: 6px;
 }
 
+/* 独立文档模式查找高亮（CodeMirror 实时编辑态 + WebView2 Reading Mode Custom Highlight API） */
+.dn-doc-search-match {
+  background-color: rgba(250, 204, 21, 0.38);
+  border-radius: 2px;
+}
+
+.dn-doc-search-match-active {
+  background-color: rgba(232, 132, 78, 0.48);
+  outline: 1px solid rgba(232, 132, 78, 0.85);
+  border-radius: 2px;
+}
+
+::highlight(daynote-search) {
+  background-color: rgba(250, 204, 21, 0.42);
+  color: inherit;
+}
+
+::highlight(daynote-search-active) {
+  background-color: rgba(232, 132, 78, 0.55);
+  color: inherit;
+}
+
 .dn-editor-host .dme-root ::-webkit-scrollbar-thumb {
   background: var(--dn-scrollbar, rgba(0, 0, 0, 0.16));
   border-radius: 9999px;

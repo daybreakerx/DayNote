@@ -1,0 +1,1013 @@
+import {
+  ObsidianMarkdownEditor,
+  type EditorMode,
+  type ObsidianMarkdownEditorHandle,
+} from "@daybreakerx/markdown-editor/react";
+import type { Extension } from "@codemirror/state";
+import { EditorView, ViewPlugin } from "@codemirror/view";
+import {
+  AlertTriangle,
+  BookOpen,
+  Check,
+  Copy,
+  FileText,
+  FolderOpen,
+  Minus,
+  PencilLine,
+  RefreshCw,
+  Save,
+  Search,
+  Square,
+  X,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
+import {
+  documentBridge,
+  isTauriRuntime,
+  noteBridge,
+} from "../lib/bridge";
+import {
+  applyReadingDomHighlights,
+  clearReadingDomHighlights,
+  createSearchHighlightExtension,
+  findAllMatches,
+  findReadingDomRanges,
+  setSearchHighlightsEffect,
+  wrapMatchIndex,
+} from "../lib/documentSearch";
+import { getEditorLabels, useI18n } from "../lib/i18n";
+import { adaptResolvedImageSrc } from "../lib/resolveImageSrc";
+import {
+  isWin10CssFrame,
+  useWin10TransparentDocument,
+  WIN10_FRAME_CARD_CLASSES,
+  Win10FrameWrapper,
+} from "../lib/windowFrame";
+import type { DocumentSnapshot } from "../types/document";
+import { formatShortcutLabel } from "../types/settings";
+import { DocumentFindBar } from "./DocumentFindBar";
+import { Tooltip } from "./Tooltip";
+
+const DOC_THEME = {
+  bg: "#FDFCF8",
+  headerBg: "#F5F2E9",
+  border: "#E6E0D0",
+  borderStrong: "#D6CEB8",
+  text: "#23201A",
+  muted: "#7A725A",
+  faint: "#A59D86",
+  accent: "#E8844E",
+} as const;
+
+const DOC_EDITOR_VARS = {
+  "--dn-bg": DOC_THEME.bg,
+  "--dn-text": DOC_THEME.text,
+  "--dn-muted": DOC_THEME.muted,
+  "--dn-accent": DOC_THEME.accent,
+  "--dn-border": DOC_THEME.border,
+  "--dn-code-bg": "rgba(35, 32, 26, 0.065)",
+  "--dn-quote-border": "rgba(35, 32, 26, 0.22)",
+  "--dn-highlight-bg": "rgba(250, 204, 21, 0.42)",
+} as CSSProperties;
+
+function readQueryDocWindowLabel(): string | null {
+  if (typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get("docWindowLabel");
+}
+
+function createViewCaptureExtension(sink: {
+  current: EditorView | null;
+}): Extension {
+  return ViewPlugin.define((view) => {
+    sink.current = view;
+    return {
+      destroy() {
+        if (sink.current === view) sink.current = null;
+      },
+    };
+  });
+}
+
+function resolveRelativeMarkdownPath(parentDir: string, href: string): string | null {
+  const trimmed = href.trim();
+  if (!trimmed || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
+  const clean = trimmed.split(/[?#]/)[0];
+  if (!/\.(md|markdown)$/i.test(clean)) return null;
+  if (!parentDir) return clean;
+  const sep = parentDir.includes("\\") ? "\\" : "/";
+  const normalizedHref = clean.replace(/[\\/]+/g, sep).replace(/^\.[\\/]/, "");
+  return `${parentDir.replace(/[\\/]+$/, "")}${sep}${normalizedHref}`;
+}
+
+export function DocumentWindow() {
+  const win10Css = isWin10CssFrame();
+  useWin10TransparentDocument(win10Css);
+  const { locale, t } = useI18n();
+  const editorLabels = useMemo(() => getEditorLabels(locale), [locale]);
+  const initialLabelRef = useRef<string | null>(readQueryDocWindowLabel());
+
+  const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(() =>
+    documentBridge.consumeBootstrap(initialLabelRef.current)
+  );
+  const [content, setContent] = useState<string>(() => snapshot?.content ?? "");
+  const [savedContent, setSavedContent] = useState<string>(
+    () => snapshot?.content ?? ""
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [mode, setMode] = useState<EditorMode>("live");
+  const [saving, setSaving] = useState(false);
+  const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [externalNotice, setExternalNotice] = useState<
+    "modified" | "deleted" | null
+  >(null);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+
+  // Find & Replace state
+  const [findOpen, setFindOpen] = useState(false);
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [replaceExpanded, setReplaceExpanded] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(-1);
+  const [readingMatchCount, setReadingMatchCount] = useState(0);
+
+  const editorRef = useRef<ObsidianMarkdownEditorHandle | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const editorHostRef = useRef<HTMLDivElement | null>(null);
+  const readingRangesRef = useRef<Range[]>([]);
+  const revealedRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const isDirty = content !== savedContent;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
+  const contentRef = useRef(content);
+  contentRef.current = content;
+
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+
+  const showToast = useCallback((message: string) => {
+    setSaveToast(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setSaveToast(null);
+      toastTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      clearReadingDomHighlights();
+    };
+  }, []);
+
+  // Fallback load if bootstrap was not injected (e.g. F5 reload or browser preview).
+  useEffect(() => {
+    if (snapshot) return;
+    const label = initialLabelRef.current ?? "doc-preview";
+    let active = true;
+    void documentBridge
+      .getState(label)
+      .then((loaded) => {
+        if (!active) return;
+        setSnapshot(loaded);
+        setContent(loaded.content);
+        setSavedContent(loaded.content);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      active = false;
+    };
+  }, [snapshot]);
+
+  // Reveal hidden window after first painted frame.
+  useEffect(() => {
+    if (!snapshot && !loadError) return;
+    if (revealedRef.current) return;
+    revealedRef.current = true;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        void documentBridge.revealWindow().catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [snapshot, loadError]);
+
+  // Sync window title with dirty state.
+  useEffect(() => {
+    if (!snapshot) return;
+    const prefix = isDirty ? "• " : "";
+    void documentBridge
+      .setWindowTitle(`${prefix}${snapshot.fileName} — DayNote`)
+      .catch(() => {});
+  }, [snapshot, isDirty]);
+
+  // Track maximized window state.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void documentBridge
+      .isMaximized()
+      .then((m) => {
+        if (!disposed) setMaximized(m);
+      })
+      .catch(() => {});
+    void documentBridge
+      .subscribeResized((m) => {
+        if (!disposed) setMaximized(m);
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    const current = snapshotRef.current;
+    if (!current || current.readOnly || saving) return false;
+    setSaving(true);
+    setActionError(null);
+    try {
+      const textToSave = contentRef.current;
+      await documentBridge.saveFile(current.windowLabel, textToSave);
+      setSavedContent(textToSave);
+      setExternalNotice(null);
+      showToast(t("doc.savedToast"));
+      return true;
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : String(err)
+      );
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [saving, showToast, t]);
+
+  const handleReloadFromDisk = useCallback(async () => {
+    const current = snapshotRef.current;
+    if (!current) return;
+    setActionError(null);
+    try {
+      const reloaded = await documentBridge.reloadFile(current.windowLabel);
+      setSnapshot(reloaded);
+      setContent(reloaded.content);
+      setSavedContent(reloaded.content);
+      setExternalNotice(null);
+      showToast(t("doc.reloadedToast"));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, [showToast, t]);
+
+  const handleRequestClose = useCallback(() => {
+    if (!isDirtyRef.current) {
+      void documentBridge.forceCloseWindow().catch(() => {});
+      return;
+    }
+    setConfirmCloseOpen(true);
+  }, []);
+
+  const handleSaveAndClose = useCallback(async () => {
+    const ok = await handleSave();
+    if (ok) {
+      setConfirmCloseOpen(false);
+      await documentBridge.forceCloseWindow().catch(() => {});
+    }
+  }, [handleSave]);
+
+  const handleDiscardAndClose = useCallback(() => {
+    setConfirmCloseOpen(false);
+    void documentBridge.forceCloseWindow().catch(() => {});
+  }, []);
+
+  // Subscribe to external file changes, OS close requests, and dropped `.md` files.
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    void documentBridge
+      .subscribeExternalChanged((payload) => {
+        if (disposed) return;
+        const current = snapshotRef.current;
+        if (!current || payload.windowLabel !== current.windowLabel) return;
+        if (payload.deleted) {
+          setExternalNotice("deleted");
+          return;
+        }
+        if (!isDirtyRef.current && payload.content !== null) {
+          setContent(payload.content);
+          setSavedContent(payload.content);
+          setExternalNotice(null);
+          showToast(t("doc.externalSyncedToast"));
+        } else {
+          setExternalNotice("modified");
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      });
+
+    void documentBridge
+      .subscribeCloseRequested(() => {
+        if (!disposed) handleRequestClose();
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      });
+
+    void documentBridge
+      .subscribeFileDrop((paths) => {
+        if (disposed) return;
+        for (const p of paths) {
+          if (/\.(md|markdown)$/i.test(p)) {
+            void documentBridge.openFile(p).catch(() => {});
+          }
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      });
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [handleRequestClose, showToast, t]);
+
+  // Live-mode matches derived from content.
+  const liveMatches = useMemo(() => {
+    if (!findOpen || mode !== "live" || !findQuery) return [];
+    return findAllMatches(content, findQuery, caseSensitive);
+  }, [findOpen, mode, content, findQuery, caseSensitive]);
+
+  const effectiveMatchCount =
+    mode === "live" ? liveMatches.length : readingMatchCount;
+
+  // Keep activeMatchIdx within bounds whenever matches change.
+  useEffect(() => {
+    if (!findOpen || !findQuery || effectiveMatchCount === 0) {
+      setActiveMatchIdx(-1);
+      return;
+    }
+    setActiveMatchIdx((prev) => {
+      if (prev < 0) return 0;
+      if (prev >= effectiveMatchCount) return effectiveMatchCount - 1;
+      return prev;
+    });
+  }, [findOpen, findQuery, effectiveMatchCount]);
+
+  // Apply Live-mode CodeMirror search highlight decorations.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || mode !== "live") return;
+    if (!findOpen || !findQuery || liveMatches.length === 0) {
+      view.dispatch({
+        effects: setSearchHighlightsEffect.of({ matches: [], activeIndex: -1 }),
+      });
+      return;
+    }
+    const idx =
+      activeMatchIdx >= 0 && activeMatchIdx < liveMatches.length
+        ? activeMatchIdx
+        : 0;
+    view.dispatch({
+      effects: setSearchHighlightsEffect.of({
+        matches: liveMatches,
+        activeIndex: idx,
+      }),
+    });
+  }, [findOpen, mode, findQuery, liveMatches, activeMatchIdx]);
+
+  // Apply Reading-mode CSS Highlight API search ranges.
+  useEffect(() => {
+    if (mode !== "reading" || !findOpen || !findQuery) {
+      readingRangesRef.current = [];
+      setReadingMatchCount(0);
+      clearReadingDomHighlights();
+      return;
+    }
+    const host = editorHostRef.current;
+    if (!host) return;
+    const ranges = findReadingDomRanges(host, findQuery, caseSensitive);
+    readingRangesRef.current = ranges;
+    setReadingMatchCount(ranges.length);
+    const idx =
+      ranges.length === 0
+        ? -1
+        : activeMatchIdx >= 0 && activeMatchIdx < ranges.length
+          ? activeMatchIdx
+          : 0;
+    applyReadingDomHighlights(ranges, idx);
+  }, [mode, findOpen, findQuery, caseSensitive, content, activeMatchIdx]);
+
+  const scrollToMatch = useCallback(
+    (idx: number) => {
+      if (idx < 0) return;
+      if (mode === "live") {
+        const view = viewRef.current;
+        const m = liveMatches[idx];
+        if (!view || !m) return;
+        view.dispatch({
+          selection: { anchor: m.from, head: m.to },
+          effects: [
+            setSearchHighlightsEffect.of({
+              matches: liveMatches,
+              activeIndex: idx,
+            }),
+            EditorView.scrollIntoView(m.from, { y: "center" }),
+          ],
+        });
+      } else {
+        const range = readingRangesRef.current[idx];
+        if (!range) return;
+        applyReadingDomHighlights(readingRangesRef.current, idx);
+        const parentEl =
+          range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as HTMLElement)
+            : range.startContainer.parentElement;
+        parentEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    },
+    [mode, liveMatches]
+  );
+
+  const handleFindStep = useCallback(
+    (delta: number) => {
+      const next = wrapMatchIndex(activeMatchIdx, delta, effectiveMatchCount);
+      if (next < 0) return;
+      setActiveMatchIdx(next);
+      scrollToMatch(next);
+    },
+    [activeMatchIdx, effectiveMatchCount, scrollToMatch]
+  );
+
+  const handleReplaceCurrent = useCallback(() => {
+    if (mode !== "live" || snapshotRef.current?.readOnly) return;
+    const view = viewRef.current;
+    if (!view || liveMatches.length === 0) return;
+    const idx =
+      activeMatchIdx >= 0 && activeMatchIdx < liveMatches.length
+        ? activeMatchIdx
+        : 0;
+    const target = liveMatches[idx];
+    if (!target) return;
+    view.dispatch({
+      changes: { from: target.from, to: target.to, insert: replaceText },
+      selection: { anchor: target.from + replaceText.length },
+      scrollIntoView: true,
+    });
+  }, [mode, liveMatches, activeMatchIdx, replaceText]);
+
+  const handleReplaceAll = useCallback(() => {
+    if (mode !== "live" || snapshotRef.current?.readOnly) return;
+    const view = viewRef.current;
+    if (!view || liveMatches.length === 0) return;
+    const count = liveMatches.length;
+    view.dispatch({
+      changes: liveMatches.map((m) => ({
+        from: m.from,
+        to: m.to,
+        insert: replaceText,
+      })),
+    });
+    showToast(t("doc.find.replacedAllToast", { count }));
+  }, [mode, liveMatches, replaceText, showToast, t]);
+
+  const openFindBar = useCallback(
+    (withReplace: boolean) => {
+      if (withReplace && mode === "reading") {
+        setMode("live");
+      }
+      if (mode === "live" && viewRef.current) {
+        const sel = viewRef.current.state.selection.main;
+        if (!sel.empty && sel.to - sel.from <= 120) {
+          const selected = viewRef.current.state.sliceDoc(sel.from, sel.to);
+          if (!selected.includes("\n")) {
+            setFindQuery(selected);
+          }
+        }
+      }
+      setFindOpen(true);
+      setReplaceExpanded(withReplace);
+      setFindFocusNonce((n) => n + 1);
+    },
+    [mode]
+  );
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false);
+    clearReadingDomHighlights();
+    if (mode === "live") {
+      viewRef.current?.focus();
+    }
+  }, [mode]);
+
+  // Global document keyboard shortcuts (Ctrl+S, Ctrl+F, Ctrl+H, Ctrl+E).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (confirmCloseOpen) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setConfirmCloseOpen(false);
+        }
+        return;
+      }
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "s") {
+        event.preventDefault();
+        void handleSave();
+      } else if (key === "f") {
+        event.preventDefault();
+        openFindBar(false);
+      } else if (key === "h") {
+        event.preventDefault();
+        openFindBar(true);
+      } else if (key === "e") {
+        event.preventDefault();
+        setMode((prev) => (prev === "live" ? "reading" : "live"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmCloseOpen, handleSave, openFindBar]);
+
+  const extraExtensions = useMemo(
+    () => [createViewCaptureExtension(viewRef), createSearchHighlightExtension()],
+    []
+  );
+
+  const handleUploadImage = useCallback(async (file: File) => {
+    const current = snapshotRef.current;
+    if (!current || current.readOnly) return null;
+    try {
+      const buffer = await file.arrayBuffer();
+      const res = await documentBridge.savePastedImage(
+        current.windowLabel,
+        file.type || "image/png",
+        new Uint8Array(buffer)
+      );
+      return { refPath: res.relPath };
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }, []);
+
+  const handleResolveImageSrc = useCallback(async (src: string) => {
+    const current = snapshotRef.current;
+    if (!current) return null;
+    try {
+      const resolved = await documentBridge.readImage(current.windowLabel, src);
+      return adaptResolvedImageSrc(resolved);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const handleOpenLink = useCallback((url: string) => {
+    const trimmed = url.trim();
+    if (/^https?:\/\//i.test(trimmed)) {
+      void noteBridge.openExternalUrl(trimmed).catch(() => {});
+      return;
+    }
+    const current = snapshotRef.current;
+    if (!current) return;
+    const localMd = resolveRelativeMarkdownPath(current.parentDir, trimmed);
+    if (localMd) {
+      void documentBridge.openFile(localMd).catch(() => {});
+    }
+  }, []);
+
+  const toggleModeShortcut = formatShortcutLabel("CommandOrControl+E");
+  const findShortcut = formatShortcutLabel("CommandOrControl+F");
+  const saveShortcut = formatShortcutLabel("CommandOrControl+S");
+
+  return (
+    <Win10FrameWrapper win10Frame={win10Css}>
+      <div
+        className={`relative flex h-full w-full flex-col overflow-hidden ${
+          win10Css ? WIN10_FRAME_CARD_CLASSES : ""
+        }`}
+        style={{
+          backgroundColor: DOC_THEME.bg,
+          color: DOC_THEME.text,
+          borderColor: win10Css ? DOC_THEME.borderStrong : undefined,
+        }}
+      >
+        {/* Frameless document title bar */}
+        <header
+          data-tauri-drag-region
+          onDoubleClick={() => {
+            if (isTauriRuntime()) {
+              void documentBridge.toggleMaximizeWindow().then(setMaximized).catch(() => {});
+            }
+          }}
+          className="flex h-11 shrink-0 select-none items-center justify-between gap-2 border-b pl-3.5 pr-2"
+          style={{
+            backgroundColor: DOC_THEME.headerBg,
+            borderColor: DOC_THEME.border,
+          }}
+        >
+          {/* Left: File identity */}
+          <div
+            data-tauri-drag-region
+            className="flex min-w-0 flex-1 items-center gap-2"
+          >
+            <FileText
+              className="h-4 w-4 shrink-0"
+              style={{ color: DOC_THEME.accent }}
+            />
+            <Tooltip
+              content={snapshot?.filePath ?? ""}
+              align="start"
+            >
+              <div
+                data-tauri-drag-region
+                className="flex min-w-0 items-center gap-1.5"
+              >
+                <span className="truncate text-[13px] font-semibold tracking-tight">
+                  {snapshot?.fileName ?? t("doc.loading")}
+                </span>
+                {isDirty && (
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: DOC_THEME.accent }}
+                    aria-label={t("doc.unsaved")}
+                  />
+                )}
+                {snapshot?.readOnly && (
+                  <span
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                    style={{
+                      backgroundColor: "rgba(122, 114, 90, 0.14)",
+                      color: DOC_THEME.muted,
+                    }}
+                  >
+                    {t("doc.readOnlyBadge")}
+                  </span>
+                )}
+              </div>
+            </Tooltip>
+
+            {snapshot && (
+              <Tooltip content={t("doc.revealInFolder")}>
+                <button
+                  type="button"
+                  aria-label={t("doc.revealInFolder")}
+                  onClick={() =>
+                    void documentBridge
+                      .revealInFolder(snapshot.windowLabel)
+                      .catch(() => {})
+                  }
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+
+          {/* Right: Mode switch, Find, Save, Window controls */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {saveToast && (
+              <span
+                className="mr-1 hidden items-center gap-1 text-[11px] font-medium sm:inline-flex"
+                style={{ color: "#047857" }}
+              >
+                <Check className="h-3 w-3" />
+                {saveToast}
+              </span>
+            )}
+
+            {/* Edit / Reading segmented control */}
+            <div
+              role="group"
+              aria-label={t("doc.modeSwitchAria")}
+              className="inline-flex h-7 items-center rounded-lg border p-0.5"
+              style={{
+                backgroundColor: "rgba(255, 255, 255, 0.65)",
+                borderColor: DOC_THEME.border,
+              }}
+            >
+              <Tooltip content={t("doc.modeEdit")} shortcut={toggleModeShortcut}>
+                <button
+                  type="button"
+                  onClick={() => setMode("live")}
+                  className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition ${
+                    mode === "live"
+                      ? "bg-[#FDFCF8] text-[#23201A] shadow-xs"
+                      : "text-[#7A725A] hover:text-[#23201A]"
+                  }`}
+                >
+                  <PencilLine className="h-3 w-3" />
+                  <span>{t("doc.modeEdit")}</span>
+                </button>
+              </Tooltip>
+              <Tooltip content={t("doc.modeReading")} shortcut={toggleModeShortcut}>
+                <button
+                  type="button"
+                  onClick={() => setMode("reading")}
+                  className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition ${
+                    mode === "reading"
+                      ? "bg-[#FDFCF8] text-[#23201A] shadow-xs"
+                      : "text-[#7A725A] hover:text-[#23201A]"
+                  }`}
+                >
+                  <BookOpen className="h-3 w-3" />
+                  <span>{t("doc.modeReading")}</span>
+                </button>
+              </Tooltip>
+            </div>
+
+            <Tooltip content={t("doc.findButton")} shortcut={findShortcut}>
+              <button
+                type="button"
+                aria-label={t("doc.findButton")}
+                onClick={() => openFindBar(false)}
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+                  findOpen
+                    ? "bg-[#E8844E]/15 text-[#C86430]"
+                    : "text-[#7A725A] hover:bg-black/5 hover:text-[#23201A]"
+                }`}
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+
+            {snapshot && !snapshot.readOnly && (
+              <Tooltip content={t("doc.saveButton")} shortcut={saveShortcut}>
+                <button
+                  type="button"
+                  aria-label={t("doc.saveButton")}
+                  disabled={!isDirty || saving}
+                  onClick={() => void handleSave()}
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition ${
+                    isDirty
+                      ? "bg-[#E8844E] text-white shadow-xs hover:bg-[#DD763F]"
+                      : "text-[#8B8269] hover:bg-black/5 disabled:opacity-55"
+                  }`}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {saving ? t("doc.saving") : t("doc.saveButton")}
+                  </span>
+                </button>
+              </Tooltip>
+            )}
+
+            <div
+              className="mx-1 h-4 w-px"
+              style={{ backgroundColor: DOC_THEME.borderStrong }}
+            />
+
+            <button
+              type="button"
+              aria-label={t("doc.minimize")}
+              onClick={() => void documentBridge.minimizeWindow().catch(() => {})}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#7A725A] transition hover:bg-black/6 hover:text-[#23201A]"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={maximized ? t("doc.restore") : t("doc.maximize")}
+              onClick={() =>
+                void documentBridge
+                  .toggleMaximizeWindow()
+                  .then(setMaximized)
+                  .catch(() => {})
+              }
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#7A725A] transition hover:bg-black/6 hover:text-[#23201A]"
+            >
+              {maximized ? (
+                <Copy className="h-3 w-3" />
+              ) : (
+                <Square className="h-3 w-3" />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label={t("common.close")}
+              onClick={handleRequestClose}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#7A725A] transition hover:bg-[#DC2626]/12 hover:text-[#B91C1C]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* External change or error banners */}
+        {externalNotice && (
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+            style={{
+              backgroundColor: "rgba(232, 132, 78, 0.11)",
+              borderColor: "rgba(232, 132, 78, 0.28)",
+              color: "#8A4A24",
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {externalNotice === "deleted"
+                  ? t("doc.externalDeletedBanner")
+                  : t("doc.externalModifiedBanner")}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {externalNotice === "modified" && (
+                <button
+                  type="button"
+                  onClick={() => void handleReloadFromDisk()}
+                  className="inline-flex h-6 items-center gap-1 rounded-md bg-[#E8844E] px-2 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  {t("doc.reload")}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setExternalNotice(null)}
+                className="inline-flex h-6 items-center rounded-md px-2 text-[11px] font-medium hover:bg-black/5"
+              >
+                {t("doc.dismiss")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {actionError && (
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-1.5 text-xs"
+            style={{
+              backgroundColor: "rgba(220, 38, 38, 0.08)",
+              borderColor: "rgba(220, 38, 38, 0.22)",
+              color: "#B91C1C",
+            }}
+          >
+            <span className="truncate">{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="rounded p-0.5 hover:bg-black/5"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Main document canvas */}
+        <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {findOpen && (
+            <DocumentFindBar
+              query={findQuery}
+              onQueryChange={(next) => {
+                setFindQuery(next);
+                setActiveMatchIdx(next ? 0 : -1);
+              }}
+              replacement={replaceText}
+              onReplacementChange={setReplaceText}
+              caseSensitive={caseSensitive}
+              onToggleCaseSensitive={() => setCaseSensitive((v) => !v)}
+              replaceExpanded={replaceExpanded}
+              onToggleReplaceExpanded={() => setReplaceExpanded((v) => !v)}
+              canReplace={mode === "live" && !snapshot?.readOnly}
+              matchCount={effectiveMatchCount}
+              activeIndex={activeMatchIdx}
+              onPrev={() => handleFindStep(-1)}
+              onNext={() => handleFindStep(1)}
+              onReplaceCurrent={handleReplaceCurrent}
+              onReplaceAll={handleReplaceAll}
+              onClose={closeFindBar}
+              focusNonce={findFocusNonce}
+            />
+          )}
+
+          {!snapshot ? (
+            <div
+              className="flex h-full items-center justify-center px-6 text-xs"
+              style={{ color: DOC_THEME.muted }}
+            >
+              {loadError ? t("doc.loadFailed", { error: loadError }) : t("doc.loading")}
+            </div>
+          ) : (
+            <div
+              ref={editorHostRef}
+              className="dn-editor-host dn-doc-editor flex min-h-0 flex-1 flex-col overflow-hidden"
+              style={DOC_EDITOR_VARS}
+            >
+              <div className="mx-auto flex h-full w-full max-w-3xl flex-col overflow-hidden px-7 py-5 sm:px-10 sm:py-7">
+                <ObsidianMarkdownEditor
+                  ref={editorRef}
+                  value={content}
+                  onChange={setContent}
+                  mode={mode}
+                  readOnly={snapshot.readOnly}
+                  allowSvgImages={true}
+                  showTodoFab={false}
+                  labels={editorLabels}
+                  onOpenLink={handleOpenLink}
+                  resolveImageSrc={handleResolveImageSrc}
+                  onUploadImage={snapshot.readOnly ? undefined : handleUploadImage}
+                  extraExtensions={extraExtensions}
+                />
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* Unsaved changes close confirmation dialog */}
+        {confirmCloseOpen && (
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/25 px-4 backdrop-blur-[1px]"
+            onClick={() => setConfirmCloseOpen(false)}
+          >
+            <div
+              className="dn-popover-in w-full max-w-sm rounded-xl border p-4 shadow-xl"
+              style={{
+                backgroundColor: DOC_THEME.bg,
+                borderColor: DOC_THEME.borderStrong,
+                color: DOC_THEME.text,
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="text-[14px] font-semibold">
+                {t("doc.unsavedDialogTitle")}
+              </div>
+              <p
+                className="mt-1.5 text-xs leading-relaxed"
+                style={{ color: DOC_THEME.muted }}
+              >
+                {t("doc.unsavedDialogDesc", {
+                  name: snapshot?.fileName ?? "",
+                })}
+              </p>
+              <div className="mt-4 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmCloseOpen(false)}
+                  className="inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDiscardAndClose}
+                  className="inline-flex h-8 items-center rounded-lg border px-3 text-xs font-medium transition hover:bg-black/5"
+                  style={{
+                    borderColor: DOC_THEME.borderStrong,
+                    color: "#B91C1C",
+                  }}
+                >
+                  {t("doc.discardChanges")}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveAndClose()}
+                  className="inline-flex h-8 items-center rounded-lg bg-[#E8844E] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#DD763F] disabled:opacity-60"
+                >
+                  {t("doc.saveAndClose")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </Win10FrameWrapper>
+  );
+}
