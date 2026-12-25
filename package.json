@@ -16,6 +16,9 @@
     "tauri": "tauri",
     "dev:test": "powershell -ExecutionPolicy Bypass -File scripts/dev-test.ps1",
     "dev:clean": "node -e \"require('fs').rmSync('.daynote-dev', { recursive: true, force: true })\"",
+    "build:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-local-installer.ps1 -Trigger manual",
+    "build:local:async": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-local-installer.ps1 -Trigger manual -Async",
+    "hooks:install": "git config core.hooksPath .githooks",
     "bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {

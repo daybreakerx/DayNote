@@ -15,6 +15,7 @@ src-tauri/gen/schemas/
 .daynote-dev/
 .daynote-dev-notes/
 .env.dev
+local-builds/
 packaging/msix/screenshots/
 
 # OS & editor

@@ -150,6 +150,24 @@ pub fn should_expand_strip_on_click(
         && cursor_in_trigger
 }
 
+/// Decides whether an expanded docked window should stay open instead of starting its
+/// auto-hide countdown.
+pub fn should_keep_expanded_dock_open(
+    auto_hide_paused: bool,
+    mouse_down: bool,
+    hold_open: bool,
+    selection_hold: bool,
+    typing_recently: bool,
+    cursor_in_keep_open_zone: bool,
+) -> bool {
+    auto_hide_paused
+        || mouse_down
+        || hold_open
+        || selection_hold
+        || typing_recently
+        || cursor_in_keep_open_zone
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LogicalRect {
     pub x: f64,
@@ -1139,6 +1157,7 @@ struct NoteWindowRuntime {
     hover_entered_at: Option<Instant>,
     last_typing_at: Option<Instant>,
     hold_open: bool,
+    selection_hold: bool,
 }
 
 /// Per-window backoff state for hidden-position self-healing. Kept on the coordinator
@@ -1355,6 +1374,7 @@ impl DockManager {
                             rt.handle_slot = None;
                             rt.hidden_work_area = None;
                             rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                             rt.ignore_moved_until =
                                 Some(now + Duration::from_millis(POST_ANIM_IGNORE_MS));
                         }
@@ -1431,6 +1451,7 @@ impl DockManager {
                                 rt.applied_handle_visual = None;
                                 rt.handle_metrics = None;
                                 rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                             }
                         }
                     }
@@ -1678,6 +1699,7 @@ impl DockManager {
                     hover_entered_at: None,
                     last_typing_at: None,
                     hold_open: false,
+                    selection_hold: false,
                 },
             );
         }
@@ -1780,6 +1802,7 @@ impl DockManager {
                     rt.latest_moved_pos = None;
                     rt.mouse_left_at = None;
                     rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                 }
                 return first_time;
             }
@@ -2003,7 +2026,21 @@ impl DockManager {
         }
     }
 
-    pub fn notify_activity(&self, window_label: &str, typing: bool, hold_open: Option<bool>) {
+    pub fn on_window_unfocused(&self, window_label: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(rt) = guard.windows.get_mut(window_label) {
+                rt.selection_hold = false;
+            }
+        }
+    }
+
+    pub fn notify_activity(
+        &self,
+        window_label: &str,
+        typing: bool,
+        hold_open: Option<bool>,
+        selection_hold: Option<bool>,
+    ) {
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(rt) = guard.windows.get_mut(window_label) {
                 if typing {
@@ -2012,7 +2049,12 @@ impl DockManager {
                 if let Some(hold) = hold_open {
                     rt.hold_open = hold;
                 }
-                rt.mouse_left_at = None;
+                if let Some(selection) = selection_hold {
+                    rt.selection_hold = selection;
+                }
+                if typing || hold_open == Some(true) || selection_hold == Some(true) {
+                    rt.mouse_left_at = None;
+                }
             }
         }
     }
@@ -2250,6 +2292,7 @@ impl DockManager {
                         rt.handle_metrics = None;
                         rt.applied_handle_visual = None;
                         rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                     }
                 }
                 self.sync_effective_topmost(window_label, &win, true);
@@ -2295,6 +2338,7 @@ impl DockManager {
                         rt.handle_metrics = None;
                         rt.applied_handle_visual = None;
                         rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                     }
                 }
 
@@ -2447,6 +2491,7 @@ impl DockManager {
                         rt.expanded_rect = Some(current_exp);
                     }
                     rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                     if hide_mode == DockHideMode::Tag {
                         rt.hidden_work_area = Some((work_rect, scale));
                     } else {
@@ -2580,6 +2625,7 @@ impl DockManager {
                         rt.handle_metrics = None;
                         rt.applied_handle_visual = None;
                         rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                         rt.ignore_moved_until =
                             Some(Instant::now() + Duration::from_millis(POST_ANIM_IGNORE_MS));
                         true
@@ -2635,6 +2681,7 @@ impl DockManager {
                         rt.handle_metrics = None;
                         rt.applied_handle_visual = None;
                         rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                         rt.ignore_moved_until =
                             Some(Instant::now() + Duration::from_millis(POST_ANIM_IGNORE_MS));
                         true
@@ -2692,6 +2739,7 @@ impl DockManager {
                     rt.handle_metrics = None;
                     rt.applied_handle_visual = None;
                     rt.hover_entered_at = None;
+                    rt.selection_hold = false;
                 }
             }
             self.animate_to(app, window_label, ex, ey, Some(edge), DockVisualState::Expanded);
@@ -3834,16 +3882,19 @@ impl DockManager {
                         let typing_recently = rt.last_typing_at.is_some_and(|t| {
                             now.duration_since(t) < Duration::from_millis(TYPING_GRACE_MS)
                         });
-                        let keep_open = rt.auto_hide_paused
-                            || mouse_down
-                            || rt.hold_open
-                            || typing_recently
-                            || is_cursor_in_keep_open_zone(
+                        let keep_open = should_keep_expanded_dock_open(
+                            rt.auto_hide_paused,
+                            mouse_down,
+                            rt.hold_open,
+                            rt.selection_hold,
+                            typing_recently,
+                            is_cursor_in_keep_open_zone(
                                 cursor_pos.x,
                                 cursor_pos.y,
                                 win_rect,
                                 scale,
-                            );
+                            ),
+                        );
 
                         if keep_open {
                             if rt.mouse_left_at.is_some() {
@@ -5294,5 +5345,57 @@ mod tests {
             false,
             true
         ));
+    }
+
+    #[test]
+    fn expanded_dock_stays_open_while_selection_hold_active_and_clears_on_unfocus() {
+        assert!(!should_keep_expanded_dock_open(
+            false, false, false, false, false, false
+        ));
+        assert!(should_keep_expanded_dock_open(
+            false, false, false, true, false, false
+        ));
+
+        let mgr = DockManager::new();
+        mgr.register_window(
+            "note-win-sel",
+            "note-sel",
+            1,
+            Some(DockEdge::Right),
+            false,
+            false,
+            None,
+        );
+        mgr.notify_activity("note-win-sel", false, None, Some(true));
+        {
+            let guard = mgr.inner.lock().unwrap();
+            let rt = guard.windows.get("note-win-sel").unwrap();
+            assert!(rt.selection_hold);
+            assert!(!rt.hold_open);
+        }
+
+        // Releasing selection_hold preserves any active leave timer instead of deferring hide.
+        {
+            let mut guard = mgr.inner.lock().unwrap();
+            let rt = guard.windows.get_mut("note-win-sel").unwrap();
+            rt.mouse_left_at = Some(Instant::now());
+        }
+        mgr.notify_activity("note-win-sel", false, None, Some(false));
+        {
+            let guard = mgr.inner.lock().unwrap();
+            let rt = guard.windows.get("note-win-sel").unwrap();
+            assert!(!rt.selection_hold);
+            assert!(rt.mouse_left_at.is_some());
+        }
+
+        // Native window blur clears selection_hold without disturbing hold_open.
+        mgr.notify_activity("note-win-sel", false, Some(true), Some(true));
+        mgr.on_window_unfocused("note-win-sel");
+        {
+            let guard = mgr.inner.lock().unwrap();
+            let rt = guard.windows.get("note-win-sel").unwrap();
+            assert!(!rt.selection_hold);
+            assert!(rt.hold_open);
+        }
     }
 }

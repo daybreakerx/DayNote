@@ -712,9 +712,10 @@ pub async fn notify_note_activity(
     id: String,
     typing: bool,
     hold_open: Option<bool>,
+    selection_hold: Option<bool>,
 ) -> Result<(), String> {
     let label = resolve_window_label(&app, &id).unwrap_or(id);
-    dock.notify_activity(&label, typing, hold_open);
+    dock.notify_activity(&label, typing, hold_open, selection_hold);
     Ok(())
 }
 

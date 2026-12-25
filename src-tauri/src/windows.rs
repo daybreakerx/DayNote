@@ -652,6 +652,7 @@ fn open_host_window(
         }
         WindowEvent::Focused(false) => {
             platform::hide_native_tooltip_for_owner(&event_label);
+            dock_manager.on_window_unfocused(&event_label);
         }
         WindowEvent::Moved(pos) => {
             platform::hide_native_tooltip_for_owner(&event_label);

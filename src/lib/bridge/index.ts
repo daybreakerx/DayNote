@@ -707,13 +707,15 @@ export const noteBridge = {
   async notifyNoteActivity(
     id: string,
     typing: boolean,
-    holdOpen?: boolean
+    holdOpen?: boolean,
+    selectionHold?: boolean
   ): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke<void>("notify_note_activity", {
       id,
       typing,
       holdOpen: holdOpen ?? null,
+      selectionHold: selectionHold ?? null,
     });
   },
 

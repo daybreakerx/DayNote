@@ -3,19 +3,25 @@ import {
   ObsidianMarkdownEditor,
   type ObsidianMarkdownEditorHandle,
 } from "@daybreakerx/markdown-editor/react";
-import type { Extension } from "@codemirror/state";
+import type { EditorState, Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import { ListTodo } from "lucide-react";
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
 } from "react";
 import type { InsertMarkdownPayload } from "../lib/bridge";
 import { toSharedInsertPayload } from "../lib/insertMarkdownPayload";
+import { createOrderedListMarkerExtension } from "../lib/orderedListMarker";
 import { adaptResolvedImageSrc } from "../lib/resolveImageSrc";
+import {
+  createSelectionHoldController,
+  type SelectionHoldController,
+} from "../lib/selectionHold";
 import { formatShortcutLabel } from "../types/settings";
 import { getEditorLabels, useI18n } from "../lib/i18n";
 import { Tooltip } from "./Tooltip";
@@ -43,6 +49,28 @@ interface MarkdownEditorProps {
   resolveImageSrc?: (src: string) => Promise<string | null>;
   initialFoldedHeadings?: string[];
   onFoldedHeadingsChange?: (fingerprints: string[]) => void;
+  onSelectionHoldChange?: (holding: boolean) => void;
+}
+
+function getEditorSelectionKey(state: EditorState): string | null {
+  const nonEmpty = state.selection.ranges.filter((range) => !range.empty);
+  if (nonEmpty.length === 0) return null;
+  return nonEmpty.map((range) => `${range.from}:${range.to}`).join(",");
+}
+
+function createSelectionHoldExtension(
+  controllerRef: { current: SelectionHoldController }
+): Extension {
+  return EditorView.updateListener.of((update) => {
+    if (!update.selectionSet && !update.focusChanged && !update.docChanged) {
+      return;
+    }
+    const ctrl = controllerRef.current;
+    const isWindowFocused =
+      typeof document === "undefined" ? true : document.hasFocus();
+    ctrl.setFocused(update.view.hasFocus && isWindowFocused);
+    ctrl.setSelectionKey(getEditorSelectionKey(update.state));
+  });
 }
 
 /**
@@ -79,11 +107,39 @@ export const MarkdownEditor = forwardRef<
     resolveImageSrc,
     initialFoldedHeadings,
     onFoldedHeadingsChange,
+    onSelectionHoldChange,
   },
   ref
 ) {
   const innerRef = useRef<ObsidianMarkdownEditorHandle | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const onSelectionHoldChangeRef = useRef(onSelectionHoldChange);
+  onSelectionHoldChangeRef.current = onSelectionHoldChange;
+  const selectionHoldRef = useRef<SelectionHoldController | null>(null);
+  if (!selectionHoldRef.current) {
+    selectionHoldRef.current = createSelectionHoldController((holding) => {
+      onSelectionHoldChangeRef.current?.(holding);
+    });
+  }
+  const selectionHoldController = selectionHoldRef.current;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleWindowBlur = () => {
+      selectionHoldController.setFocused(false);
+    };
+    const handleWindowFocus = () => {
+      const view = viewRef.current;
+      selectionHoldController.setFocused(Boolean(view?.hasFocus));
+    };
+    window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("focus", handleWindowFocus);
+      selectionHoldController.reset();
+    };
+  }, [selectionHoldController]);
 
   useImperativeHandle(
     ref,
@@ -131,7 +187,13 @@ export const MarkdownEditor = forwardRef<
   }, []);
 
   const extraExtensions = useMemo(
-    () => [createViewCaptureExtension(viewRef)],
+    () => [
+      createViewCaptureExtension(viewRef),
+      createOrderedListMarkerExtension(),
+      createSelectionHoldExtension(
+        selectionHoldRef as { current: SelectionHoldController }
+      ),
+    ],
     []
   );
 
@@ -146,8 +208,16 @@ export const MarkdownEditor = forwardRef<
   const editorLabels = useMemo(() => getEditorLabels(locale), [locale]);
   const todoShortcutLabel = formatShortcutLabel("CmdOrCtrl+L");
 
+  const handleClipboardConsume = useCallback(() => {
+    selectionHoldController.markCopiedOrCut();
+  }, [selectionHoldController]);
+
   return (
-    <div className="dn-editor-host group relative h-full w-full overflow-hidden">
+    <div
+      className="dn-editor-host group relative h-full w-full overflow-hidden"
+      onCopyCapture={handleClipboardConsume}
+      onCutCapture={handleClipboardConsume}
+    >
       <ObsidianMarkdownEditor
         ref={innerRef}
         value={value}

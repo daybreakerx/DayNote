@@ -1,0 +1,58 @@
+#!/bin/sh
+# Trigger an asynchronous local NSIS installer build on branch push without blocking `git push`.
+# Set DAYNOTE_SKIP_LOCAL_BUILD=1 to bypass for a single push.
+
+if [ "${DAYNOTE_SKIP_LOCAL_BUILD:-0}" = "1" ]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
+if [ -z "$REPO_ROOT" ]; then
+  exit 0
+fi
+
+SCRIPT_PATH="$REPO_ROOT/scripts/build-local-installer.ps1"
+if [ ! -f "$SCRIPT_PATH" ]; then
+  exit 0
+fi
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+TARGET_SHA=""
+TARGET_BRANCH=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "$local_ref" ] && continue
+  [ "$local_sha" = "$ZERO_SHA" ] && continue
+  case "$local_ref" in
+    refs/heads/gh-pages)
+      continue
+      ;;
+    refs/heads/*)
+      TARGET_SHA="$local_sha"
+      TARGET_BRANCH="${local_ref#refs/heads/}"
+      ;;
+  esac
+done
+
+if [ -z "$TARGET_SHA" ]; then
+  exit 0
+fi
+
+SHORT_SHA="$(printf '%s' "$TARGET_SHA" | cut -c1-7)"
+
+if command -v cygpath >/dev/null 2>&1; then
+  SCRIPT_WIN="$(cygpath -w "$SCRIPT_PATH")"
+else
+  SCRIPT_WIN="$SCRIPT_PATH"
+fi
+
+if command -v powershell.exe >/dev/null 2>&1; then
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$SCRIPT_WIN" \
+    -Async \
+    -CommitSha "$TARGET_SHA" \
+    -Branch "$TARGET_BRANCH" \
+    -Trigger "pre-push" </dev/null >/dev/null 2>&1
+  echo "[DayNote] Queued async local NSIS build ($SHORT_SHA @ $TARGET_BRANCH) -> local-builds/"
+fi
+
+exit 0

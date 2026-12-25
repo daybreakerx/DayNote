@@ -1588,6 +1588,20 @@ export function StickyNoteWindow({
     );
   }, [editingTitle, effectiveWindowLabel, menuOpen, overflowOpen]);
 
+  const handleSelectionHoldChange = useCallback(
+    (holding: boolean) => {
+      fireAndForget(
+        noteBridge.notifyNoteActivity(
+          effectiveWindowLabel,
+          false,
+          undefined,
+          holding
+        )
+      );
+    },
+    [effectiveWindowLabel]
+  );
+
   // Focus and select the title input whenever title editing starts (also handles autoFocusTitle on mount)
   useEffect(() => {
     if (!editingTitle) return;
@@ -3239,6 +3253,7 @@ export function StickyNoteWindow({
           resolveImageSrc={handleResolveImageSrc}
           initialFoldedHeadings={note.meta.foldedHeadings}
           onFoldedHeadingsChange={handleFoldedHeadingsChange}
+          onSelectionHoldChange={handleSelectionHoldChange}
         />
       </main>
 
