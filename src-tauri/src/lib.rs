@@ -12,7 +12,8 @@ mod utility_reveal;
 mod watcher;
 mod windows;
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use daynote_core::NoteStore;
@@ -41,6 +42,38 @@ impl StickySubsystemState {
 
     pub(crate) fn is_started(&self) -> bool {
         self.started.lock().map(|g| *g).unwrap_or(false)
+    }
+}
+
+/// Captures launch requests forwarded via `tauri_plugin_single_instance` while an exiting
+/// process is still running its bounded quit flush so the user's quick relaunch is replayed
+/// cleanly once the single-instance lock is released in `RunEvent::Exit`.
+pub(crate) struct PendingExitRelaunch {
+    args: Mutex<Option<Vec<OsString>>>,
+}
+
+impl PendingExitRelaunch {
+    fn new() -> Self {
+        Self {
+            args: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn record(&self, files: Vec<PathBuf>) {
+        let Ok(mut guard) = self.args.lock() else {
+            return;
+        };
+        let entry = guard.get_or_insert_with(Vec::new);
+        for file in files {
+            let os = file.into_os_string();
+            if !entry.iter().any(|existing| existing == &os) {
+                entry.push(os);
+            }
+        }
+    }
+
+    pub(crate) fn take(&self) -> Option<Vec<OsString>> {
+        self.args.lock().ok().and_then(|mut guard| guard.take())
     }
 }
 
@@ -78,7 +111,6 @@ pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
     if let Err(error) = tray::setup_tray(app) {
         eprintln!("DayNote failed to initialize tray icon: {error}");
     }
-    tray::prewarm_tray_menu(app);
     settings::register_configured_shortcuts(app);
 
     let dock_manager = app.state::<DockManager>().inner().clone();
@@ -88,10 +120,13 @@ pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
     sync_manager.start_background_tasks(app.clone());
     updater::schedule_startup_check(app.clone());
 
-    // Restore existing visible groups & notes off the main UI thread with auto_focus_title = false.
+    // Restore visible groups & notes first, then prewarm hidden tray windows sequentially on the
+    // same blocking worker so cold start never hammers the Win32 main thread with concurrent
+    // WebView2 creations.
     let startup_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _ = restore_visible_windows(&startup_handle);
+        tray::prewarm_tray_menu_blocking(&startup_handle);
     });
 
     true
@@ -129,6 +164,15 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let cwd_path = (!cwd.trim().is_empty()).then(|| Path::new(&cwd));
             let files = document::extract_markdown_file_args(argv.iter(), cwd_path);
+            if app
+                .try_state::<sync::SyncManager>()
+                .is_some_and(|sync| sync.is_exiting())
+            {
+                if let Some(relaunch) = app.try_state::<PendingExitRelaunch>() {
+                    relaunch.record(files);
+                }
+                return;
+            }
             if !files.is_empty() {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -187,6 +231,7 @@ pub fn run() {
             app.manage(WindowRegistry::new());
             app.manage(DocumentManager::new());
             app.manage(StickySubsystemState::new());
+            app.manage(PendingExitRelaunch::new());
             let dock_manager = DockManager::with_dock_settings(
                 initial_hide_mode,
                 initial_strip_width,
@@ -347,7 +392,42 @@ pub fn run() {
         RunEvent::Exit => {
             platform::destroy_native_tooltip();
             platform::clear_all_dock_handles(app_handle);
+            if let Some(args) = app_handle
+                .try_state::<PendingExitRelaunch>()
+                .and_then(|state| state.take())
+            {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if !cfg!(debug_assertions) {
+                    tauri_plugin_single_instance::destroy(app_handle);
+                }
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).args(args).spawn();
+                }
+            }
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_exit_relaunch_tracks_normal_and_deduped_file_launches() {
+        let state = PendingExitRelaunch::new();
+        assert_eq!(state.take(), None);
+
+        state.record(Vec::new());
+        assert_eq!(state.take(), Some(Vec::new()));
+        assert_eq!(state.take(), None);
+
+        let a = PathBuf::from("a.md");
+        let b = PathBuf::from("b.md");
+        state.record(vec![a.clone()]);
+        state.record(vec![a.clone(), b.clone()]);
+        state.record(Vec::new());
+        assert_eq!(state.take(), Some(vec![a.into_os_string(), b.into_os_string()]));
+        assert_eq!(state.take(), None);
+    }
 }

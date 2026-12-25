@@ -12,6 +12,8 @@ pub fn uses_css_rounded_frame() -> bool {
 
 pub fn apply_rounded_window_corners(_window: &WebviewWindow) {}
 
+pub fn apply_tool_window_style(_window: &WebviewWindow) {}
+
 pub fn apply_sticky_window_style(_window: &WebviewWindow) {
     // Reserved for macOS NSVisualEffect / NSWindowCollectionBehavior tuning during macOS port.
 }

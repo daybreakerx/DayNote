@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use daynote_core::{NoteColor, NotePatch, TabGroupPatch};
@@ -38,6 +38,13 @@ const NOTE_ITEM_HEIGHT: f64 = 30.0;
 const TRAY_PREVIEW_GAP_LOGICAL: f64 = 8.0;
 const TRAY_MENU_SHOW_GRACE_MS: u64 = 150;
 const TRAY_BLUR_DEBOUNCE_MS: u64 = 80;
+const TRAY_HIDE_WAIT_TIMEOUT_MS: u64 = 500;
+
+static TRAY_WINDOW_BUILD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn tray_window_build_lock() -> &'static Mutex<()> {
+    TRAY_WINDOW_BUILD_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 #[derive(Clone, Default)]
 pub struct TrayMenuState {
@@ -448,6 +455,30 @@ pub fn hide_tray_menu(app: &AppHandle) {
     });
 }
 
+/// Hides the tray menu and preview on the Win32/UI main thread and waits (with a bounded timeout)
+/// for the hide to complete before a caller starts building a new WebView2 window.
+pub async fn hide_tray_menu_and_wait(app: &AppHandle) {
+    if let Some(state) = app.try_state::<TrayMenuState>() {
+        state.bump_session_gen();
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let app_handle = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            if let Some(preview) = app_handle.get_webview_window(TRAY_PREVIEW_LABEL) {
+                platform::hide_window(&preview);
+            }
+            if let Some(menu) = app_handle.get_webview_window(TRAY_MENU_LABEL) {
+                platform::hide_window(&menu);
+            }
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(TRAY_HIDE_WAIT_TIMEOUT_MS), rx).await;
+    }
+}
+
 pub fn handle_tray_menu_blur(app: &AppHandle) {
     let blur_gen = app
         .try_state::<TrayMenuState>()
@@ -493,8 +524,19 @@ pub fn handle_tray_menu_blur(app: &AppHandle) {
     });
 }
 
+fn is_app_exiting(app: &AppHandle) -> bool {
+    app.try_state::<crate::sync::SyncManager>()
+        .is_some_and(|sync| sync.is_exiting())
+}
+
 pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
-    if app.get_webview_window(TRAY_MENU_LABEL).is_some() {
+    if is_app_exiting(app) || app.get_webview_window(TRAY_MENU_LABEL).is_some() {
+        return Ok(());
+    }
+    let _build_guard = tray_window_build_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if is_app_exiting(app) || app.get_webview_window(TRAY_MENU_LABEL).is_some() {
         return Ok(());
     }
     let win10_frame = platform::uses_css_rounded_frame();
@@ -530,6 +572,7 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
     };
     let window = builder.build().map_err(|error| error.to_string())?;
 
+    platform::apply_tool_window_style(&window);
     if !win10_frame {
         platform::apply_rounded_window_corners(&window);
     }
@@ -552,7 +595,13 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
-    if app.get_webview_window(TRAY_PREVIEW_LABEL).is_some() {
+    if is_app_exiting(app) || app.get_webview_window(TRAY_PREVIEW_LABEL).is_some() {
+        return Ok(());
+    }
+    let _build_guard = tray_window_build_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if is_app_exiting(app) || app.get_webview_window(TRAY_PREVIEW_LABEL).is_some() {
         return Ok(());
     }
     let win10_frame = platform::uses_css_rounded_frame();
@@ -593,6 +642,7 @@ pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
     };
     let window = builder.build().map_err(|error| error.to_string())?;
 
+    platform::apply_tool_window_style(&window);
     if !win10_frame {
         platform::apply_rounded_window_corners(&window);
     }
@@ -606,14 +656,12 @@ pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Pre-creates the hidden `tray-menu` and `tray-preview` windows off the main thread so
-/// right-clicking the tray icon and hovering rows feel instantaneous.
-pub fn prewarm_tray_menu(app: &AppHandle) {
-    let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _ = ensure_tray_menu_window(&app_handle);
-        let _ = ensure_tray_preview_window(&app_handle);
-    });
+/// Pre-creates the hidden `tray-menu` and `tray-preview` windows synchronously on a blocking
+/// worker thread so startup can sequence them after visible sticky notes without hammering the
+/// Win32 main thread with concurrent WebView2 builds.
+pub fn prewarm_tray_menu_blocking(app: &AppHandle) {
+    let _ = ensure_tray_menu_window(app);
+    let _ = ensure_tray_preview_window(app);
 }
 
 pub fn show_tray_preview_blocking(
@@ -727,6 +775,10 @@ pub fn refresh_tray_tooltip(app: &AppHandle) {
     }
 }
 
+pub fn remove_tray_icon(app: &AppHandle) {
+    let _ = app.remove_tray_by_id(TRAY_ICON_ID);
+}
+
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let tooltip = crate::i18n::tray_tooltip(crate::i18n::current_language());
     TrayIconBuilder::with_id(TRAY_ICON_ID)
@@ -773,9 +825,10 @@ pub fn toggle_tray_menu(app: &AppHandle, position: PhysicalPosition<f64>, rect: 
 }
 
 fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rect: Rect) {
-    if let Some(state) = app.try_state::<TrayMenuState>() {
-        state.bump_session_gen();
-    }
+    let session_gen = app
+        .try_state::<TrayMenuState>()
+        .map(|state| state.bump_session_gen())
+        .unwrap_or(0);
     hide_tray_preview(app);
     let snapshot = build_tray_snapshot(app);
     let height = compute_tray_menu_height(snapshot.notes.len());
@@ -853,19 +906,39 @@ fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rec
     if app.get_webview_window(TRAY_MENU_LABEL).is_none() {
         let _ = ensure_tray_menu_window(app);
     }
-    let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) else {
+    if app.get_webview_window(TRAY_MENU_LABEL).is_none() {
         return;
-    };
-
-    let _ = window.set_size(LogicalSize::new(outer_width, outer_height));
-    let _ = app.emit_to(TRAY_MENU_LABEL, TRAY_REFRESH_EVENT, &snapshot);
-    let _ = window.set_position(PhysicalPosition::new(px, py));
-    if let Some(state) = app.try_state::<TrayMenuState>() {
-        state.mark_shown();
     }
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
+
+    // Perform final session check + geometry + taskbar suppression + show atomically on the main
+    // UI thread so a stale show can never resurrect the popup after `hide_tray_menu` and Windows
+    // never registers a taskbar tab for `tray-menu`.
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if is_app_exiting(&app_handle) {
+            return;
+        }
+        let still_current = app_handle
+            .try_state::<TrayMenuState>()
+            .map(|state| state.is_session_current(session_gen))
+            .unwrap_or(true);
+        if !still_current {
+            return;
+        }
+        let Some(window) = app_handle.get_webview_window(TRAY_MENU_LABEL) else {
+            return;
+        };
+        let _ = window.set_size(LogicalSize::new(outer_width, outer_height));
+        let _ = app_handle.emit_to(TRAY_MENU_LABEL, TRAY_REFRESH_EVENT, &snapshot);
+        let _ = window.set_position(PhysicalPosition::new(px, py));
+        if let Some(state) = app_handle.try_state::<TrayMenuState>() {
+            state.mark_shown();
+        }
+        let _ = window.show();
+        let _ = window.unminimize();
+        platform::apply_tool_window_style(&window);
+        let _ = window.set_focus();
+    });
 }
 
 pub fn show_all_notes_blocking(app: &AppHandle) {

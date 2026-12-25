@@ -473,6 +473,10 @@ impl SyncManager {
             .is_ok()
     }
 
+    pub fn is_exiting(&self) -> bool {
+        self.exiting.load(Ordering::Acquire)
+    }
+
     /// Best-effort bounded flush invoked asynchronously by the tray Quit action before `app.exit(0)`.
     pub async fn flush_before_exit(&self, app: &AppHandle, timeout: Duration) {
         if !self.should_auto_write() {

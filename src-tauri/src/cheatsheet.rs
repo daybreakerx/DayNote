@@ -298,6 +298,7 @@ pub fn open_cheatsheet_window_blocking(app: &AppHandle) -> Result<(), String> {
         }
     };
 
+    crate::platform::apply_tool_window_style(&window);
     if !win10_frame {
         crate::platform::apply_rounded_window_corners(&window);
     }
@@ -348,9 +349,12 @@ pub fn insert_markdown_into_last_note_blocking(
         .map_err(|e| e.to_string())?;
 
     if let Some(win) = app.get_webview_window(&target.window_label) {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
+        let _ = app.run_on_main_thread(move || {
+            let _ = win.show();
+            let _ = win.unminimize();
+            crate::platform::apply_sticky_window_style(&win);
+            let _ = win.set_focus();
+        });
     }
 
     if let Some(state) = app.try_state::<LastFocusedNoteState>() {

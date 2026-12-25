@@ -1968,6 +1968,7 @@ impl DockManager {
 
         if should_apply {
             let _ = win.set_always_on_top(desired);
+            platform::apply_tool_window_style(win);
         }
     }
 
@@ -2224,8 +2225,11 @@ impl DockManager {
         #[cfg(target_os = "windows")]
         if prev_visual_state == DockVisualState::Hidden && !win.is_visible().unwrap_or(false) {
             let _ = win.set_position(PhysicalPosition::new(base_rect.x, base_rect.y));
-            let _ = win.show();
-            platform::apply_sticky_window_style(&win);
+            let show_win = win.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = show_win.show();
+                platform::apply_sticky_window_style(&show_win);
+            });
         }
         #[cfg(not(target_os = "windows"))]
         let _ = prev_visual_state;
@@ -2591,8 +2595,11 @@ impl DockManager {
             }
             platform::set_window_no_activate(&win, false);
             if !win.is_visible().unwrap_or(true) {
-                let _ = win.show();
-                platform::apply_sticky_window_style(&win);
+                let show_win = win.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let _ = show_win.show();
+                    platform::apply_sticky_window_style(&show_win);
+                });
             }
             self.animate_to(
                 app,
@@ -2652,8 +2659,11 @@ impl DockManager {
                     );
                     let _ = win.set_position(PhysicalPosition::new(off_x, off_y));
                     platform::remove_dock_handle(app, window_label);
-                    let _ = win.show();
-                    platform::apply_sticky_window_style(&win);
+                    let show_win = win.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let _ = show_win.show();
+                        platform::apply_sticky_window_style(&show_win);
+                    });
                     Some((off_x, off_y))
                 } else {
                     platform::remove_dock_handle(app, window_label);
