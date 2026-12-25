@@ -937,7 +937,7 @@ impl SyncManager {
     ) -> Result<(), String> {
         {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
-            if guard.config.account_id.is_none() || guard.paused_for_dir_switch {
+            if !can_run_manual_sync(&guard.config, guard.paused_for_dir_switch) {
                 return Ok(());
             }
             if guard.sync_in_flight {
@@ -985,13 +985,13 @@ impl SyncManager {
                     }
                     guard.last_synced_at = Some(chrono::Utc::now().to_rfc3339());
                     guard.last_error = None;
-                    guard.status = if outcome.writable_blocked {
-                        SyncStatusKind::ExpiredReadonly
-                    } else if !guard.config.sync_enabled {
-                        SyncStatusKind::Paused
-                    } else {
-                        SyncStatusKind::Synced
-                    };
+                    if outcome.writable_blocked {
+                        if let Some(sub) = guard.subscription.as_mut() {
+                            sub.writable = false;
+                        }
+                    }
+                    guard.status =
+                        resolve_post_sync_status(guard.config.sync_enabled, outcome.writable_blocked);
                     None
                 }
                 Err(err) => {
@@ -1374,6 +1374,24 @@ fn current_notes_dir(app: &AppHandle) -> Option<PathBuf> {
     let state = app.try_state::<AppState>()?;
     let store = state.store.lock().ok()?;
     Some(store.notes_dir().to_path_buf())
+}
+
+/// 手动触发同步 / 刷新权益的前置门槛：
+/// 只要已登录且未处于切目录暂停，即便本地缓存状态为 `ExpiredReadonly`、不可写或已暂停，
+/// 仍必须放行，确保无条件发起 `GET /v1/me`（触发云端支付宝即刻收惰性对账）并按最新权益恢复同步。
+fn can_run_manual_sync(config: &PersistedAccountConfig, paused_for_dir_switch: bool) -> bool {
+    config.account_id.is_some() && !paused_for_dir_switch
+}
+
+/// 根据一次同步周期结果计算最新状态。
+fn resolve_post_sync_status(sync_enabled: bool, writable_blocked: bool) -> SyncStatusKind {
+    if writable_blocked {
+        SyncStatusKind::ExpiredReadonly
+    } else if !sync_enabled {
+        SyncStatusKind::Paused
+    } else {
+        SyncStatusKind::Synced
+    }
 }
 
 /// 后台调度（180s/30s 轮询、4s/20s 慢通道防抖与 300ms 快通道）是否允许发起同步。
@@ -1814,6 +1832,39 @@ mod tests {
             Some(now - Duration::from_secs(EDIT_ACTIVE_GUARD_SECS)),
             now
         ));
+    }
+
+    #[test]
+    fn manual_sync_is_allowed_from_expired_readonly_to_refresh_entitlements() {
+        let mut config = logged_in_config();
+        assert!(can_run_manual_sync(&config, false));
+
+        // 即使本地曾关闭自动同步或处于过期只读态，手动刷新权益仍应放行以触发 /v1/me 惰性对账。
+        config.sync_enabled = false;
+        assert!(can_run_manual_sync(&config, false));
+
+        // 切目录中或未登录时拦截。
+        assert!(!can_run_manual_sync(&config, true));
+        config.account_id = None;
+        assert!(!can_run_manual_sync(&config, false));
+    }
+
+    #[test]
+    fn post_sync_status_recovers_from_expired_readonly_after_lazy_reconcile() {
+        let config = logged_in_config();
+
+        // 仍处于不可写只读态
+        let expired_status = resolve_post_sync_status(config.sync_enabled, true);
+        assert_eq!(expired_status, SyncStatusKind::ExpiredReadonly);
+        assert!(!should_schedule_auto_write(&config, expired_status, false, false));
+
+        // /v1/me 惰性对账返回 active (writable = true) 后自动恢复为 Synced 且放开写侧同步
+        let recovered_status = resolve_post_sync_status(config.sync_enabled, false);
+        assert_eq!(recovered_status, SyncStatusKind::Synced);
+        assert!(should_schedule_auto_write(&config, recovered_status, false, true));
+
+        // 若用户显式暂停了自动同步，则回落到 Paused
+        assert_eq!(resolve_post_sync_status(false, false), SyncStatusKind::Paused);
     }
 }
 

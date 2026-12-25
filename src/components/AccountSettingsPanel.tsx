@@ -9,6 +9,11 @@ import {
 import { useEffect, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey, type TranslationParams } from "../lib/i18n";
+import {
+  dismissSubscriptionNotice,
+  evaluateSubscriptionNotice,
+  isSubscriptionNoticeDismissed,
+} from "../lib/subscriptionNotice";
 import { useDelayedSyncing } from "../lib/syncHelpers";
 import type { CloudRegion, SyncSnapshot } from "../types/sync";
 import { Tooltip } from "./Tooltip";
@@ -120,7 +125,23 @@ export function AccountSettingsPanel({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [dismissedNoticeKeys, setDismissedNoticeKeys] = useState<Record<string, boolean>>({});
   const showSyncSpinner = useDelayedSyncing(sync?.status === "syncing");
+
+  const subscriptionNotice = evaluateSubscriptionNotice(sync);
+  const showSubscriptionNotice =
+    subscriptionNotice !== null &&
+    !dismissedNoticeKeys[subscriptionNotice.storageKey] &&
+    !isSubscriptionNoticeDismissed(subscriptionNotice.storageKey);
+
+  const handleDismissSubscriptionNotice = () => {
+    if (!subscriptionNotice) return;
+    dismissSubscriptionNotice(subscriptionNotice.storageKey);
+    setDismissedNoticeKeys((prev) => ({
+      ...prev,
+      [subscriptionNotice.storageKey]: true,
+    }));
+  };
 
   // 头像地址是 6 小时有效期的签名 URL，重新拉取后可能变化：
   // 地址一变就重置失败标记，让新地址有机会重新加载。
@@ -483,27 +504,74 @@ export function AccountSettingsPanel({
             </button>
           </div>
 
-          {isExpired && (
+          {showSubscriptionNotice && subscriptionNotice && (
             <div
-              className="rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed"
+              className="rounded-lg border px-3 py-2.5 text-[11.5px] leading-relaxed"
               style={{
-                backgroundColor: "rgba(220, 38, 38, 0.06)",
-                borderColor: "rgba(220, 38, 38, 0.22)",
-                color: "#991B1B",
+                backgroundColor: "#FFFDF2",
+                borderColor: THEME.border,
+                color: "#574C34",
               }}
             >
-              <div>
-                <strong>{t("account.expiredBannerTitle")}</strong>{" "}
-                {t("account.expiredBannerDesc")}
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold text-[#23201A]">
+                    {subscriptionNotice.kind === "trial_ending"
+                      ? t("account.notice.trialTitle", { days: subscriptionNotice.daysLeft })
+                      : subscriptionNotice.kind === "pass_ending"
+                        ? t("account.notice.passTitle", { days: subscriptionNotice.daysLeft })
+                        : t("account.notice.expiredTitle")}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed" style={{ color: THEME.muted }}>
+                    {subscriptionNotice.kind === "trial_ending"
+                      ? t("account.notice.trialDesc")
+                      : subscriptionNotice.kind === "pass_ending"
+                        ? t("account.notice.passDesc")
+                        : t("account.notice.expiredDesc")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label={t("account.dismissNotice")}
+                  className="grid h-5 w-5 shrink-0 place-items-center rounded text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
+                  onClick={handleDismissSubscriptionNotice}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <button
-                type="button"
-                className={`${PRIMARY_BUTTON_CLASS} mt-2 h-6 px-2.5 text-[11px]`}
-                onClick={() => handleOpenExternal("/?tab=billing")}
-              >
-                <span>{t("account.renewWeb")}</span>
-                <ExternalLink className="h-3 w-3" />
-              </button>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
+                  onClick={() => handleOpenExternal("/?tab=billing")}
+                >
+                  <span>
+                    {subscriptionNotice.kind === "trial_ending"
+                      ? t("account.notice.viewPlans")
+                      : subscriptionNotice.kind === "pass_ending"
+                        ? t("account.notice.renewNow")
+                        : t("account.notice.viewBilling")}
+                  </span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+                {subscriptionNotice.kind === "expired" && (
+                  <button
+                    type="button"
+                    className={`${GHOST_BUTTON_CLASS} h-6 px-2 text-[11px]`}
+                    disabled={busy || isSyncing}
+                    onClick={() => void runAction(() => syncBridge.syncNow())}
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${showSyncSpinner ? "animate-spin" : ""}`}
+                    />
+                    <span>
+                      {isSyncing
+                        ? t("account.syncingBtn")
+                        : t("account.refreshEntitlementBtn")}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -553,25 +621,25 @@ export function AccountSettingsPanel({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              {!isExpired && (
-                <button
-                  type="button"
-                  className={SECONDARY_BUTTON_CLASS}
-                  disabled={busy || isSyncing || !sync.syncEnabled}
-                  onClick={() => void runAction(() => syncBridge.syncNow())}
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${showSyncSpinner ? "animate-spin" : ""}`}
-                  />
-                  <span>
-                    {isSyncing
-                      ? t("account.syncingBtn")
-                      : isDeletionPending
-                        ? t("account.recheckBtn")
+              <button
+                type="button"
+                className={SECONDARY_BUTTON_CLASS}
+                disabled={busy || isSyncing || (!isExpired && !isDeletionPending && !sync.syncEnabled)}
+                onClick={() => void runAction(() => syncBridge.syncNow())}
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${showSyncSpinner ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {isSyncing
+                    ? t("account.syncingBtn")
+                    : isDeletionPending
+                      ? t("account.recheckBtn")
+                      : isExpired
+                        ? t("account.refreshEntitlementBtn")
                         : t("account.syncNowBtn")}
-                  </span>
-                </button>
-              )}
+                </span>
+              </button>
               <button
                 type="button"
                 role="switch"

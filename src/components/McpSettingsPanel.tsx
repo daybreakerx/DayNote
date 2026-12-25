@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, Search } from "lucide-react";
+import { BookOpen, Check, Copy, ExternalLink, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n } from "../lib/i18n";
@@ -186,6 +186,7 @@ export function McpSettingsPanel({
     (sync.subscription !== null && !sync.subscription.writable);
   const baseOrigin = sync.cloudOrigin.replace(/\/+$/, "");
   const stdUrl = endpoints?.standard ?? `${baseOrigin}/mcp`;
+  const agentPrompt = t("mcp.agentPromptTemplate", { url: stdUrl });
 
   return (
     <div>
@@ -259,12 +260,53 @@ export function McpSettingsPanel({
             </div>
           )}
 
+          <div className="h-px" style={{ backgroundColor: THEME.border }} />
+          <div className="flex items-center justify-between gap-3">
+            <span
+              className="text-[11px] leading-snug"
+              style={{ color: THEME.muted }}
+            >
+              {t("mcp.docsHint")}
+            </span>
+            <button
+              type="button"
+              className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
+              onClick={() =>
+                void noteBridge
+                  .openExternalUrl(`${baseOrigin}/docs/mcp`)
+                  .catch(() => {})
+              }
+            >
+              <BookOpen className="h-3 w-3" />
+              <span>{t("mcp.docsLinkBtn")}</span>
+              <ExternalLink className="h-3 w-3" />
+            </button>
+          </div>
+
           {sync.mcpEnabled && !isExpired && (
             <>
               <div className="h-px" style={{ backgroundColor: THEME.border }} />
               <div className="flex flex-col gap-2">
-                <div className="text-[11.5px] font-semibold">
-                  {t("mcp.endpointLabel")}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11.5px] font-semibold">
+                    {t("mcp.endpointLabel")}
+                  </div>
+                  <button
+                    type="button"
+                    className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
+                    onClick={() => handleCopy("agentPrompt", agentPrompt)}
+                  >
+                    {copiedKey === "agentPrompt" ? (
+                      <Check className="h-3 w-3 text-emerald-700" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>
+                      {copiedKey === "agentPrompt"
+                        ? t("mcp.agentPromptCopied")
+                        : t("mcp.copyAgentPrompt")}
+                    </span>
+                  </button>
                 </div>
                 <div
                   className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
