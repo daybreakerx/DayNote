@@ -761,7 +761,7 @@ pub fn show_tray_preview_blocking(
         let _ = preview_win.set_size(LogicalSize::new(preview_w, preview_h));
         let _ = preview_win.set_position(PhysicalPosition::new(px, py));
         let _ = app_handle.emit_to(TRAY_PREVIEW_LABEL, TRAY_PREVIEW_EVENT, &summary);
-        platform::show_window_no_activate(&preview_win);
+        platform::show_window_no_activate_on_main_thread(&preview_win);
     });
     Ok(())
 }

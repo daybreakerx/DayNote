@@ -748,6 +748,18 @@ pub fn show_window_no_activate(window: &WebviewWindow) {
     linux::show_window_no_activate(window);
 }
 
+/// Same as `show_window_no_activate`, for callers already running on the main UI thread.
+pub fn show_window_no_activate_on_main_thread(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    windows::show_window_no_activate_sync(window);
+
+    #[cfg(target_os = "macos")]
+    macos::show_window_no_activate(window);
+
+    #[cfg(target_os = "linux")]
+    linux::show_window_no_activate(window);
+}
+
 /// Hides a window reliably across platforms, syncing framework state and native visibility.
 pub fn hide_window(window: &WebviewWindow) {
     hide_native_tooltip_for_owner(window.label());

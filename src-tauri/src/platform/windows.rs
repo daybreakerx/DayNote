@@ -1369,7 +1369,7 @@ pub fn ensure_dock_handle_topmost(app: &AppHandle, key: &str) {
     });
 }
 
-fn show_window_no_activate_sync(window: &WebviewWindow) {
+pub fn show_window_no_activate_sync(window: &WebviewWindow) {
     // Apply WS_EX_TOOLWINDOW before showing so the window never flashes a taskbar button,
     // then reveal directly via Win32 `SW_SHOWNOACTIVATE` rather than `tao`'s `window.show()`,
     // which calls `ShowWindow(SW_SHOW)` (stealing focus) and overwrites `GWL_EXSTYLE`.

@@ -292,6 +292,9 @@ export function StickyNoteWindow({
   const syncAlertPopupHoveredRef = useRef(false);
   const collapsedPopupKindRef = useRef<NotePopupKind | null>(null);
   collapsedPopupKindRef.current = collapsedPopupKind;
+  // Captures an already-open focused popup kind on pointerdown so its blur-close
+  // before click does not make the subsequent click handler reopen it.
+  const suppressPopupReopenKindRef = useRef<NotePopupKind | null>(null);
   const popupActionHandlersRef = useRef<(action: NotePopupAction) => void>(
     () => {}
   );
@@ -743,11 +746,17 @@ export function StickyNoteWindow({
   );
 
   const handleOverflowButtonClick = useCallback(() => {
+    const suppressed = suppressPopupReopenKindRef.current;
+    suppressPopupReopenKindRef.current = null;
     setMenuOpen(false);
     setSyncAlertOpen(false);
     resetDeleteConfirm();
     hoverIntentRef.current?.cancel();
     if (collapsedRef.current && isTauriRuntime()) {
+      if (suppressed === "overflow-tabs") {
+        hideCollapsedOverflowPopup(true);
+        return;
+      }
       const action = resolveOverflowClickAction(
         collapsedOverflowModeRef.current,
         collapsedOverflowOpenedAtRef.current,
@@ -2734,10 +2743,15 @@ export function StickyNoteWindow({
   const handleSyncAlertDotClick = useCallback(
     (e: ReactMouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
+      const suppressed = suppressPopupReopenKindRef.current;
+      suppressPopupReopenKindRef.current = null;
       if (!syncAlert) return;
       clearSyncAlertTimers();
       if (collapsedRef.current && isTauriRuntime()) {
-        if (collapsedPopupKindRef.current === "sync-alert") {
+        if (
+          suppressed === "sync-alert" ||
+          collapsedPopupKindRef.current === "sync-alert"
+        ) {
           updateCollapsedPopupKind(null);
           fireAndForget(notePopupBridge.hide());
         } else {
@@ -2960,7 +2974,15 @@ export function StickyNoteWindow({
                         ref={syncAlertDotRef}
                         type="button"
                         aria-label={t("note.syncAlert.aria")}
-                        onPointerDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          suppressPopupReopenKindRef.current =
+                            collapsedRef.current &&
+                            isTauriRuntime() &&
+                            collapsedPopupKindRef.current === "sync-alert"
+                              ? "sync-alert"
+                              : null;
+                        }}
                         onDoubleClick={(e) => e.stopPropagation()}
                         onMouseEnter={handleSyncAlertDotEnter}
                         onMouseLeave={handleSyncAlertDotLeave}
@@ -3100,7 +3122,16 @@ export function StickyNoteWindow({
                   type="button"
                   aria-label={t("note.moreTabsCount", { count: tabs.length })}
                   aria-expanded={overflowVisualOpen}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    suppressPopupReopenKindRef.current =
+                      collapsedRef.current &&
+                      isTauriRuntime() &&
+                      collapsedPopupKindRef.current === "overflow-tabs" &&
+                      collapsedOverflowModeRef.current === "pinned"
+                        ? "overflow-tabs"
+                        : null;
+                  }}
                   onDoubleClick={(e) => e.stopPropagation()}
                   onPointerEnter={handleOverflowPointerEnter}
                   onPointerMove={handleOverflowPointerMove}
@@ -3179,7 +3210,15 @@ export function StickyNoteWindow({
                 ref={syncAlertDotRef}
                 type="button"
                 aria-label={t("note.syncAlert.aria")}
-                onPointerDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  suppressPopupReopenKindRef.current =
+                    collapsedRef.current &&
+                    isTauriRuntime() &&
+                    collapsedPopupKindRef.current === "sync-alert"
+                      ? "sync-alert"
+                      : null;
+                }}
                 onMouseDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
                 onMouseEnter={handleSyncAlertDotEnter}
@@ -3357,14 +3396,27 @@ export function StickyNoteWindow({
               ref={moreButtonRef}
               type="button"
               aria-label={t("note.moreOptions")}
+              onPointerDown={() => {
+                suppressPopupReopenKindRef.current =
+                  collapsedRef.current &&
+                  isTauriRuntime() &&
+                  collapsedPopupKindRef.current === "more-menu"
+                    ? "more-menu"
+                    : null;
+              }}
               onClick={() => {
+                const suppressed = suppressPopupReopenKindRef.current;
+                suppressPopupReopenKindRef.current = null;
                 closeOverflow(false);
                 clearCollapsedOverflowCloseTimer();
                 collapsedOverflowModeRef.current = "closed";
                 collapsedOverflowHoveredRef.current = false;
                 setSyncAlertOpen(false);
                 if (collapsed && isTauriRuntime()) {
-                  if (collapsedPopupKind === "more-menu") {
+                  if (
+                    suppressed === "more-menu" ||
+                    collapsedPopupKindRef.current === "more-menu"
+                  ) {
                     updateCollapsedPopupKind(null);
                     fireAndForget(notePopupBridge.hide());
                   } else {
