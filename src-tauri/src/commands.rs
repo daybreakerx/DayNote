@@ -1618,7 +1618,7 @@ pub async fn get_tray_snapshot(app: AppHandle) -> Result<tray::TraySnapshot, Str
 
 #[tauri::command]
 pub async fn tray_create_note(app: AppHandle) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || create_note_and_open(&app_handle, None))
         .await
@@ -1628,7 +1628,7 @@ pub async fn tray_create_note(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn tray_show_all_notes(app: AppHandle) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || tray::show_all_notes_blocking(&app_handle))
         .await
@@ -1648,7 +1648,7 @@ pub async fn tray_hide_all_notes(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn tray_restore_note(app: AppHandle, id: String) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || tray::restore_note_blocking(&app_handle, &id))
         .await
@@ -1732,7 +1732,7 @@ pub async fn tray_hide_preview(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn tray_focus_note(app: AppHandle, note_id: String) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || tray::focus_note_blocking(&app_handle, &note_id))
         .await

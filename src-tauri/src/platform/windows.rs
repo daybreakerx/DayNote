@@ -6,7 +6,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 use super::{
     apply_alpha_mask_and_premultiply, compute_native_tooltip_position, render_dock_handle_bgra,
@@ -576,10 +576,7 @@ pub fn apply_rounded_window_corners(window: &WebviewWindow) {
     }
 }
 
-/// Enforces Win32 `WS_EX_TOOLWINDOW` (and clears `WS_EX_APPWINDOW`) in addition to
-/// `ITaskbarList::DeleteTab` so floating/popup windows can never leak onto the Windows taskbar
-/// even if shown while the main UI thread is busy or before Explorer processes COM DeleteTab.
-pub fn apply_tool_window_style(window: &WebviewWindow) {
+fn apply_tool_window_style_sync(window: &WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
             if !hwnd.0.is_null() && IsWindow(hwnd.0) != 0 {
@@ -606,6 +603,23 @@ pub fn apply_tool_window_style(window: &WebviewWindow) {
         }
     }
     let _ = window.set_skip_taskbar(true);
+}
+
+/// Enforces Win32 `WS_EX_TOOLWINDOW` (and clears `WS_EX_APPWINDOW`) together with
+/// `ITaskbarList::DeleteTab` on the Win32 UI thread so it always runs strictly after any
+/// preceding `window.show()` / `window.unminimize()` / `window.set_always_on_top()` whose
+/// `tao::WindowFlags::apply_diff` resets `GWL_EXSTYLE` back to `WS_EX_APPWINDOW`.
+pub fn apply_tool_window_style(window: &WebviewWindow) {
+    let win = window.clone();
+    if window
+        .app_handle()
+        .run_on_main_thread(move || {
+            apply_tool_window_style_sync(&win);
+        })
+        .is_err()
+    {
+        apply_tool_window_style_sync(window);
+    }
 }
 
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
@@ -1356,12 +1370,21 @@ pub fn ensure_dock_handle_topmost(app: &AppHandle, key: &str) {
 }
 
 pub fn show_window_no_activate(window: &WebviewWindow) {
-    // Ensure WS_EX_TOOLWINDOW is applied before showing so Explorer never registers a taskbar tab.
-    apply_tool_window_style(window);
-    // Calls `window.show()` so tao updates `WindowFlags::VISIBLE` (using `SW_SHOWNOACTIVATE`
-    // automatically for `.focused(false)` windows) and subsequent `hide()` calls never no-op.
-    let _ = window.show();
-    apply_tool_window_style(window);
+    // Run `show()` + tool-window style enforcement atomically on the main UI thread so `tao`'s
+    // `WindowFlags::apply_diff` inside `show()` never leaves `WS_EX_APPWINDOW` exposed between
+    // queued messages before `WS_EX_TOOLWINDOW` and `ITaskbarList::DeleteTab` are applied.
+    let win = window.clone();
+    if window
+        .app_handle()
+        .run_on_main_thread(move || {
+            let _ = win.show();
+            apply_tool_window_style_sync(&win);
+        })
+        .is_err()
+    {
+        let _ = window.show();
+        apply_tool_window_style_sync(window);
+    }
 }
 
 pub fn hide_window(window: &WebviewWindow) {

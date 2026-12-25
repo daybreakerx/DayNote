@@ -530,7 +530,7 @@ fn is_app_exiting(app: &AppHandle) -> bool {
 }
 
 pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
-    if is_app_exiting(app) {
+    if is_app_exiting(app) || app.get_webview_window(TRAY_MENU_LABEL).is_some() {
         return Ok(());
     }
     let _build_guard = tray_window_build_lock()
@@ -595,7 +595,7 @@ pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
-    if is_app_exiting(app) {
+    if is_app_exiting(app) || app.get_webview_window(TRAY_PREVIEW_LABEL).is_some() {
         return Ok(());
     }
     let _build_guard = tray_window_build_lock()
@@ -934,10 +934,9 @@ fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rec
         if let Some(state) = app_handle.try_state::<TrayMenuState>() {
             state.mark_shown();
         }
-        platform::apply_tool_window_style(&window);
         let _ = window.show();
-        platform::apply_tool_window_style(&window);
         let _ = window.unminimize();
+        platform::apply_tool_window_style(&window);
         let _ = window.set_focus();
     });
 }

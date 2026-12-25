@@ -84,13 +84,17 @@ fn clear_pending_if_matching(label: &str, expected_gen: u64) {
 }
 
 fn reveal_window_now(window: &WebviewWindow) {
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
-    // On Windows, ITaskbarList::DeleteTab must be invoked after the window becomes visible.
-    if window.label() == CHEATSHEET_WINDOW_LABEL {
-        platform::apply_tool_window_style(window);
-    }
+    let win = window.clone();
+    let _ = window.app_handle().run_on_main_thread(move || {
+        let _ = win.show();
+        let _ = win.unminimize();
+        // On Windows, tao resets GWL_EXSTYLE inside show()/unminimize(); apply tool-window
+        // style + ITaskbarList::DeleteTab synchronously on the main thread right afterwards.
+        if win.label() == CHEATSHEET_WINDOW_LABEL {
+            platform::apply_tool_window_style(&win);
+        }
+        let _ = win.set_focus();
+    });
 }
 
 /// Focuses an already-created utility window unless it is still inside its initial hidden

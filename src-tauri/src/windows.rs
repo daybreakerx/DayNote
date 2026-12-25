@@ -470,12 +470,15 @@ pub fn reveal_window_once(app: &AppHandle, label_or_note_id: &str, focus: bool) 
     }
 
     if !already_revealed || should_focus {
-        let _ = win.show();
-        if should_focus {
-            let _ = win.unminimize();
-            let _ = win.set_focus();
-        }
-        platform::apply_sticky_window_style(&win);
+        let show_win = win.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = show_win.show();
+            if should_focus {
+                let _ = show_win.unminimize();
+                let _ = show_win.set_focus();
+            }
+            platform::apply_sticky_window_style(&show_win);
+        });
     }
 
     let rect = read_window_rect(&win);
