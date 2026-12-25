@@ -89,7 +89,7 @@ fn reveal_window_now(window: &WebviewWindow) {
     let _ = window.set_focus();
     // On Windows, ITaskbarList::DeleteTab must be invoked after the window becomes visible.
     if window.label() == CHEATSHEET_WINDOW_LABEL {
-        let _ = window.set_skip_taskbar(true);
+        platform::apply_tool_window_style(window);
     }
 }
 

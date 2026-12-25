@@ -12,8 +12,12 @@ pub fn uses_css_rounded_frame() -> bool {
 
 pub fn apply_rounded_window_corners(_window: &WebviewWindow) {}
 
-pub fn apply_sticky_window_style(window: &WebviewWindow) {
+pub fn apply_tool_window_style(window: &WebviewWindow) {
     let _ = window.set_skip_taskbar(true);
+}
+
+pub fn apply_sticky_window_style(window: &WebviewWindow) {
+    apply_tool_window_style(window);
 }
 
 pub fn show_or_update_dock_handle(_app: &AppHandle, _key: &str, _visual: DockHandleVisual) {}

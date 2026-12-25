@@ -133,6 +133,19 @@ pub fn apply_rounded_window_corners(window: &WebviewWindow) {
     linux::apply_rounded_window_corners(window);
 }
 
+/// Suppresses taskbar representation for floating/popup windows (Win32 `WS_EX_TOOLWINDOW` +
+/// `set_skip_taskbar(true)` on Windows, `set_skip_taskbar(true)` on Linux).
+pub fn apply_tool_window_style(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    windows::apply_tool_window_style(window);
+
+    #[cfg(target_os = "macos")]
+    macos::apply_tool_window_style(window);
+
+    #[cfg(target_os = "linux")]
+    linux::apply_tool_window_style(window);
+}
+
 /// Applies platform-specific window styling/behavior (e.g. Windows taskbar skip / DWM corners,
 /// macOS window level & collection behavior). Isolated here so macOS/Linux porting stays clean.
 pub fn apply_sticky_window_style(window: &WebviewWindow) {

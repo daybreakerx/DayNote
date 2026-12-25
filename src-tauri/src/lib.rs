@@ -78,7 +78,6 @@ pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
     if let Err(error) = tray::setup_tray(app) {
         eprintln!("DayNote failed to initialize tray icon: {error}");
     }
-    tray::prewarm_tray_menu(app);
     settings::register_configured_shortcuts(app);
 
     let dock_manager = app.state::<DockManager>().inner().clone();
@@ -88,10 +87,13 @@ pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
     sync_manager.start_background_tasks(app.clone());
     updater::schedule_startup_check(app.clone());
 
-    // Restore existing visible groups & notes off the main UI thread with auto_focus_title = false.
+    // Restore visible groups & notes first, then prewarm hidden tray windows sequentially on the
+    // same blocking worker so cold start never hammers the Win32 main thread with concurrent
+    // WebView2 creations.
     let startup_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _ = restore_visible_windows(&startup_handle);
+        tray::prewarm_tray_menu_blocking(&startup_handle);
     });
 
     true
@@ -127,6 +129,12 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if !cfg!(debug_assertions) {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            if app
+                .try_state::<sync::SyncManager>()
+                .is_some_and(|sync| sync.is_exiting())
+            {
+                return;
+            }
             let cwd_path = (!cwd.trim().is_empty()).then(|| Path::new(&cwd));
             let files = document::extract_markdown_file_args(argv.iter(), cwd_path);
             if !files.is_empty() {

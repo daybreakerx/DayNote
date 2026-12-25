@@ -607,6 +607,7 @@ fn open_host_window(
         }
     };
 
+    platform::apply_tool_window_style(&window);
     if !win10_frame {
         platform::apply_rounded_window_corners(&window);
     }
@@ -692,12 +693,19 @@ fn open_host_window(
     let fallback_focus = auto_focus_title;
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(REVEAL_FALLBACK_TIMEOUT_MS));
-        if !fallback_app
+        if fallback_app
             .state::<DockManager>()
             .is_revealed(&fallback_label)
         {
-            reveal_window_once(&fallback_app, &fallback_label, fallback_focus);
+            return;
         }
+        let main_app = fallback_app.clone();
+        let main_label = fallback_label.clone();
+        let _ = fallback_app.run_on_main_thread(move || {
+            if !main_app.state::<DockManager>().is_revealed(&main_label) {
+                reveal_window_once(&main_app, &main_label, fallback_focus);
+            }
+        });
     });
 
     Ok(label)

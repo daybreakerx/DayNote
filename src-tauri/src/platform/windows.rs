@@ -38,6 +38,7 @@ const WS_POPUP: u32 = 0x8000_0000;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
@@ -575,9 +576,41 @@ pub fn apply_rounded_window_corners(window: &WebviewWindow) {
     }
 }
 
+/// Enforces Win32 `WS_EX_TOOLWINDOW` (and clears `WS_EX_APPWINDOW`) in addition to
+/// `ITaskbarList::DeleteTab` so floating/popup windows can never leak onto the Windows taskbar
+/// even if shown while the main UI thread is busy or before Explorer processes COM DeleteTab.
+pub fn apply_tool_window_style(window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            if !hwnd.0.is_null() && IsWindow(hwnd.0) != 0 {
+                let current = get_window_ex_style(hwnd.0);
+                let desired = (current | (WS_EX_TOOLWINDOW as isize)) & !(WS_EX_APPWINDOW as isize);
+                if desired != current {
+                    set_window_ex_style(hwnd.0, desired);
+                    SetWindowPos(
+                        hwnd.0,
+                        ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_NOOWNERZORDER
+                            | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+        }
+    }
+    let _ = window.set_skip_taskbar(true);
+}
+
 pub fn apply_sticky_window_style(window: &WebviewWindow) {
     // Keep sticky notes unobtrusive on the Windows taskbar; managed via system tray.
-    let _ = window.set_skip_taskbar(true);
+    apply_tool_window_style(window);
     if !uses_css_rounded_frame() {
         apply_rounded_window_corners(window);
     }
@@ -1323,10 +1356,12 @@ pub fn ensure_dock_handle_topmost(app: &AppHandle, key: &str) {
 }
 
 pub fn show_window_no_activate(window: &WebviewWindow) {
+    // Ensure WS_EX_TOOLWINDOW is applied before showing so Explorer never registers a taskbar tab.
+    apply_tool_window_style(window);
     // Calls `window.show()` so tao updates `WindowFlags::VISIBLE` (using `SW_SHOWNOACTIVATE`
     // automatically for `.focused(false)` windows) and subsequent `hide()` calls never no-op.
     let _ = window.show();
-    let _ = window.set_skip_taskbar(true);
+    apply_tool_window_style(window);
 }
 
 pub fn hide_window(window: &WebviewWindow) {

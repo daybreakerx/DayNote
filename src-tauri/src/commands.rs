@@ -1550,7 +1550,7 @@ pub async fn set_app_language(
 
 #[tauri::command]
 pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || settings::open_settings_window(&app_handle))
         .await
@@ -1602,7 +1602,7 @@ pub async fn insert_markdown_into_last_note(
 
 #[tauri::command]
 pub async fn tray_open_cheatsheet(app: AppHandle) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         cheatsheet::open_cheatsheet_window_blocking(&app_handle)
@@ -1657,7 +1657,7 @@ pub async fn tray_restore_note(app: AppHandle, id: String) -> Result<(), String>
 
 #[tauri::command]
 pub async fn tray_check_updates(app: AppHandle) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let window_app = app_handle.clone();
@@ -1678,6 +1678,16 @@ pub async fn tray_quit_app(app: AppHandle) -> Result<(), String> {
         if !sync.begin_exit() {
             return Ok(());
         }
+        // Provide immediate visual exit feedback while keeping WebViews alive briefly so
+        // `APP_FLUSH_BEFORE_EXIT_EVENT` can flush dirty buffers before `app.exit(0)`.
+        tray::remove_tray_icon(&app);
+        platform::clear_all_dock_handles(&app);
+        let hide_app = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for win in hide_app.webview_windows().values() {
+                platform::hide_window(win);
+            }
+        });
         let _ = app.emit(crate::sync::APP_FLUSH_BEFORE_EXIT_EVENT, ());
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -1689,6 +1699,7 @@ pub async fn tray_quit_app(app: AppHandle) -> Result<(), String> {
         });
         return Ok(());
     }
+    tray::remove_tray_icon(&app);
     app.exit(0);
     Ok(())
 }
@@ -1884,7 +1895,7 @@ pub async fn set_note_editing_dirty(
 
 #[tauri::command]
 pub async fn open_settings_section(app: AppHandle, section: String) -> Result<(), String> {
-    tray::hide_tray_menu(&app);
+    tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         settings::open_settings_window_at(&app_handle, Some(section.as_str()))
