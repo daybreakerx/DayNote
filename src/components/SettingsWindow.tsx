@@ -998,7 +998,10 @@ export function SettingsWindow() {
               Boolean(
                 syncSnapshot &&
                   ((syncSnapshot.conflicts && syncSnapshot.conflicts.length > 0) ||
-                    syncSnapshot.status === "error")
+                    syncSnapshot.status === "error" ||
+                    syncSnapshot.status === "auth_expired" ||
+                    syncSnapshot.status === "expired_readonly" ||
+                    syncSnapshot.status === "deletion_pending")
               );
             return (
               <div key={id}>

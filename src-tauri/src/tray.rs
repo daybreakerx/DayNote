@@ -825,6 +825,7 @@ pub fn toggle_tray_menu(app: &AppHandle, position: PhysicalPosition<f64>, rect: 
 }
 
 fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rect: Rect) {
+    crate::note_popup::hide_note_popup(app);
     let session_gen = app
         .try_state::<TrayMenuState>()
         .map(|state| state.bump_session_gen())

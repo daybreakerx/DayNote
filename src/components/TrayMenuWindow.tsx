@@ -441,6 +441,14 @@ export function TrayMenuWindow() {
               tooltipText = t("tray.sync.loggingIn");
               color = THEME.accent;
               icon = <RefreshCw className="h-[14px] w-[14px] animate-spin" />;
+            } else if (st === "auth_expired") {
+              tooltipText = t("tray.sync.authExpired");
+              color = "#EF4444";
+              icon = <CloudAlert className="h-[15px] w-[15px]" />;
+            } else if (st === "deletion_pending") {
+              tooltipText = t("tray.sync.deletionPending");
+              color = "#EF4444";
+              icon = <CloudAlert className="h-[15px] w-[15px]" />;
             } else if (st === "syncing" && showSyncSpinner) {
               tooltipText = t("tray.sync.syncing");
               color = THEME.accent;

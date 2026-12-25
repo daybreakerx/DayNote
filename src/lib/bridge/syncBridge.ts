@@ -31,6 +31,8 @@ let mockSyncState: SyncSnapshot = {
   createdAt: null,
   deletionScheduledAt: null,
   deletionPending: false,
+  authExpiredAt: null,
+  dismissedAlertKey: null,
   subscription: null,
   quota: null,
   mcpEnabled: false,
@@ -95,6 +97,8 @@ export const syncBridge = {
       createdAt: "2026-01-01T00:00:00Z",
       deletionScheduledAt: null,
       deletionPending: false,
+      authExpiredAt: null,
+      dismissedAlertKey: null,
       syncEnabled: true,
       mcpEnabled: true,
       subscription: {
@@ -146,6 +150,8 @@ export const syncBridge = {
       createdAt: null,
       deletionScheduledAt: null,
       deletionPending: false,
+      authExpiredAt: null,
+      dismissedAlertKey: null,
       subscription: null,
       quota: null,
       mcpEnabled: false,
@@ -214,6 +220,15 @@ export const syncBridge = {
       return invoke<SyncSnapshot>("dismiss_sync_conflicts");
     }
     mockSyncState = { ...mockSyncState, conflicts: [] };
+    emitMockSync();
+    return { ...mockSyncState };
+  },
+
+  async dismissSyncAlert(alertKey: string): Promise<SyncSnapshot> {
+    if (isTauri()) {
+      return invoke<SyncSnapshot>("dismiss_sync_alert", { alertKey });
+    }
+    mockSyncState = { ...mockSyncState, dismissedAlertKey: alertKey };
     emitMockSync();
     return { ...mockSyncState };
   },

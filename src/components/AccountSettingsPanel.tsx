@@ -181,6 +181,7 @@ export function AccountSettingsPanel({
 
   if (!sync.loggedIn) {
     const authorizing = sync.status === "authorizing";
+    const authExpired = sync.status === "auth_expired";
     const selectRegion = (region: CloudRegion) => {
       if (authorizing || busy || sync.region === region) return;
       void runAction(() => syncBridge.setRegion(region));
@@ -194,17 +195,29 @@ export function AccountSettingsPanel({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="text-[13px] font-semibold">
-                  {t("account.offlineTitle")}
+                  {authExpired
+                    ? t("note.syncAlert.authExpiredTitle")
+                    : t("account.offlineTitle")}
                 </div>
                 <p
                   className="mt-1 text-[11.5px] leading-relaxed"
                   style={{ color: THEME.muted }}
                 >
-                  {t("account.offlineDesc")}
+                  {authExpired
+                    ? t("note.syncAlert.authExpiredDesc")
+                    : t("account.offlineDesc")}
                 </p>
               </div>
-              <span className="shrink-0 rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
-                {t("account.offlineBadge")}
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                  authExpired
+                    ? "bg-red-500/12 text-red-600"
+                    : "bg-[#503E14]/[0.08] text-[#7A725A]"
+                }`}
+              >
+                {authExpired
+                  ? t("note.syncAlert.reSignIn")
+                  : t("account.offlineBadge")}
               </span>
             </div>
 

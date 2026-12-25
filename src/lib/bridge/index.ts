@@ -47,6 +47,7 @@ import type { UpdateStatusPayload } from "../../types/updater";
 
 export { isWin10CssFrame } from "../windowFrame";
 export { documentBridge } from "./documentBridge";
+export { notePopupBridge } from "./notePopupBridge";
 
 export interface WindowBootstrapPayload {
   windowLabel: string;

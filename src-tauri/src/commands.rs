@@ -600,6 +600,7 @@ pub async fn delete_note(
     if let Some(group) = prev_group {
         let registry = app.state::<WindowRegistry>();
         if let Some(label) = registry.label_for_group(&group.id) {
+            crate::note_popup::hide_note_popup_for_owner(&app, &label);
             let remaining_group = {
                 let store = state.store.lock().map_err(|e| e.to_string())?;
                 store.get_tab_group(&group.id).ok()
@@ -753,6 +754,7 @@ pub async fn create_tab_in_window(
     tauri::async_runtime::spawn_blocking(move || {
         let label = resolve_window_label(&app_handle, &window_label)
             .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        crate::note_popup::hide_note_popup_for_owner(&app_handle, &label);
         let registry = app_handle.state::<WindowRegistry>();
         let host = registry
             .host_for_label(&label)
@@ -808,6 +810,7 @@ pub async fn switch_window_tab(
 ) -> Result<WindowTabsPayload, String> {
     let label = resolve_window_label(&app, &window_label)
         .ok_or_else(|| format!("window not registered: {window_label}"))?;
+    crate::note_popup::hide_note_popup_for_owner(&app, &label);
     let registry = app.state::<WindowRegistry>();
     let host = registry
         .host_for_label(&label)
@@ -834,6 +837,7 @@ pub async fn reorder_window_tabs(
 ) -> Result<WindowTabsPayload, String> {
     let label = resolve_window_label(&app, &window_label)
         .ok_or_else(|| format!("window not registered: {window_label}"))?;
+    crate::note_popup::hide_note_popup_for_owner(&app, &label);
     let registry = app.state::<WindowRegistry>();
     let host = registry
         .host_for_label(&label)
@@ -864,6 +868,7 @@ pub async fn detach_tab_to_window(
     tauri::async_runtime::spawn_blocking(move || {
         let label = resolve_window_label(&app_handle, &window_label)
             .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        crate::note_popup::hide_note_popup_for_owner(&app_handle, &label);
         let registry = app_handle.state::<WindowRegistry>();
         let host = registry
             .host_for_label(&label)
@@ -910,6 +915,7 @@ pub async fn close_tab_in_window(
     tauri::async_runtime::spawn_blocking(move || {
         let label = resolve_window_label(&app_handle, &window_label)
             .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        crate::note_popup::hide_note_popup_for_owner(&app_handle, &label);
         let registry = app_handle.state::<WindowRegistry>();
         let host = registry
             .host_for_label(&label)
@@ -1012,6 +1018,7 @@ fn hide_window_notes_blocking(app: &AppHandle, window_label: &str) -> Result<(),
 pub async fn hide_window_notes(app: AppHandle, window_label: String) -> Result<(), String> {
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        crate::note_popup::hide_note_popup_for_owner(&app_handle, &window_label);
         hide_window_notes_blocking(&app_handle, &window_label)
     })
     .await
@@ -1027,6 +1034,7 @@ pub async fn merge_all_into_window(
     tauri::async_runtime::spawn_blocking(move || {
         let target_label = resolve_window_label(&app_handle, &window_label)
             .ok_or_else(|| format!("window not registered: {window_label}"))?;
+        crate::note_popup::hide_note_popup_for_owner(&app_handle, &target_label);
         let registry = app_handle.state::<WindowRegistry>();
         let target_host = registry
             .host_for_label(&target_label)
@@ -1109,6 +1117,7 @@ pub async fn patch_window_meta(
 ) -> Result<WindowTabsPayload, String> {
     let label = resolve_window_label(&app, &window_label)
         .ok_or_else(|| format!("window not registered: {window_label}"))?;
+    crate::note_popup::hide_note_popup_for_owner(&app, &label);
     let registry = app.state::<WindowRegistry>();
     let host = registry
         .host_for_label(&label)
@@ -1146,6 +1155,9 @@ pub async fn patch_window_meta(
     }
 
     watcher::mark_internal_write(&app);
+    if collapsed == Some(false) {
+        crate::note_popup::hide_note_popup_for_owner(&app, &label);
+    }
     if pinned.is_some() || collapsed.is_some() {
         dock.update_flags(&app, &label, pinned, collapsed);
     }
@@ -1675,6 +1687,7 @@ pub async fn tray_check_updates(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn tray_quit_app(app: AppHandle) -> Result<(), String> {
     tray::hide_tray_menu(&app);
+    crate::note_popup::hide_note_popup(&app);
     if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
         if !sync.begin_exit() {
             return Ok(());
@@ -1694,7 +1707,7 @@ pub async fn tray_quit_app(app: AppHandle) -> Result<(), String> {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             let sync = app_handle.state::<crate::sync::SyncManager>();
-            sync.flush_before_exit(&app_handle, std::time::Duration::from_secs(2))
+            sync.flush_before_exit(&app_handle, std::time::Duration::from_secs(4))
                 .await;
             app_handle.exit(0);
         });
@@ -1978,6 +1991,52 @@ pub async fn dismiss_sync_conflicts(
     sync: State<'_, crate::sync::SyncManager>,
 ) -> Result<crate::sync::SyncSnapshot, String> {
     sync.dismiss_conflicts(&app)
+}
+
+#[tauri::command]
+pub async fn dismiss_sync_alert(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+    alert_key: String,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.dismiss_sync_alert(&app, alert_key)
+}
+
+#[tauri::command]
+pub async fn show_note_popup(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: crate::note_popup::ShowNotePopupRequest,
+) -> Result<(), String> {
+    let app_handle = app.clone();
+    let owner_label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::note_popup::show_note_popup_blocking(&app_handle, owner_label, request)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn hide_note_popup(app: AppHandle) -> Result<(), String> {
+    crate::note_popup::hide_note_popup(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_note_popup_state(
+    manager: State<'_, crate::note_popup::NotePopupManager>,
+) -> Result<Option<crate::note_popup::NotePopupStatePayload>, String> {
+    Ok(manager.latest_payload())
+}
+
+#[tauri::command]
+pub async fn emit_note_popup_action(
+    app: AppHandle,
+    owner_label: String,
+    action: serde_json::Value,
+) -> Result<(), String> {
+    crate::note_popup::emit_action_to_owner(&app, &owner_label, action)
 }
 
 #[tauri::command]

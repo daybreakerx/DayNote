@@ -2,6 +2,7 @@ export type CloudRegion = "cn" | "global";
 
 export type SyncStatusKind =
   | "logged_out"
+  | "auth_expired"
   | "authorizing"
   | "idle"
   | "syncing"
@@ -67,6 +68,10 @@ export interface SyncSnapshot {
    * 计划清除时间是可选的，缺少时间不代表不在冷静期。
    */
   deletionPending: boolean;
+  /** 被动掉登录发生时间（ISO 8601），用于前端生成稳定的静默键。 */
+  authExpiredAt?: string | null;
+  /** 用户点击「不再提示」后持久化的告警静默键。 */
+  dismissedAlertKey?: string | null;
   subscription: SubscriptionSummary | null;
   quota: SyncQuota | null;
   mcpEnabled: boolean;

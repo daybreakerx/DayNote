@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   BookOpen,
   ChevronDown,
   ChevronUp,
@@ -33,10 +34,17 @@ import {
   cheatsheetBridge,
   isTauriRuntime,
   noteBridge,
+  notePopupBridge,
   settingsBridge,
   syncBridge,
   trayBridge,
 } from "../lib/bridge";
+import type { NotePopupAction, NotePopupKind } from "../lib/bridge/notePopupBridge";
+import {
+  evaluateStickySyncAlert,
+  formatNormalSyncTooltip,
+} from "../lib/syncAlert";
+import type { SyncSnapshot } from "../types/sync";
 import {
   buildLocalConflictCopyTitle,
   shouldCreateRemotePullConflictCopy,
@@ -216,6 +224,11 @@ export function StickyNoteWindow({
       };
     });
   const [menuOpen, setMenuOpen] = useState(false);
+  const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
+  const [syncAlertOpen, setSyncAlertOpen] = useState(false);
+  const [syncAlertPopoverLeft, setSyncAlertPopoverLeft] = useState(8);
+  const [collapsedPopupKind, setCollapsedPopupKind] =
+    useState<NotePopupKind | null>(null);
   const [overflowMode, setOverflowMode] = useState<OverflowOpenMode>("closed");
   const overflowOpen = overflowMode !== "closed";
   const [headerContentWidth, setHeaderContentWidth] = useState<number>(() =>
@@ -268,6 +281,20 @@ export function StickyNoteWindow({
   const lastActivitySentRef = useRef(0);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const syncAlertDotRef = useRef<HTMLButtonElement | null>(null);
+  const syncAlertPopoverRef = useRef<HTMLDivElement | null>(null);
+  const syncAlertOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const syncAlertCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const syncAlertPopupHoveredRef = useRef(false);
+  const collapsedPopupKindRef = useRef<NotePopupKind | null>(null);
+  collapsedPopupKindRef.current = collapsedPopupKind;
+  const popupActionHandlersRef = useRef<(action: NotePopupAction) => void>(
+    () => {}
+  );
   const overflowPopoverRef = useRef<HTMLDivElement | null>(null);
   const overflowButtonRef = useRef<HTMLButtonElement | null>(null);
   const actionsRef = useRef<HTMLDivElement | null>(null);
@@ -576,8 +603,45 @@ export function StickyNoteWindow({
 
   const handleOverflowButtonClick = useCallback(() => {
     setMenuOpen(false);
+    setSyncAlertOpen(false);
     resetDeleteConfirm();
     hoverIntentRef.current?.cancel();
+    if (collapsedRef.current && isTauriRuntime()) {
+      if (collapsedPopupKindRef.current === "overflow-tabs") {
+        setCollapsedPopupKind(null);
+        fireAndForget(notePopupBridge.hide());
+        return;
+      }
+      const btnEl = overflowButtonRef.current;
+      if (btnEl && overflowTabs.length > 0) {
+        const rect = btnEl.getBoundingClientRect();
+        const estHeight = Math.min(286, 76 + overflowTabs.length * 30);
+        setCollapsedPopupKind("overflow-tabs");
+        fireAndForget(
+          notePopupBridge.show({
+            kind: "overflow-tabs",
+            anchorX: rect.left,
+            anchorY: rect.top,
+            anchorWidth: rect.width,
+            anchorHeight: rect.height,
+            align: "start",
+            width: 216,
+            height: estHeight,
+            focus: true,
+            payload: {
+              color: note.meta.color,
+              tabs: overflowTabs.map(({ tab, slotNumber }) => ({
+                tab,
+                slotNumber,
+              })),
+              newNoteTabShortcut:
+                formatShortcutLabel("CmdOrCtrl+T") || "Ctrl+T",
+            },
+          })
+        );
+      }
+      return;
+    }
     const action = resolveOverflowClickAction(
       overflowModeRef.current,
       overflowOpenedAtRef.current,
@@ -588,7 +652,13 @@ export function StickyNoteWindow({
     } else {
       openOverflow("pinned");
     }
-  }, [closeOverflow, openOverflow, resetDeleteConfirm]);
+  }, [
+    closeOverflow,
+    note.meta.color,
+    openOverflow,
+    overflowTabs,
+    resetDeleteConfirm,
+  ]);
 
   // Never leave the overflow state "open" when there is nothing to overflow or the docked window hides.
   useEffect(() => {
@@ -1577,16 +1647,146 @@ export function StickyNoteWindow({
     refreshNoteTitles,
   ]);
 
-  // Hold docked window open while popover menu, overflow dropdown, or title editing is active
+  const syncAlert = useMemo(
+    () => evaluateStickySyncAlert(syncSnapshot, t),
+    [syncSnapshot, t]
+  );
+  const normalSyncTooltip = useMemo(
+    () => (syncAlert ? null : formatNormalSyncTooltip(syncSnapshot, t)),
+    [syncAlert, syncSnapshot, t]
+  );
+
+  // Subscribe to cloud sync snapshot so header dot reacts immediately to auth/sync alerts
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+    fireAndForget(
+      syncBridge.getSnapshot().then((snap) => {
+        if (active) setSyncSnapshot(snap);
+      })
+    );
+    fireAndForget(
+      syncBridge
+        .subscribeSyncChanged((snap) => {
+          if (active) setSyncSnapshot(snap);
+        })
+        .then((fn) => {
+          if (active) unsub = fn;
+          else fn();
+        })
+    );
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
+
+  const clearSyncAlertTimers = useCallback(() => {
+    if (syncAlertOpenTimerRef.current) {
+      clearTimeout(syncAlertOpenTimerRef.current);
+      syncAlertOpenTimerRef.current = null;
+    }
+    if (syncAlertCloseTimerRef.current) {
+      clearTimeout(syncAlertCloseTimerRef.current);
+      syncAlertCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearSyncAlertTimers();
+    };
+  }, [clearSyncAlertTimers]);
+
+  useEffect(() => {
+    if (!syncAlert) {
+      clearSyncAlertTimers();
+      setSyncAlertOpen(false);
+      if (collapsedPopupKindRef.current === "sync-alert") {
+        setCollapsedPopupKind(null);
+        fireAndForget(notePopupBridge.hide());
+      }
+    }
+  }, [clearSyncAlertTimers, syncAlert]);
+
+  useEffect(() => {
+    if (!syncAlertOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (syncAlertPopoverRef.current &&
+          target &&
+          syncAlertPopoverRef.current.contains(target)) ||
+        (syncAlertDotRef.current &&
+          target &&
+          syncAlertDotRef.current.contains(target))
+      ) {
+        return;
+      }
+      setSyncAlertOpen(false);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    return () => window.removeEventListener("mousedown", onMouseDown);
+  }, [syncAlertOpen]);
+
+  // Listen for actions and close notifications from the collapsed external note-popup window
+  useEffect(() => {
+    let active = true;
+    let unsubAction: (() => void) | undefined;
+    let unsubClosed: (() => void) | undefined;
+
+    fireAndForget(
+      notePopupBridge
+        .subscribeAction((action) => {
+          if (active) popupActionHandlersRef.current(action);
+        })
+        .then((fn) => {
+          if (active) unsubAction = fn;
+          else fn();
+        })
+    );
+
+    fireAndForget(
+      notePopupBridge
+        .subscribeClosed((payload) => {
+          if (!active || payload.ownerLabel !== effectiveWindowLabel) return;
+          syncAlertPopupHoveredRef.current = false;
+          setCollapsedPopupKind(null);
+        })
+        .then((fn) => {
+          if (active) unsubClosed = fn;
+          else fn();
+        })
+    );
+
+    return () => {
+      active = false;
+      unsubAction?.();
+      unsubClosed?.();
+    };
+  }, [effectiveWindowLabel]);
+
+  // Hold docked window open while popover menu, overflow dropdown, sync alert, or title editing is active
   useEffect(() => {
     fireAndForget(
       noteBridge.notifyNoteActivity(
         effectiveWindowLabel,
         false,
-        menuOpen || editingTitle || overflowOpen
+        menuOpen ||
+          editingTitle ||
+          overflowOpen ||
+          syncAlertOpen ||
+          collapsedPopupKind !== null
       )
     );
-  }, [editingTitle, effectiveWindowLabel, menuOpen, overflowOpen]);
+  }, [
+    collapsedPopupKind,
+    editingTitle,
+    effectiveWindowLabel,
+    menuOpen,
+    overflowOpen,
+    syncAlertOpen,
+  ]);
 
   const handleSelectionHoldChange = useCallback(
     (holding: boolean) => {
@@ -2243,7 +2443,215 @@ export function StickyNoteWindow({
     : t("note.hideNote");
 
   const newNoteTabShortcut = formatShortcutLabel("CmdOrCtrl+T") || "Ctrl+T";
+  const cheatSheetShortcut =
+    formatShortcutLabel("CmdOrCtrl+Slash") || "Ctrl+/";
   const singlePlusIsTab = newNoteMode === "tab";
+  const moreMenuVisualOpen = menuOpen || collapsedPopupKind === "more-menu";
+
+  const handleSyncAlertPrimary = useCallback(
+    (action: "open_account" | "retry_sync") => {
+      clearSyncAlertTimers();
+      setSyncAlertOpen(false);
+      if (collapsedPopupKindRef.current === "sync-alert") {
+        setCollapsedPopupKind(null);
+        fireAndForget(notePopupBridge.hide());
+      }
+      if (action === "open_account") {
+        fireAndForget(syncBridge.openSettingsSection("account"));
+      } else {
+        fireAndForget(syncBridge.syncNow());
+      }
+    },
+    [clearSyncAlertTimers]
+  );
+
+  const handleSyncAlertDismiss = useCallback(
+    (alertKey: string) => {
+      clearSyncAlertTimers();
+      setSyncAlertOpen(false);
+      if (collapsedPopupKindRef.current === "sync-alert") {
+        setCollapsedPopupKind(null);
+        fireAndForget(notePopupBridge.hide());
+      }
+      fireAndForget(
+        syncBridge.dismissSyncAlert(alertKey).then((snap) => {
+          setSyncSnapshot(snap);
+        })
+      );
+    },
+    [clearSyncAlertTimers]
+  );
+
+  const openSyncAlert = useCallback(
+    (focus: boolean) => {
+      if (!syncAlert) return;
+      clearSyncAlertTimers();
+      if (collapsedRef.current && isTauriRuntime()) {
+        const dotEl = syncAlertDotRef.current;
+        if (!dotEl) return;
+        const rect = dotEl.getBoundingClientRect();
+        setCollapsedPopupKind("sync-alert");
+        fireAndForget(
+          notePopupBridge.show({
+            kind: "sync-alert",
+            anchorX: rect.left,
+            anchorY: rect.top,
+            anchorWidth: rect.width,
+            anchorHeight: rect.height,
+            align: "start",
+            width: 268,
+            height: 118,
+            focus,
+            payload: {
+              color: note.meta.color,
+              alert: syncAlert,
+            },
+          })
+        );
+      } else {
+        const dotEl = syncAlertDotRef.current;
+        if (dotEl && typeof window !== "undefined") {
+          const rect = dotEl.getBoundingClientRect();
+          const maxLeft = Math.max(8, window.innerWidth - 272);
+          setSyncAlertPopoverLeft(Math.round(Math.min(Math.max(8, rect.left - 4), maxLeft)));
+        }
+        setSyncAlertOpen(true);
+      }
+    },
+    [clearSyncAlertTimers, note.meta.color, syncAlert]
+  );
+
+  const scheduleSyncAlertClose = useCallback(() => {
+    clearSyncAlertTimers();
+    syncAlertCloseTimerRef.current = setTimeout(() => {
+      syncAlertCloseTimerRef.current = null;
+      if (collapsedRef.current && isTauriRuntime()) {
+        if (
+          !syncAlertPopupHoveredRef.current &&
+          collapsedPopupKindRef.current === "sync-alert"
+        ) {
+          setCollapsedPopupKind(null);
+          fireAndForget(notePopupBridge.hide());
+        }
+      } else {
+        setSyncAlertOpen(false);
+      }
+    }, 220);
+  }, [clearSyncAlertTimers]);
+
+  const handleSyncAlertDotEnter = useCallback(() => {
+    if (!syncAlert) return;
+    clearSyncAlertTimers();
+    syncAlertOpenTimerRef.current = setTimeout(() => {
+      syncAlertOpenTimerRef.current = null;
+      openSyncAlert(false);
+    }, 140);
+  }, [clearSyncAlertTimers, openSyncAlert, syncAlert]);
+
+  const handleSyncAlertDotLeave = useCallback(() => {
+    if (syncAlertOpenTimerRef.current) {
+      clearTimeout(syncAlertOpenTimerRef.current);
+      syncAlertOpenTimerRef.current = null;
+    }
+    scheduleSyncAlertClose();
+  }, [scheduleSyncAlertClose]);
+
+  const handleSyncAlertDotClick = useCallback(
+    (e: ReactMouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (!syncAlert) return;
+      clearSyncAlertTimers();
+      if (collapsedRef.current && isTauriRuntime()) {
+        if (collapsedPopupKindRef.current === "sync-alert") {
+          setCollapsedPopupKind(null);
+          fireAndForget(notePopupBridge.hide());
+        } else {
+          openSyncAlert(true);
+        }
+      } else {
+        setSyncAlertOpen((v) => {
+          if (!v && syncAlertDotRef.current && typeof window !== "undefined") {
+            const rect = syncAlertDotRef.current.getBoundingClientRect();
+            const maxLeft = Math.max(8, window.innerWidth - 272);
+            setSyncAlertPopoverLeft(Math.round(Math.min(Math.max(8, rect.left - 4), maxLeft)));
+          }
+          return !v;
+        });
+      }
+    },
+    [clearSyncAlertTimers, openSyncAlert, syncAlert]
+  );
+
+  popupActionHandlersRef.current = (action: NotePopupAction) => {
+    switch (action.type) {
+      case "change-color":
+        void handleColorChange(action.color);
+        break;
+      case "rename":
+        setMenuOpen(false);
+        resetDeleteConfirm();
+        beginTitleEdit();
+        break;
+      case "new-tab":
+        void handleCreateTab();
+        break;
+      case "toggle-collapse":
+        void handleToggleCollapse();
+        break;
+      case "detach-tab":
+        void handleDetachTab(action.noteId);
+        break;
+      case "merge-all":
+        void handleMergeAll();
+        break;
+      case "open-cheatsheet":
+        setMenuOpen(false);
+        resetDeleteConfirm();
+        fireAndForget(cheatsheetBridge.openWindow());
+        break;
+      case "delete-note": {
+        deletingRef.current = true;
+        contentSaver.discardNote(action.noteId);
+        resetDeleteConfirm();
+        setMenuOpen(false);
+        closeOverflow(false);
+        void noteBridge
+          .deleteNote(action.noteId)
+          .then(() => {
+            void refreshNoteTitles();
+          })
+          .catch((error) => {
+            deletingRef.current = false;
+            showTitleError(getErrorMessage(error));
+          });
+        break;
+      }
+      case "switch-tab":
+        void handleSwitchTab(action.noteId);
+        break;
+      case "close-tab":
+        void handleCloseTab(action.noteId);
+        break;
+      case "sync-alert-primary":
+        handleSyncAlertPrimary(action.action);
+        break;
+      case "sync-alert-dismiss":
+        handleSyncAlertDismiss(action.alertKey);
+        break;
+      case "popup-hover-enter":
+        syncAlertPopupHoveredRef.current = true;
+        clearSyncAlertTimers();
+        break;
+      case "popup-hover-leave":
+        syncAlertPopupHoveredRef.current = false;
+        scheduleSyncAlertClose();
+        break;
+    }
+  };
+
+  const redAlertDotRing = theme.isDark
+    ? "0 0 0 1.5px rgba(38, 40, 44, 0.88), 0 0 0 2.5px rgba(239, 68, 68, 0.34)"
+    : "0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 0 2.5px rgba(239, 68, 68, 0.25)";
 
   const headerStyle: CSSProperties = {
     backgroundColor: mergePreview?.active
@@ -2362,13 +2770,49 @@ export function StickyNoteWindow({
                   )}
 
                   <div className="flex min-w-0 flex-1 items-center gap-[5px] overflow-hidden">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: tabTheme.swatch,
-                        boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.12)",
-                      }}
-                    />
+                    {isActive && syncAlert ? (
+                      <button
+                        ref={syncAlertDotRef}
+                        type="button"
+                        aria-label={t("note.syncAlert.aria")}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onMouseEnter={handleSyncAlertDotEnter}
+                        onMouseLeave={handleSyncAlertDotLeave}
+                        onClick={handleSyncAlertDotClick}
+                        className="grid h-4 w-4 -mx-1 shrink-0 place-items-center rounded-full transition hover:scale-110"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{
+                            backgroundColor: "#EF4444",
+                            boxShadow: redAlertDotRing,
+                          }}
+                        />
+                      </button>
+                    ) : isActive && normalSyncTooltip ? (
+                      <Tooltip
+                        content={normalSyncTooltip}
+                        align="start"
+                        disabled={Boolean(tabDrag?.started)}
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: tabTheme.swatch,
+                            boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.12)",
+                          }}
+                        />
+                      </Tooltip>
+                    ) : (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: tabTheme.swatch,
+                          boxShadow: "inset 0 0 0 1px rgba(0, 0, 0, 0.12)",
+                        }}
+                      />
+                    )}
 
                     {isActive && editingTitle ? (
                       <input
@@ -2545,6 +2989,29 @@ export function StickyNoteWindow({
               </button>
             </Tooltip>
 
+            {!isMultiTab && syncAlert && (
+              <button
+                ref={syncAlertDotRef}
+                type="button"
+                aria-label={t("note.syncAlert.aria")}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onMouseEnter={handleSyncAlertDotEnter}
+                onMouseLeave={handleSyncAlertDotLeave}
+                onClick={handleSyncAlertDotClick}
+                className="grid h-5 w-5 shrink-0 place-items-center rounded-full transition hover:scale-110"
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{
+                    backgroundColor: "#EF4444",
+                    boxShadow: redAlertDotRing,
+                  }}
+                />
+              </button>
+            )}
+
             {editingTitle ? (
               <input
                 ref={titleInputRef}
@@ -2608,7 +3075,7 @@ export function StickyNoteWindow({
         >
           <div
             className={`flex items-center overflow-hidden transition-all duration-150 ${
-              dockEdge !== null || menuOpen
+              dockEdge !== null || moreMenuVisualOpen
                 ? actionBtnRevealOpenClass
                 : actionBtnRevealClosedClass
             }`}
@@ -2650,7 +3117,7 @@ export function StickyNoteWindow({
 
           <div
             className={`flex items-center overflow-hidden transition-all duration-150 ${
-              pinned || menuOpen
+              pinned || moreMenuVisualOpen
                 ? actionBtnRevealOpenClass
                 : actionBtnRevealClosedClass
             }`}
@@ -2678,7 +3145,7 @@ export function StickyNoteWindow({
           {!isMultiTab && (
             <div
               className={`flex items-center overflow-hidden transition-all duration-150 ${
-                collapsed || menuOpen
+                collapsed || moreMenuVisualOpen
                   ? "w-7 opacity-100"
                   : "w-0 opacity-0 group-hover/win:w-7 group-hover/win:opacity-100"
               }`}
@@ -2700,13 +3167,49 @@ export function StickyNoteWindow({
             </div>
           )}
 
-          <Tooltip content={t("note.moreOptions")} disabled={menuOpen}>
+          <Tooltip content={t("note.moreOptions")} disabled={moreMenuVisualOpen}>
             <button
               ref={moreButtonRef}
               type="button"
               aria-label={t("note.moreOptions")}
               onClick={() => {
                 closeOverflow(false);
+                setSyncAlertOpen(false);
+                if (collapsed && isTauriRuntime()) {
+                  if (collapsedPopupKind === "more-menu") {
+                    setCollapsedPopupKind(null);
+                    fireAndForget(notePopupBridge.hide());
+                  } else {
+                    const btnEl = moreButtonRef.current;
+                    if (btnEl) {
+                      const rect = btnEl.getBoundingClientRect();
+                      const estHeight = isMultiTab ? 302 : 242;
+                      setCollapsedPopupKind("more-menu");
+                      fireAndForget(
+                        notePopupBridge.show({
+                          kind: "more-menu",
+                          anchorX: rect.left,
+                          anchorY: rect.top,
+                          anchorWidth: rect.width,
+                          anchorHeight: rect.height,
+                          align: "end",
+                          width: 214,
+                          height: estHeight,
+                          focus: true,
+                          payload: {
+                            noteId: note.meta.id,
+                            color: note.meta.color,
+                            isMultiTab,
+                            collapsed: true,
+                            newNoteTabShortcut,
+                            cheatSheetShortcut,
+                          },
+                        })
+                      );
+                    }
+                  }
+                  return;
+                }
                 if (menuOpen) {
                   setMenuOpen(false);
                   resetDeleteConfirm();
@@ -2716,7 +3219,7 @@ export function StickyNoteWindow({
               }}
               className={`flex ${actionBtnSizeClass} items-center justify-center rounded-md opacity-75 transition hover:opacity-100 ${btnHoverClass}`}
               style={{
-                opacity: menuOpen ? 1 : undefined,
+                opacity: moreMenuVisualOpen ? 1 : undefined,
               }}
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
@@ -2734,122 +3237,8 @@ export function StickyNoteWindow({
             </button>
           </Tooltip>
 
-          {/* More options popover */}
-          {menuOpen &&
-            (collapsed ? (
-              <div
-                ref={menuPopoverRef}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onMouseDown={(e) => e.stopPropagation()}
-                className="dn-popover-in fixed right-[98px] top-1/2 z-30 flex max-w-[calc(100vw-106px)] -translate-y-1/2 items-center gap-1 rounded-lg px-1.5 py-1 shadow-xl"
-                style={{
-                  backgroundColor: theme.bg,
-                  border: `1px solid ${theme.border}`,
-                  color: theme.text,
-                }}
-              >
-                {NOTE_COLORS.map((color) => (
-                  <Tooltip
-                    key={color}
-                    content={getNoteColorLabel(color, locale)}
-                    side="left"
-                  >
-                    <button
-                      type="button"
-                      aria-label={getNoteColorLabel(color, locale)}
-                      onClick={() => void handleColorChange(color)}
-                      className="h-3.5 w-3.5 rounded-full transition hover:scale-110"
-                      style={{
-                        backgroundColor: NOTE_THEMES[color].swatch,
-                        outline:
-                          color === note.meta.color
-                            ? `2px solid ${theme.text}`
-                            : "none",
-                        outlineOffset: "1px",
-                      }}
-                    />
-                  </Tooltip>
-                ))}
-                <div
-                  className="mx-0.5 h-4 w-px shrink-0"
-                  style={{ backgroundColor: theme.border }}
-                />
-                <Tooltip content={t("note.rename")} shortcut="F2" side="left">
-                  <button
-                    type="button"
-                    aria-label={t("note.rename")}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      resetDeleteConfirm();
-                      beginTitleEdit();
-                    }}
-                    className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
-                      theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                    }`}
-                    style={{ color: theme.text }}
-                  >
-                    <Pencil className="h-3.5 w-3.5 shrink-0" />
-                  </button>
-                </Tooltip>
-                <Tooltip
-                  content={t("note.newTab")}
-                  shortcut={newNoteTabShortcut}
-                  side="left"
-                >
-                  <button
-                    type="button"
-                    aria-label={t("note.newTab")}
-                    onClick={() => void handleCreateTab()}
-                    className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
-                      theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                    }`}
-                    style={{ color: theme.text }}
-                  >
-                    <SquarePlus className="h-3.5 w-3.5 shrink-0" />
-                  </button>
-                </Tooltip>
-                {isMultiTab && (
-                  <Tooltip content={t("note.expandNote")} side="left">
-                    <button
-                      type="button"
-                      aria-label={t("note.expandNote")}
-                      onClick={() => void handleToggleCollapse()}
-                      className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
-                        theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                      }`}
-                      style={{ color: theme.text }}
-                    >
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                    </button>
-                  </Tooltip>
-                )}
-                <Tooltip
-                  content={confirmDelete ? t("note.confirmDeleteAgain") : t("note.deleteNote")}
-                  side="left"
-                >
-                  <button
-                    type="button"
-                    aria-label={
-                      confirmDelete ? t("note.confirmDeleteAgain") : t("note.deleteNote")
-                    }
-                    onClick={() => void handleDelete()}
-                    className={`flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition ${
-                      confirmDelete
-                        ? "bg-red-500/15 text-red-500 hover:bg-red-500/20"
-                        : theme.isDark
-                          ? "hover:bg-white/10"
-                          : "hover:bg-black/8"
-                    }`}
-                    style={{
-                      color: confirmDelete ? "#EF4444" : theme.text,
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                    {confirmDelete && <span>{t("common.confirm")}</span>}
-                  </button>
-                </Tooltip>
-              </div>
-            ) : (
+          {/* More options popover (expanded state; collapsed state uses external note-popup window) */}
+          {menuOpen && !collapsed && (
               <div
                 ref={menuPopoverRef}
                 onDoubleClick={(e) => e.stopPropagation()}
@@ -3026,49 +3415,73 @@ export function StickyNoteWindow({
                   </span>
                 </button>
               </div>
-            ))}
+            )}
         </div>
 
-        {/* Overflow tabs dropdown popover */}
-        {overflowOpen &&
-          overflowTabs.length > 0 &&
-          (collapsed ? (
-            <div
-              ref={overflowPopoverRef}
-              onDoubleClick={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-              onPointerEnter={handleOverflowPopoverEnter}
-              onPointerLeave={handleOverflowPopoverLeave}
-              className="dn-popover-in absolute top-1/2 z-30 flex -translate-y-1/2 items-center gap-1 overflow-x-auto rounded-lg px-1.5 py-1 shadow-xl [&::-webkit-scrollbar]:hidden"
-              style={{
-                left: `${overflowPos?.left ?? 6}px`,
-                maxWidth: `${overflowPos?.maxWidth ?? OVERFLOW_POPOVER_WIDTH_PX}px`,
-                backgroundColor: theme.bg,
-                border: `1px solid ${theme.border}`,
-                color: theme.text,
-              }}
-            >
-              {overflowTabs.map(({ tab }) => {
-                const tabTheme = NOTE_THEMES[tab.color] ?? NOTE_THEMES.yellow;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => void handleSwitchTab(tab.id)}
-                    className={`inline-flex h-6 max-w-[110px] shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[11px] font-medium transition ${
-                      theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                    }`}
+        {/* Interactive sync alert popover (expanded state; collapsed state uses external note-popup window) */}
+        {syncAlertOpen && syncAlert && !collapsed && (
+          <div
+            ref={syncAlertPopoverRef}
+            onMouseEnter={clearSyncAlertTimers}
+            onMouseLeave={scheduleSyncAlertClose}
+            onMouseDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="dn-popover-in absolute top-10 z-40 w-[264px] max-w-[calc(100vw-16px)] rounded-xl p-2.5 shadow-xl"
+            style={{
+              left: `${syncAlertPopoverLeft}px`,
+              backgroundColor: theme.bg,
+              border: `1px solid ${theme.border}`,
+              color: theme.text,
+            }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-start gap-1.5">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
+                <div className="min-w-0">
+                  <div className="text-[12px] font-semibold leading-tight">
+                    {syncAlert.title}
+                  </div>
+                  <p
+                    className="mt-1 line-clamp-3 text-[11px] leading-snug"
+                    style={{ color: theme.muted }}
                   >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: tabTheme.swatch }}
-                    />
-                    <span className="truncate">{tab.title}</span>
-                  </button>
-                );
-              })}
+                    {syncAlert.description}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                title={t("note.syncAlert.dismiss")}
+                aria-label={t("note.syncAlert.dismiss")}
+                onClick={() => handleSyncAlertDismiss(syncAlert.alertKey)}
+                className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
+                style={{ color: theme.muted }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-          ) : (
+            <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => handleSyncAlertPrimary(syncAlert.primaryAction)}
+                className="inline-flex h-6 items-center justify-center rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
+              >
+                {syncAlert.primaryActionLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSyncAlertDismiss(syncAlert.alertKey)}
+                className={`inline-flex h-6 items-center justify-center rounded-md px-2 text-[11px] font-medium transition ${btnHoverClass}`}
+                style={{ color: theme.muted }}
+              >
+                {t("note.syncAlert.dismiss")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Overflow tabs dropdown popover (expanded state; collapsed state uses external note-popup window) */}
+        {overflowOpen && overflowTabs.length > 0 && !collapsed && (
             <div
               ref={overflowPopoverRef}
               onDoubleClick={(e) => e.stopPropagation()}
@@ -3192,7 +3605,7 @@ export function StickyNoteWindow({
                 </kbd>
               </button>
             </div>
-          ))}
+          )}
       </header>
 
       {/* Merge preview floating pill */}

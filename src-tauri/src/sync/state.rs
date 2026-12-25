@@ -84,6 +84,15 @@ pub struct PersistedAccountConfig {
     /// 所以必须独立持久化，重启后无需网络即可生效。
     #[serde(default)]
     pub deletion_pending: bool,
+    /// 被动掉登录（刷新令牌失效 / 会话被吊销）的原因文案；主动退出或重新登录时清空。
+    #[serde(default)]
+    pub auth_expired_reason: Option<String>,
+    /// 被动掉登录发生时间（ISO 8601），用于生成稳定的告警静默键。
+    #[serde(default)]
+    pub auth_expired_at: Option<String>,
+    /// 用户点击「不再提示」后的告警静默键。
+    #[serde(default)]
+    pub dismissed_alert_key: Option<String>,
     #[serde(default = "default_true")]
     pub sync_enabled: bool,
     #[serde(default)]
@@ -104,6 +113,9 @@ impl Default for PersistedAccountConfig {
             device_id: None,
             deletion_scheduled_at: None,
             deletion_pending: false,
+            auth_expired_reason: None,
+            auth_expired_at: None,
+            dismissed_alert_key: None,
             sync_enabled: true,
             dismissed_preflight_dir: None,
         }

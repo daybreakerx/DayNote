@@ -69,6 +69,8 @@ fn is_reauth_required(err: &str) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum SyncStatusKind {
     LoggedOut,
+    /// 被动掉登录（刷新令牌失效或会话被吊销），持久化提示原因直到重新登录或用户静默。
+    AuthExpired,
     Authorizing,
     Idle,
     Syncing,
@@ -101,6 +103,10 @@ pub struct SyncSnapshot {
     /// 与 `deletion_scheduled_at` 分开：云端返回 `ACCOUNT_DELETION_PENDING` 时
     /// 计划清除时间是可选的，缺少时间不代表不在冷静期。
     pub deletion_pending: bool,
+    /// 被动掉登录发生时间（ISO 8601），用于前端生成稳定的静默键。
+    pub auth_expired_at: Option<String>,
+    /// 用户点击「不再提示」后持久化的告警静默键。
+    pub dismissed_alert_key: Option<String>,
     pub subscription: Option<SubscriptionSummary>,
     pub quota: Option<SyncQuota>,
     pub mcp_enabled: bool,
@@ -153,6 +159,7 @@ struct RuntimeState {
     editing_dirty_notes: HashSet<String>,
     window_dirty_notes: HashMap<String, HashSet<String>>,
     pending_deferred_pull: bool,
+    has_unsynced_local_changes: bool,
 }
 
 pub struct SyncManager {
@@ -179,8 +186,17 @@ impl SyncManager {
             });
         let config = PersistedAccountConfig::load(&config_dir);
         let logged_in = config.account_id.is_some();
+        let initial_last_error = if !logged_in {
+            config.auth_expired_reason.clone()
+        } else {
+            None
+        };
         let initial_status = if !logged_in {
-            SyncStatusKind::LoggedOut
+            if config.auth_expired_reason.is_some() {
+                SyncStatusKind::AuthExpired
+            } else {
+                SyncStatusKind::LoggedOut
+            }
         } else if config.deletion_pending {
             // 重启后无需任何网络请求即可展示冷静期横幅，并停止同步循环。
             SyncStatusKind::DeletionPending
@@ -211,7 +227,7 @@ impl SyncManager {
                 avatar_url: None,
                 created_at: None,
                 last_synced_at: None,
-                last_error: None,
+                last_error: initial_last_error,
                 conflicts: Vec::new(),
                 paused_for_dir_switch: false,
                 login_cancel_tx: None,
@@ -226,6 +242,7 @@ impl SyncManager {
                 editing_dirty_notes: HashSet::new(),
                 window_dirty_notes: HashMap::new(),
                 pending_deferred_pull: false,
+                has_unsynced_local_changes: false,
             })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_trigger: Arc::new(Notify::new()),
@@ -381,6 +398,7 @@ impl SyncManager {
     pub fn notify_local_content_change(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.last_local_edit_at = Some(Instant::now());
+            guard.has_unsynced_local_changes = true;
         }
         if self.should_auto_write() {
             self.local_change_notify.notify_one();
@@ -388,6 +406,9 @@ impl SyncManager {
     }
 
     pub fn notify_local_urgent_change(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.has_unsynced_local_changes = true;
+        }
         if self.should_auto_write() {
             self.urgent_change_notify.notify_one();
         }
@@ -425,6 +446,7 @@ impl SyncManager {
             };
             if dirty {
                 guard.last_local_edit_at = Some(Instant::now());
+                guard.has_unsynced_local_changes = true;
             }
             update_window_dirty_entry(&mut guard.window_dirty_notes, window_label, &note_id, dirty);
             recompute_editing_dirty_locked(&mut guard);
@@ -478,8 +500,22 @@ impl SyncManager {
     }
 
     /// Best-effort bounded flush invoked asynchronously by the tray Quit action before `app.exit(0)`.
+    /// Skips network I/O when there are no unsynced local changes and no in-flight sync, preventing
+    /// unnecessary refresh-token rotations right before process exit.
     pub async fn flush_before_exit(&self, app: &AppHandle, timeout: Duration) {
         if !self.should_auto_write() {
+            return;
+        }
+        let needs_flush = self
+            .inner
+            .lock()
+            .map(|g| {
+                g.has_unsynced_local_changes
+                    || g.sync_in_flight
+                    || !g.editing_dirty_notes.is_empty()
+            })
+            .unwrap_or(false);
+        if !needs_flush {
             return;
         }
         let _ = tokio::time::timeout(timeout, async {
@@ -495,7 +531,12 @@ impl SyncManager {
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if !self.should_auto_write() {
+            let still_dirty = self
+                .inner
+                .lock()
+                .map(|g| g.has_unsynced_local_changes || !g.editing_dirty_notes.is_empty())
+                .unwrap_or(false);
+            if !still_dirty || !self.should_auto_write() {
                 return;
             }
             let _ = self.sync_now_internal_opts(app, false).await;
@@ -531,6 +572,8 @@ impl SyncManager {
             created_at: guard.created_at.clone(),
             deletion_scheduled_at: guard.config.deletion_scheduled_at.clone(),
             deletion_pending: guard.config.deletion_pending,
+            auth_expired_at: guard.config.auth_expired_at.clone(),
+            dismissed_alert_key: guard.config.dismissed_alert_key.clone(),
             subscription: guard.subscription.clone(),
             quota: guard.quota.clone(),
             mcp_enabled: guard.mcp_enabled,
@@ -607,6 +650,24 @@ impl SyncManager {
         Ok(self.snapshot(app))
     }
 
+    pub fn dismiss_sync_alert(
+        &self,
+        app: &AppHandle,
+        alert_key: String,
+    ) -> Result<SyncSnapshot, String> {
+        let trimmed = alert_key.trim().to_string();
+        if trimmed.is_empty() {
+            return Ok(self.snapshot(app));
+        }
+        {
+            let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
+            guard.config.dismissed_alert_key = Some(trimmed);
+            guard.config.save(&self.config_dir)?;
+        }
+        self.emit_changed(app);
+        Ok(self.snapshot(app))
+    }
+
     pub fn start_login(&self, app: &AppHandle) -> Result<SyncSnapshot, String> {
         let (origin, cancel_rx) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
@@ -655,6 +716,9 @@ impl SyncManager {
                             exchanged.user.deletion_scheduled_at.clone();
                         guard.config.deletion_pending =
                             exchanged.user.deletion_scheduled_at.is_some();
+                        guard.config.auth_expired_reason = None;
+                        guard.config.auth_expired_at = None;
+                        guard.config.dismissed_alert_key = None;
                         guard.config.sync_enabled = true;
                         let _ = guard.config.save(&config_dir);
 
@@ -692,11 +756,15 @@ impl SyncManager {
                         guard.login_cancel_tx = None;
                         guard.status = if guard.config.account_id.is_some() {
                             SyncStatusKind::Idle
+                        } else if guard.config.auth_expired_reason.is_some() {
+                            SyncStatusKind::AuthExpired
                         } else {
                             SyncStatusKind::LoggedOut
                         };
                         if !crate::i18n::is_login_cancelled_error(&err) {
                             guard.last_error = Some(err);
+                        } else if guard.status == SyncStatusKind::AuthExpired {
+                            guard.last_error = guard.config.auth_expired_reason.clone();
                         }
                     }
                     app_handle.state::<SyncManager>().emit_changed(&app_handle);
@@ -716,6 +784,9 @@ impl SyncManager {
             if guard.status == SyncStatusKind::Authorizing {
                 guard.status = if guard.config.account_id.is_some() {
                     SyncStatusKind::Idle
+                } else if guard.config.auth_expired_reason.is_some() {
+                    guard.last_error = guard.config.auth_expired_reason.clone();
+                    SyncStatusKind::AuthExpired
                 } else {
                     SyncStatusKind::LoggedOut
                 };
@@ -729,6 +800,9 @@ impl SyncManager {
         let (origin, account_id) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             let origin = guard.config.region.resolve_origin();
+            guard.config.auth_expired_reason = None;
+            guard.config.auth_expired_at = None;
+            guard.config.dismissed_alert_key = None;
             let account_id = clear_local_session(&mut guard, &self.config_dir);
             guard.last_error = None;
             (origin, account_id)
@@ -817,25 +891,40 @@ impl SyncManager {
             return Ok((origin, account_id, device_id, token));
         }
 
-        let refresh_token = load_refresh_token(&account_id, &self.config_dir)?
-            .ok_or_else(|| crate::i18n::pick("登录凭据已失效，请重新登录", "Session expired. Please sign in again.").to_string())?;
+        let refresh_token = match load_refresh_token(&account_id, &self.config_dir)? {
+            Some(token) => token,
+            None => {
+                let msg = crate::i18n::pick(
+                    REFRESH_INVALID_MESSAGE,
+                    "Credentials expired. Please sign in to your DayNote account again.",
+                )
+                .to_string();
+                if let Ok(mut guard) = self.inner.lock() {
+                    mark_session_auth_expired(&mut guard, &self.config_dir, msg.clone());
+                }
+                return Err(format!("{REAUTH_REQUIRED_PREFIX}{msg}"));
+            }
+        };
 
         let refreshed = match refresh_session(&self.http, &origin, &refresh_token).await {
             Ok(refreshed) => refreshed,
             Err(err) => {
                 // 刷新接口返回 401（REFRESH_TOKEN_INVALID / REFRESH_TOKEN_REUSED 等）
                 // 说明 refresh token 已作废：继续重试只会拿着同一个坏凭据死循环刷接口。
-                // 必须立刻清理本地会话与系统钥匙串，并返回终态错误让调用方停止重试。
+                // 必须立刻清理本地会话与系统钥匙串，写入持久化的 AuthExpired 状态，并返回终态错误。
                 if err.starts_with("HTTP_401:") {
+                    let msg = crate::i18n::pick(
+                        REFRESH_INVALID_MESSAGE,
+                        "Credentials expired. Please sign in to your DayNote account again.",
+                    )
+                    .to_string();
                     if let Ok(mut guard) = self.inner.lock() {
                         let revoked_account_id =
-                            clear_local_session(&mut guard, &self.config_dir);
+                            mark_session_auth_expired(&mut guard, &self.config_dir, msg.clone());
                         if let Some(aid) = revoked_account_id {
                             delete_refresh_token(&aid, &self.config_dir);
                         }
-                        guard.last_error = Some(crate::i18n::pick(REFRESH_INVALID_MESSAGE, "Credentials expired. Please sign in to your DayNote account again.").to_string());
                     }
-                    let msg = crate::i18n::pick(REFRESH_INVALID_MESSAGE, "Credentials expired. Please sign in to your DayNote account again.");
                     return Err(format!("{REAUTH_REQUIRED_PREFIX}{msg}"));
                 }
                 return Err(err);
@@ -985,6 +1074,7 @@ impl SyncManager {
                     }
                     guard.last_synced_at = Some(chrono::Utc::now().to_rfc3339());
                     guard.last_error = None;
+                    guard.has_unsynced_local_changes = false;
                     if outcome.writable_blocked {
                         if let Some(sub) = guard.subscription.as_mut() {
                             sub.writable = false;
@@ -992,6 +1082,15 @@ impl SyncManager {
                     }
                     guard.status =
                         resolve_post_sync_status(guard.config.sync_enabled, outcome.writable_blocked);
+                    if guard.status == SyncStatusKind::Synced
+                        && (guard.config.auth_expired_reason.is_some()
+                            || guard.config.dismissed_alert_key.is_some())
+                    {
+                        guard.config.auth_expired_reason = None;
+                        guard.config.auth_expired_at = None;
+                        guard.config.dismissed_alert_key = None;
+                        let _ = guard.config.save(&self.config_dir);
+                    }
                     None
                 }
                 Err(err) => {
@@ -1020,14 +1119,21 @@ impl SyncManager {
                                 guard.last_error = Some(crate::i18n::pick(DELETION_PENDING_MESSAGE, "Account is in a deletion cooling-off period and cloud sync is paused. Cancel deletion on the web, then click Sync Now.").to_string());
                             }
                             Some(CloudGuard::SessionRevoked) => {
-                                // 会话已被吊销：立刻清理本地会话并提示重新登录，
+                                // 会话已被吊销：立刻清理本地会话、标记持久化的 AuthExpired 并提示重新登录，
                                 // 同时删除 Keyring 中被吊销的 refresh token，避免反复重试。
-                                let revoked_account_id =
-                                    clear_local_session(&mut guard, &self.config_dir);
+                                let msg = crate::i18n::pick(
+                                    SESSION_REVOKED_MESSAGE,
+                                    "Session expired (signed out on another device or email changed). Please sign in again.",
+                                )
+                                .to_string();
+                                let revoked_account_id = mark_session_auth_expired(
+                                    &mut guard,
+                                    &self.config_dir,
+                                    msg,
+                                );
                                 if let Some(aid) = revoked_account_id {
                                     delete_refresh_token(&aid, &self.config_dir);
                                 }
-                                guard.last_error = Some(crate::i18n::pick(SESSION_REVOKED_MESSAGE, "Session expired (signed out on another device or email changed). Please sign in again.").to_string());
                             }
                             None => {
                                 guard.last_error = Some(err.clone());
@@ -1148,12 +1254,19 @@ impl SyncManager {
                                     state.last_error = Some(crate::i18n::pick(DELETION_PENDING_MESSAGE, "Account is in a deletion cooling-off period and cloud sync is paused. Cancel deletion on the web, then click Sync Now.").to_string());
                                 }
                                 CloudGuard::SessionRevoked => {
-                                    let revoked_account_id =
-                                        clear_local_session(&mut state, &mgr.config_dir);
+                                    let msg = crate::i18n::pick(
+                                        SESSION_REVOKED_MESSAGE,
+                                        "Session expired (signed out on another device or email changed). Please sign in again.",
+                                    )
+                                    .to_string();
+                                    let revoked_account_id = mark_session_auth_expired(
+                                        &mut state,
+                                        &mgr.config_dir,
+                                        msg,
+                                    );
                                     if let Some(aid) = revoked_account_id {
                                         delete_refresh_token(&aid, &mgr.config_dir);
                                     }
-                                    state.last_error = Some(crate::i18n::pick(SESSION_REVOKED_MESSAGE, "Session expired (signed out on another device or email changed). Please sign in again.").to_string());
                                 }
                             }
                         }
@@ -1552,7 +1665,25 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.last_pull_at = None;
     guard.editing_dirty_notes.clear();
     guard.window_dirty_notes.clear();
+    guard.has_unsynced_local_changes = false;
     guard.status = SyncStatusKind::LoggedOut;
+    account_id
+}
+
+/// 被动掉登录（刷新令牌失效 / 会话被吊销）时清理本地会话，同时持久化失效原因与时间，
+/// 让便签红点与设置页在重启后仍能清晰提示用户重新登录（与主动退出的纯本地 `LoggedOut` 区分）。
+fn mark_session_auth_expired(
+    guard: &mut RuntimeState,
+    config_dir: &Path,
+    reason: String,
+) -> Option<String> {
+    let account_id = clear_local_session(guard, config_dir);
+    guard.config.auth_expired_reason = Some(reason.clone());
+    guard.config.auth_expired_at = Some(chrono::Utc::now().to_rfc3339());
+    guard.config.dismissed_alert_key = None;
+    let _ = guard.config.save(config_dir);
+    guard.status = SyncStatusKind::AuthExpired;
+    guard.last_error = Some(reason);
     account_id
 }
 
@@ -1914,5 +2045,77 @@ mod sse_v2_replaced_tests {
             false,
             true,
         ));
+    }
+
+    #[test]
+    fn persisted_auth_expired_and_dismissed_alert_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-auth-expired-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut runtime = RuntimeState {
+            config: PersistedAccountConfig {
+                account_id: Some("acct-99".to_string()),
+                email: Some("alice@example.com".to_string()),
+                sync_enabled: true,
+                ..Default::default()
+            },
+            status: SyncStatusKind::Synced,
+            access_token: Some("tok".to_string()),
+            access_expires_at: None,
+            subscription: None,
+            quota: None,
+            mcp_enabled: true,
+            feature_flags: HashMap::new(),
+            avatar_url: None,
+            created_at: None,
+            last_synced_at: None,
+            last_error: None,
+            conflicts: Vec::new(),
+            paused_for_dir_switch: false,
+            login_cancel_tx: None,
+            sse_stop_tx: None,
+            sync_in_flight: false,
+            pending_rerun: false,
+            sse_connected: false,
+            sse_replaced_paused: false,
+            last_local_edit_at: None,
+            last_pull_at: None,
+            last_known_cursor: 5,
+            editing_dirty_notes: HashSet::new(),
+            window_dirty_notes: HashMap::new(),
+            pending_deferred_pull: false,
+            has_unsynced_local_changes: true,
+        };
+
+        let cleared_id =
+            mark_session_auth_expired(&mut runtime, &dir, "登录凭据已失效".to_string());
+        assert_eq!(cleared_id.as_deref(), Some("acct-99"));
+        assert_eq!(runtime.status, SyncStatusKind::AuthExpired);
+        assert_eq!(runtime.last_error.as_deref(), Some("登录凭据已失效"));
+        assert!(!runtime.has_unsynced_local_changes);
+        assert!(runtime.config.account_id.is_none());
+        assert!(runtime.config.auth_expired_at.is_some());
+
+        let reloaded = PersistedAccountConfig::load(&dir);
+        assert_eq!(
+            reloaded.auth_expired_reason.as_deref(),
+            Some("登录凭据已失效")
+        );
+        assert!(reloaded.auth_expired_at.is_some());
+        assert!(reloaded.dismissed_alert_key.is_none());
+
+        let mut dismissed_cfg = reloaded;
+        dismissed_cfg.dismissed_alert_key = Some("auth_expired:test".to_string());
+        dismissed_cfg.save(&dir).unwrap();
+        let reloaded_after_dismiss = PersistedAccountConfig::load(&dir);
+        assert_eq!(
+            reloaded_after_dismiss.dismissed_alert_key.as_deref(),
+            Some("auth_expired:test")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

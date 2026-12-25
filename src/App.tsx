@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheatSheetWindow } from "./components/CheatSheetWindow";
 import { DocumentWindow } from "./components/DocumentWindow";
+import { NotePopupWindow } from "./components/NotePopupWindow";
 import { SettingsWindow } from "./components/SettingsWindow";
 import { StickyNoteWindow } from "./components/StickyNoteWindow";
 import { TrayMenuWindow } from "./components/TrayMenuWindow";
@@ -289,6 +290,19 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
         <div className="h-[680px] w-[860px] overflow-hidden rounded-xl shadow-xl">
           <DocumentWindow />
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "note-popup") {
+    if (isTauriRuntime()) {
+      return <NotePopupWindow />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+        <div className="h-[260px] w-[220px] overflow-hidden rounded-xl shadow-xl">
+          <NotePopupWindow />
         </div>
       </div>
     );

@@ -3,6 +3,7 @@ mod commands;
 mod dock;
 mod document;
 mod i18n;
+mod note_popup;
 mod platform;
 mod settings;
 mod sync;
@@ -127,6 +128,7 @@ pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
     tauri::async_runtime::spawn_blocking(move || {
         let _ = restore_visible_windows(&startup_handle);
         tray::prewarm_tray_menu_blocking(&startup_handle);
+        note_popup::prewarm_note_popup_blocking(&startup_handle);
     });
 
     true
@@ -242,6 +244,7 @@ pub fn run() {
             app.manage(updater::UpdaterManager::new(&handle));
             app.manage(sync::SyncManager::new(&handle));
             app.manage(tray::TrayMenuState::new());
+            app.manage(note_popup::NotePopupManager::new());
             app.manage(cheatsheet::LastFocusedNoteState::new());
 
             // Ensure Windows per-user Markdown handler ProgID stays registered on NSIS installs.
@@ -355,6 +358,11 @@ pub fn run() {
             commands::set_note_editing_dirty,
             commands::dismiss_sync_preflight,
             commands::dismiss_sync_conflicts,
+            commands::dismiss_sync_alert,
+            commands::show_note_popup,
+            commands::hide_note_popup,
+            commands::get_note_popup_state,
+            commands::emit_note_popup_action,
             commands::get_mcp_overview,
             commands::set_mcp_enabled,
             commands::get_document_state,
@@ -390,6 +398,7 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            note_popup::hide_note_popup(app_handle);
             platform::destroy_native_tooltip();
             platform::clear_all_dock_handles(app_handle);
             if let Some(args) = app_handle
