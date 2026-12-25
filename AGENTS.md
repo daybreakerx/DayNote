@@ -10,18 +10,24 @@
 DayNote/
 ├── crates/
 │   └── daynote-core/          # 纯 Rust 核心库：纯净 Markdown 读写、.daynote/meta.json 外部元数据、三层重命名追踪与图片资产存储（零 GUI 依赖）
-├── src-tauri/                 # Tauri v2 薄壳：多浮窗管理、自定义托盘面板、动态全局快捷键、设置管理、文件监听、应用内更新、平台隔离层
-│   ├── capabilities/          # 窗口权限清单（default.json 便签 / updater.json 更新 / settings.json 设置 / tray.json 托盘菜单）
+├── src-tauri/                 # Tauri v2 薄壳：多浮窗管理、独立文档窗口、自定义托盘面板、动态全局快捷键、设置管理、文件监听、应用内更新、平台隔离层
+│   ├── capabilities/          # 窗口权限清单（default.json 便签 / document.json 独立文档 / cheatsheet.json 速查 / note-popup.json 便签浮层 / updater.json 更新 / settings.json 设置 / tray.json 托盘菜单）
 │   ├── nsis/                  # NSIS 中文安装向导品牌配图与钩子脚本
 │   └── src/
 │       ├── platform/          # windows.rs / macos.rs / linux.rs 按平台隔离窗口行为、MSIX 识别与系统入口
 │       ├── sync/              # 可选云同步客户端（PKCE 登录、OS Keyring 凭据、增量 pull/push、SSE 监听、WebP 资产同步）
+│       ├── document.rs        # 单文件 Markdown 独立文档窗口管理、外部变更监听与文件关联打开
+│       ├── dock.rs            # 屏幕边缘吸附贴边隐藏、双模式外观与多窗错位排布
+│       ├── cheatsheet.rs      # 浮动语法与快捷键速查窗口
+│       ├── note_popup.rs      # 便签溢出菜单 / 弹窗浮层窗口
+│       ├── utility_reveal.rs  # 工具类浮窗显示定位与焦点管理
+│       ├── i18n.rs            # Rust 端中英双语解析与全局语言状态
 │       ├── settings.rs        # 设置持久化、数据目录切换、开机自启与动态全局快捷键冲突检测
 │       ├── tray.rs            # 自定义无边框托盘弹出面板与隐藏便签快速恢复
 │       ├── watcher.rs         # 数据目录实时监听与外部重命名同步
 │       └── updater.rs         # tauri-plugin-updater 状态机、30s 超时防重入检查、独立更新浮窗与进度事件
 ├── src/                       # React 19 + TypeScript + Tailwind + CodeMirror 6 (Obsidian Live Preview)
-│   ├── components/            # StickyNoteWindow / MarkdownEditor / SettingsWindow / AccountSettingsPanel / McpSettingsPanel / TrayMenuWindow / UpdaterWindow / Tooltip
+│   ├── components/            # StickyNoteWindow / MarkdownEditor / DocumentWindow / DocumentFindBar / SettingsWindow / AccountSettingsPanel / McpSettingsPanel / MarkdownFileAssocCard / UnreferencedAssetsPanel / TrayMenuWindow / TrayPreviewWindow / NotePopupWindow / CheatSheetWindow / UpdaterWindow / AppIcon / Tooltip
 │   ├── lib/bridge/            # Tauri IPC 抽象层（noteBridge / settingsBridge / syncBridge / trayBridge / updaterBridge，含浏览器 Mock 降级）
 │   └── editor/                # CodeMirror 6 实时预览（含 YAML Frontmatter 属性卡片、Obsidian 双链与内联图片预览）
 ├── packaging/

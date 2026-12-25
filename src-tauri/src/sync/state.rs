@@ -23,23 +23,15 @@ pub enum CloudRegion {
 }
 
 impl CloudRegion {
+    pub fn for_language(lang: crate::i18n::ResolvedLanguage) -> Self {
+        match lang {
+            crate::i18n::ResolvedLanguage::ZhCn => Self::Cn,
+            crate::i18n::ResolvedLanguage::En => Self::Global,
+        }
+    }
+
     pub fn default_for_locale() -> Self {
-        let lang = std::env::var("LANG")
-            .or_else(|_| std::env::var("LC_ALL"))
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if lang.starts_with("zh") {
-            return Self::Cn;
-        }
-        #[cfg(windows)]
-        {
-            // Default to CN when locale env is unset on Windows zh-CN workstations;
-            // user can always switch before logging in.
-            if lang.is_empty() {
-                return Self::Cn;
-            }
-        }
-        Self::Global
+        Self::for_language(crate::i18n::current_language())
     }
 
     pub fn resolve_origin(self) -> String {
@@ -70,6 +62,8 @@ impl CloudRegion {
 #[serde(rename_all = "camelCase")]
 pub struct PersistedAccountConfig {
     pub region: CloudRegion,
+    #[serde(default)]
+    pub region_manually_selected: bool,
     pub account_id: Option<String>,
     pub email: Option<String>,
     pub display_name: Option<String>,
@@ -107,6 +101,7 @@ impl Default for PersistedAccountConfig {
     fn default() -> Self {
         Self {
             region: CloudRegion::default_for_locale(),
+            region_manually_selected: false,
             account_id: None,
             email: None,
             display_name: None,
@@ -555,5 +550,22 @@ mod tests {
         assert_eq!(report.cloud_drive_provider.as_deref(), Some("OneDrive"));
         assert!(report.warnings.iter().any(|w| w.contains("OneDrive")));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_region_maps_from_resolved_language_and_defaults_manual_flag_false() {
+        assert_eq!(
+            CloudRegion::for_language(crate::i18n::ResolvedLanguage::ZhCn),
+            CloudRegion::Cn
+        );
+        assert_eq!(
+            CloudRegion::for_language(crate::i18n::ResolvedLanguage::En),
+            CloudRegion::Global
+        );
+
+        let legacy_json = r#"{"region":"cn","accountId":null,"email":null,"displayName":null,"deviceId":null}"#;
+        let parsed: PersistedAccountConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.region, CloudRegion::Cn);
+        assert!(!parsed.region_manually_selected);
     }
 }

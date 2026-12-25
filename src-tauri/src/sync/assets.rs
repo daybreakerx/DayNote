@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 pub use daynote_core::{extract_markdown_image_refs, normalize_asset_ref};
 use daynote_core::sha256_hex;
@@ -9,6 +10,29 @@ use serde::Deserialize;
 use super::state::{atomic_write_file, SyncStateFile, SyncedAssetEntry};
 
 pub const MAX_CLOUD_ASSET_BYTES: usize = 5 * 1024 * 1024;
+const ASSET_MAX_ATTEMPTS: usize = 3;
+const ASSET_RETRY_BACKOFF_SECS: [u64; 2] = [1, 2];
+
+fn retry_backoff_for_attempt(attempt: usize) -> Option<Duration> {
+    ASSET_RETRY_BACKOFF_SECS
+        .get(attempt)
+        .copied()
+        .map(Duration::from_secs)
+}
+
+fn is_retryable_http_status(status: u16) -> bool {
+    status == 429 || (500..=599).contains(&status)
+}
+
+/// R2 / object-storage signed URLs may return 403 when a presigned URL expires;
+/// retrying re-fetches a fresh signed URL from the API server.
+fn is_retryable_signed_storage_status(status: u16) -> bool {
+    status == 403 || is_retryable_http_status(status)
+}
+
+fn format_api_http_error(status: u16, text: &str) -> String {
+    format!("HTTP_{status}:{text}")
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,47 +149,11 @@ pub async fn download_missing_assets(
             }
         }
 
-        let url = format!(
-            "{}/v1/assets/by-hash/{}",
-            origin.trim_end_matches('/'),
-            asset.sha256
-        );
-        let resp = client
-            .get(&url)
-            .bearer_auth(access_token)
-            .send()
-            .await
-            .map_err(|e| format!("{}: {e}", crate::i18n::pick("获取图片下载链接失败", "Failed to fetch image download URL")))?;
-        if resp.status().as_u16() == 404 {
+        let Some(bytes) =
+            download_single_asset_with_retry(client, origin, access_token, &asset.sha256).await?
+        else {
             continue;
-        }
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(format!("HTTP_{}:{text}", status.as_u16()));
-        }
-        let info: DownloadUrlResponse = resp
-            .json()
-            .await
-            .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析图片下载链接失败", "Failed to parse image download URL")))?;
-
-        let dl_resp = client
-            .get(&info.download_url)
-            .send()
-            .await
-            .map_err(|e| format!("{}: {e}", crate::i18n::pick("下载图片失败", "Failed to download image")))?;
-        if dl_resp.status().as_u16() == 404 {
-            continue;
-        }
-        if !dl_resp.status().is_success() {
-            let status = dl_resp.status();
-            let text = dl_resp.text().await.unwrap_or_default();
-            return Err(format!("{} ({status}): {text}", crate::i18n::pick("下载图片失败", "Failed to download image")));
-        }
-        let bytes = dl_resp
-            .bytes()
-            .await
-            .map_err(|e| format!("{}: {e}", crate::i18n::pick("读取下载图片字节失败", "Failed to read downloaded image bytes")))?;
+        };
 
         let _ = fs::create_dir_all(&assets_dir);
         atomic_write_file(&final_path, &bytes)?;
@@ -179,6 +167,117 @@ pub async fn download_missing_assets(
     }
 
     Ok(rewrites)
+}
+
+async fn download_single_asset_with_retry(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    sha256: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let url = format!(
+        "{}/v1/assets/by-hash/{sha256}",
+        origin.trim_end_matches('/')
+    );
+
+    for attempt in 0..ASSET_MAX_ATTEMPTS {
+        let resp = match client.get(&url).bearer_auth(access_token).send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(format!(
+                    "{}: {e}",
+                    crate::i18n::pick("获取图片下载链接失败", "Failed to fetch image download URL")
+                ));
+            }
+        };
+
+        let status = resp.status();
+        let code = status.as_u16();
+        if code == 404 {
+            return Ok(None);
+        }
+        if code == 401 || code == 403 {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format_api_http_error(code, &text));
+        }
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            if is_retryable_http_status(code) {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+            }
+            return Err(format_api_http_error(code, &text));
+        }
+
+        let info: DownloadUrlResponse = match resp.json().await {
+            Ok(info) => info,
+            Err(e) => {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(format!(
+                    "{}: {e}",
+                    crate::i18n::pick("解析图片下载链接失败", "Failed to parse image download URL")
+                ));
+            }
+        };
+
+        let dl_resp = match client.get(&info.download_url).send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(format!(
+                    "{}: {e}",
+                    crate::i18n::pick("下载图片失败", "Failed to download image")
+                ));
+            }
+        };
+
+        let dl_status = dl_resp.status();
+        let dl_code = dl_status.as_u16();
+        if dl_code == 404 {
+            return Ok(None);
+        }
+        if !dl_status.is_success() {
+            let text = dl_resp.text().await.unwrap_or_default();
+            if is_retryable_signed_storage_status(dl_code) {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+            }
+            return Err(format!(
+                "{} ({dl_status}): {text}",
+                crate::i18n::pick("下载图片失败", "Failed to download image")
+            ));
+        }
+
+        match dl_resp.bytes().await {
+            Ok(bytes) => return Ok(Some(bytes.to_vec())),
+            Err(e) => {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(format!(
+                    "{}: {e}",
+                    crate::i18n::pick("读取下载图片字节失败", "Failed to read downloaded image bytes")
+                ));
+            }
+        }
+    }
+
+    Err(crate::i18n::pick("下载图片失败", "Failed to download image").to_string())
 }
 
 /// Uploads any local images referenced by `content` that are not yet confirmed on cloud,
@@ -223,74 +322,16 @@ pub async fn upload_referenced_assets(
             .and_then(|s| s.to_str())
             .map(|s| s.to_string());
 
-        let presign_url = format!("{}/v1/assets/presign-upload", origin.trim_end_matches('/'));
-        let presign_resp = client
-            .post(&presign_url)
-            .bearer_auth(access_token)
-            .json(&serde_json::json!({
-                "sha256": digest,
-                "fileName": file_name,
-                "mimeType": mime_type,
-                "sizeBytes": bytes.len(),
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("{}: {e}", crate::i18n::pick("申请图片上传失败", "Failed to request image upload")))?;
-
-        if presign_resp.status().as_u16() == 401 || presign_resp.status().as_u16() == 403 {
-            let code = presign_resp.status().as_u16();
-            let text = presign_resp.text().await.unwrap_or_default();
-            return Err(format!("HTTP_{code}:{text}"));
-        }
-        if !presign_resp.status().is_success() {
-            let status = presign_resp.status();
-            let text = presign_resp.text().await.unwrap_or_default();
-            return Err(format!("{} ({status}): {text}", crate::i18n::pick("申请图片上传失败", "Failed to request image upload")));
-        }
-
-        let presign: PresignUploadResponse = presign_resp
-            .json()
-            .await
-            .map_err(|e| format!("{}: {e}", crate::i18n::pick("解析上传响应失败", "Failed to parse upload response")))?;
-
-        if !presign.exists {
-            let (Some(upload_id), Some(upload_url)) = (presign.upload_id, presign.upload_url) else {
-                return Err(crate::i18n::pick("服务端未返回上传地址", "Server did not return an upload URL").to_string());
-            };
-            let put_resp = client
-                .put(&upload_url)
-                .header("Content-Type", mime_type)
-                .body(bytes)
-                .send()
-                .await
-                .map_err(|e| format!("{}: {e}", crate::i18n::pick("上传图片到资产网关失败", "Failed to upload image to asset gateway")))?;
-            if !put_resp.status().is_success() {
-                let status = put_resp.status();
-                let text = put_resp.text().await.unwrap_or_default();
-                return Err(format!("{} ({status}): {text}", crate::i18n::pick("上传图片失败", "Failed to upload image")));
-            }
-
-            let confirm_url = format!(
-                "{}/v1/assets/{upload_id}/confirm",
-                origin.trim_end_matches('/')
-            );
-            let confirm_resp = client
-                .post(&confirm_url)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|e| format!("{}: {e}", crate::i18n::pick("确认图片上传失败", "Failed to confirm image upload")))?;
-            if confirm_resp.status().as_u16() == 401 || confirm_resp.status().as_u16() == 403 {
-                let code = confirm_resp.status().as_u16();
-                let text = confirm_resp.text().await.unwrap_or_default();
-                return Err(format!("HTTP_{code}:{text}"));
-            }
-            if !confirm_resp.status().is_success() {
-                let status = confirm_resp.status();
-                let text = confirm_resp.text().await.unwrap_or_default();
-                return Err(format!("{} ({status}): {text}", crate::i18n::pick("确认图片上传失败", "Failed to confirm image upload")));
-            }
-        }
+        upload_single_asset_with_retry(
+            client,
+            origin,
+            access_token,
+            &digest,
+            file_name.as_deref(),
+            mime_type,
+            &bytes,
+        )
+        .await?;
 
         sync_state.assets.insert(
             rel_path.clone(),
@@ -303,4 +344,246 @@ pub async fn upload_referenced_assets(
     }
 
     Ok(hints)
+}
+
+async fn upload_single_asset_with_retry(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    digest: &str,
+    file_name: Option<&str>,
+    mime_type: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let presign_url = format!("{}/v1/assets/presign-upload", origin.trim_end_matches('/'));
+    let mut pending_upload: Option<(String, String)> = None;
+    let mut confirmed_upload_id: Option<String> = None;
+
+    for attempt in 0..ASSET_MAX_ATTEMPTS {
+        if pending_upload.is_none() {
+            let presign_resp = match client
+                .post(&presign_url)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "sha256": digest,
+                    "fileName": file_name,
+                    "mimeType": mime_type,
+                    "sizeBytes": bytes.len(),
+                }))
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(format!(
+                        "{}: {e}",
+                        crate::i18n::pick("申请图片上传失败", "Failed to request image upload")
+                    ));
+                }
+            };
+
+            let status = presign_resp.status();
+            let code = status.as_u16();
+            if code == 401 || code == 403 {
+                let text = presign_resp.text().await.unwrap_or_default();
+                return Err(format_api_http_error(code, &text));
+            }
+            if !status.is_success() {
+                let text = presign_resp.text().await.unwrap_or_default();
+                if is_retryable_http_status(code) {
+                    if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                }
+                return Err(format!(
+                    "{} ({status}): {text}",
+                    crate::i18n::pick("申请图片上传失败", "Failed to request image upload")
+                ));
+            }
+
+            let presign: PresignUploadResponse = match presign_resp.json().await {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(format!(
+                        "{}: {e}",
+                        crate::i18n::pick("解析上传响应失败", "Failed to parse upload response")
+                    ));
+                }
+            };
+
+            if presign.exists {
+                return Ok(());
+            }
+
+            let (Some(upload_id), Some(upload_url)) = (presign.upload_id, presign.upload_url)
+            else {
+                return Err(
+                    crate::i18n::pick("服务端未返回上传地址", "Server did not return an upload URL")
+                        .to_string(),
+                );
+            };
+            pending_upload = Some((upload_id, upload_url));
+        }
+
+        let (upload_id, upload_url) = pending_upload.as_ref().expect("pending upload initialized");
+        let put_resp = match client
+            .put(upload_url)
+            .header("Content-Type", mime_type)
+            .body(bytes.to_vec())
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(format!(
+                    "{}: {e}",
+                    crate::i18n::pick(
+                        "上传图片到资产网关失败",
+                        "Failed to upload image to asset gateway"
+                    )
+                ));
+            }
+        };
+
+        let put_status = put_resp.status();
+        let put_code = put_status.as_u16();
+        if put_status.is_success() {
+            confirmed_upload_id = Some(upload_id.clone());
+            break;
+        }
+        let text = put_resp.text().await.unwrap_or_default();
+        if is_retryable_signed_storage_status(put_code) {
+            if put_code == 403 {
+                // Signed upload URL expired; request a fresh presign URL on next attempt.
+                pending_upload = None;
+            }
+            if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+        }
+        return Err(format!(
+            "{} ({put_status}): {text}",
+            crate::i18n::pick("上传图片失败", "Failed to upload image")
+        ));
+    }
+
+    let Some(upload_id) = confirmed_upload_id else {
+        return Err(crate::i18n::pick("上传图片失败", "Failed to upload image").to_string());
+    };
+
+    let confirm_url = format!(
+        "{}/v1/assets/{upload_id}/confirm",
+        origin.trim_end_matches('/')
+    );
+    for attempt in 0..ASSET_MAX_ATTEMPTS {
+        let confirm_resp = match client
+            .post(&confirm_url)
+            .bearer_auth(access_token)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(format!(
+                    "{}: {e}",
+                    crate::i18n::pick("确认图片上传失败", "Failed to confirm image upload")
+                ));
+            }
+        };
+
+        let status = confirm_resp.status();
+        let code = status.as_u16();
+        if code == 401 || code == 403 {
+            let text = confirm_resp.text().await.unwrap_or_default();
+            return Err(format_api_http_error(code, &text));
+        }
+        if status.is_success() {
+            return Ok(());
+        }
+        let text = confirm_resp.text().await.unwrap_or_default();
+        if is_retryable_http_status(code) {
+            if let Some(delay) = retry_backoff_for_attempt(attempt) {
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+        }
+        return Err(format!(
+            "{} ({status}): {text}",
+            crate::i18n::pick("确认图片上传失败", "Failed to confirm image upload")
+        ));
+    }
+
+    Err(crate::i18n::pick("确认图片上传失败", "Failed to confirm image upload").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retryable_http_status_matches_transient_codes_only() {
+        assert!(is_retryable_http_status(429));
+        assert!(is_retryable_http_status(500));
+        assert!(is_retryable_http_status(502));
+        assert!(is_retryable_http_status(503));
+        assert!(is_retryable_http_status(504));
+        assert!(is_retryable_http_status(599));
+
+        assert!(!is_retryable_http_status(200));
+        assert!(!is_retryable_http_status(400));
+        assert!(!is_retryable_http_status(401));
+        assert!(!is_retryable_http_status(403));
+        assert!(!is_retryable_http_status(404));
+        assert!(!is_retryable_http_status(413));
+    }
+
+    #[test]
+    fn signed_storage_status_allows_403_refresh_but_not_400_or_413() {
+        assert!(is_retryable_signed_storage_status(403));
+        assert!(is_retryable_signed_storage_status(429));
+        assert!(is_retryable_signed_storage_status(502));
+
+        assert!(!is_retryable_signed_storage_status(400));
+        assert!(!is_retryable_signed_storage_status(401));
+        assert!(!is_retryable_signed_storage_status(404));
+        assert!(!is_retryable_signed_storage_status(413));
+    }
+
+    #[test]
+    fn retry_backoff_schedule_has_two_retries_then_stops() {
+        assert_eq!(retry_backoff_for_attempt(0), Some(Duration::from_secs(1)));
+        assert_eq!(retry_backoff_for_attempt(1), Some(Duration::from_secs(2)));
+        assert_eq!(retry_backoff_for_attempt(2), None);
+        assert_eq!(retry_backoff_for_attempt(3), None);
+    }
+
+    #[test]
+    fn api_http_error_preserves_http_prefix_for_auth_and_guards() {
+        let err_401 = format_api_http_error(401, r#"{"error":{"code":"TOKEN_INVALID"}}"#);
+        assert!(err_401.starts_with("HTTP_401:"));
+
+        let err_403 = format_api_http_error(
+            403,
+            r#"{"error":{"code":"STORAGE_QUOTA_EXCEEDED"}}"#,
+        );
+        assert!(err_403.starts_with("HTTP_403:"));
+    }
 }

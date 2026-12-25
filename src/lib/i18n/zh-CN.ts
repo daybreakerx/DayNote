@@ -277,6 +277,8 @@ export const zhCN = {
   "account.status.pausedDeletion": "已暂停（注销冷静期）",
   "account.status.pausedOffline": "已暂停（本地离线）",
   "account.status.syncing": "同步中",
+  "account.status.error": "同步失败",
+  "account.status.pending": "待同步",
   "account.status.syncedWithConflicts": "已同步 · {{count}} 项冲突",
   "account.status.synced": "已同步",
   "account.status.paused": "已暂停",

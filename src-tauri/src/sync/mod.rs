@@ -38,6 +38,7 @@ const LOCAL_MAX_WAIT_SECS: u64 = 20;
 const URGENT_DEBOUNCE_MS: u64 = 300;
 const POLL_INTERVAL_SSE_HEALTHY_SECS: u64 = 180;
 const POLL_INTERVAL_SSE_FALLBACK_SECS: u64 = 30;
+const ERROR_RETRY_BACKOFF_SECS: [u64; 4] = [5, 15, 30, 60];
 const EDIT_ACTIVE_GUARD_SECS: u64 = 5;
 const SSE_RECONNECT_BASE_SECS: u64 = 5;
 const SSE_RECONNECT_MAX_SECS: u64 = 30;
@@ -160,6 +161,7 @@ struct RuntimeState {
     window_dirty_notes: HashMap<String, HashSet<String>>,
     pending_deferred_pull: bool,
     has_unsynced_local_changes: bool,
+    consecutive_error_count: u32,
 }
 
 pub struct SyncManager {
@@ -243,6 +245,7 @@ impl SyncManager {
                 window_dirty_notes: HashMap::new(),
                 pending_deferred_pull: false,
                 has_unsynced_local_changes: false,
+                consecutive_error_count: 0,
             })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_trigger: Arc::new(Notify::new()),
@@ -327,11 +330,7 @@ impl SyncManager {
             loop {
                 let poll_secs = {
                     let mgr = worker_app.state::<SyncManager>();
-                    if mgr.is_sse_connected() {
-                        POLL_INTERVAL_SSE_HEALTHY_SECS
-                    } else {
-                        POLL_INTERVAL_SSE_FALLBACK_SECS
-                    }
+                    mgr.next_poll_secs()
                 };
                 let woke_by_poll = tokio::select! {
                     _ = trigger.notified() => false,
@@ -384,8 +383,15 @@ impl SyncManager {
         )
     }
 
-    fn is_sse_connected(&self) -> bool {
-        self.inner.lock().map(|g| g.sse_connected).unwrap_or(false)
+    fn next_poll_secs(&self) -> u64 {
+        let Ok(guard) = self.inner.lock() else {
+            return POLL_INTERVAL_SSE_FALLBACK_SECS;
+        };
+        compute_next_poll_secs(
+            guard.status,
+            guard.sse_connected,
+            guard.consecutive_error_count,
+        )
     }
 
     fn is_edit_active(&self) -> bool {
@@ -598,10 +604,32 @@ impl SyncManager {
                 return Err(crate::i18n::pick("请先退出当前账号再切换服务区", "Sign out before switching cloud regions").to_string());
             }
             guard.config.region = region;
+            guard.config.region_manually_selected = true;
             guard.config.save(&self.config_dir)?;
         }
         self.emit_changed(app);
         Ok(self.snapshot(app))
+    }
+
+    pub fn sync_region_with_language(
+        &self,
+        app: &AppHandle,
+        lang: crate::i18n::ResolvedLanguage,
+    ) {
+        let changed = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            let status = guard.status;
+            let updated = apply_region_for_language(&mut guard.config, status, lang);
+            if updated {
+                let _ = guard.config.save(&self.config_dir);
+            }
+            updated
+        };
+        if changed {
+            self.emit_changed(app);
+        }
     }
 
     pub fn set_sync_enabled(&self, app: &AppHandle, enabled: bool) -> Result<SyncSnapshot, String> {
@@ -612,6 +640,7 @@ impl SyncManager {
             if guard.config.account_id.is_some() {
                 if !enabled {
                     guard.status = SyncStatusKind::Paused;
+                    guard.consecutive_error_count = 0;
                     if let Some(tx) = guard.sse_stop_tx.take() {
                         let _ = tx.send(());
                     }
@@ -744,6 +773,7 @@ impl SyncManager {
                             SyncStatusKind::ExpiredReadonly
                         };
                         guard.last_error = None;
+                        guard.consecutive_error_count = 0;
                         guard.login_cancel_tx = None;
                     }
                     let mgr = app_handle.state::<SyncManager>();
@@ -1074,6 +1104,7 @@ impl SyncManager {
                     }
                     guard.last_synced_at = Some(chrono::Utc::now().to_rfc3339());
                     guard.last_error = None;
+                    guard.consecutive_error_count = 0;
                     guard.has_unsynced_local_changes = false;
                     if outcome.writable_blocked {
                         if let Some(sub) = guard.subscription.as_mut() {
@@ -1101,6 +1132,7 @@ impl SyncManager {
                     if is_reauth_required(&err) {
                         // 会话已在 `ensure_valid_access_token` 中清理并写入提示，
                         // 这里保持原样，不再覆盖成原始错误串，也不重试。
+                        guard.consecutive_error_count = 0;
                     } else {
                         // 守卫错误不能被当成普通网络错误：必须落到专用状态，
                         // 并停止后台同步循环（`should_auto_sync` 会读取这些标记）。
@@ -1116,6 +1148,7 @@ impl SyncManager {
                                     let _ = guard.config.save(&self.config_dir);
                                 }
                                 guard.status = SyncStatusKind::DeletionPending;
+                                guard.consecutive_error_count = 0;
                                 guard.last_error = Some(crate::i18n::pick(DELETION_PENDING_MESSAGE, "Account is in a deletion cooling-off period and cloud sync is paused. Cancel deletion on the web, then click Sync Now.").to_string());
                             }
                             Some(CloudGuard::SessionRevoked) => {
@@ -1138,6 +1171,8 @@ impl SyncManager {
                             None => {
                                 guard.last_error = Some(err.clone());
                                 guard.status = SyncStatusKind::Error;
+                                guard.consecutive_error_count =
+                                    guard.consecutive_error_count.saturating_add(1);
                             }
                         }
                     }
@@ -1616,6 +1651,49 @@ fn evaluate_sse_cursor_event(
     SseSyncDecision::TriggerPull
 }
 
+/// 计算下一次轮询/自动重试的等待秒数：
+/// 普通 `Error` 态在前 4 次连续失败内按 `[5, 15, 30, 60]` 退避并以 `base_poll` 封顶，
+/// 超过 4 次后回落到 `base_poll`，避免持续断网时高频空转。
+fn compute_next_poll_secs(
+    status: SyncStatusKind,
+    sse_connected: bool,
+    consecutive_error_count: u32,
+) -> u64 {
+    let base_poll = if sse_connected {
+        POLL_INTERVAL_SSE_HEALTHY_SECS
+    } else {
+        POLL_INTERVAL_SSE_FALLBACK_SECS
+    };
+    if status == SyncStatusKind::Error && consecutive_error_count > 0 {
+        if let Some(&backoff) =
+            ERROR_RETRY_BACKOFF_SECS.get((consecutive_error_count - 1) as usize)
+        {
+            return backoff.min(base_poll);
+        }
+    }
+    base_poll
+}
+
+/// 未登录、未处于授权中且用户未手动选择过服务区时，随界面语言联动默认服务区。
+fn apply_region_for_language(
+    config: &mut PersistedAccountConfig,
+    status: SyncStatusKind,
+    lang: crate::i18n::ResolvedLanguage,
+) -> bool {
+    if config.account_id.is_some()
+        || status == SyncStatusKind::Authorizing
+        || config.region_manually_selected
+    {
+        return false;
+    }
+    let target = CloudRegion::for_language(lang);
+    if config.region == target {
+        return false;
+    }
+    config.region = target;
+    true
+}
+
 /// 实时推送（SSE）是否允许建立连接。门槛与 [`should_schedule_sync`] 一致。
 fn should_start_sse(
     config: &PersistedAccountConfig,
@@ -1666,6 +1744,7 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.editing_dirty_notes.clear();
     guard.window_dirty_notes.clear();
     guard.has_unsynced_local_changes = false;
+    guard.consecutive_error_count = 0;
     guard.status = SyncStatusKind::LoggedOut;
     account_id
 }
@@ -1997,6 +2076,86 @@ mod tests {
         // 若用户显式暂停了自动同步，则回落到 Paused
         assert_eq!(resolve_post_sync_status(false, false), SyncStatusKind::Paused);
     }
+
+    #[test]
+    fn error_poll_backoff_scales_and_caps_at_base_poll() {
+        // SSE healthy (base = 180s)
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Synced, true, 0), 180);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, true, 0), 180);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, true, 1), 5);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, true, 2), 15);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, true, 3), 30);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, true, 4), 60);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, true, 5), 180);
+
+        // SSE disconnected fallback (base = 30s): never exceeds 30s
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Synced, false, 0), 30);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, false, 1), 5);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, false, 2), 15);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, false, 3), 30);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, false, 4), 30);
+        assert_eq!(compute_next_poll_secs(SyncStatusKind::Error, false, 5), 30);
+    }
+
+    #[test]
+    fn region_follows_language_until_manually_selected_or_logged_in() {
+        use crate::i18n::ResolvedLanguage;
+
+        let mut cfg = PersistedAccountConfig {
+            region: CloudRegion::Cn,
+            region_manually_selected: false,
+            account_id: None,
+            ..Default::default()
+        };
+
+        // Unlogged-in & not manually selected -> switches to Global on English
+        assert!(apply_region_for_language(
+            &mut cfg,
+            SyncStatusKind::LoggedOut,
+            ResolvedLanguage::En
+        ));
+        assert_eq!(cfg.region, CloudRegion::Global);
+        // Same language again -> no-op
+        assert!(!apply_region_for_language(
+            &mut cfg,
+            SyncStatusKind::LoggedOut,
+            ResolvedLanguage::En
+        ));
+        // Back to Chinese -> switches to Cn
+        assert!(apply_region_for_language(
+            &mut cfg,
+            SyncStatusKind::LoggedOut,
+            ResolvedLanguage::ZhCn
+        ));
+        assert_eq!(cfg.region, CloudRegion::Cn);
+
+        // Authorizing -> must not change region mid-login
+        assert!(!apply_region_for_language(
+            &mut cfg,
+            SyncStatusKind::Authorizing,
+            ResolvedLanguage::En
+        ));
+        assert_eq!(cfg.region, CloudRegion::Cn);
+
+        // Manually selected -> never overwritten by language switch
+        cfg.region_manually_selected = true;
+        assert!(!apply_region_for_language(
+            &mut cfg,
+            SyncStatusKind::LoggedOut,
+            ResolvedLanguage::En
+        ));
+        assert_eq!(cfg.region, CloudRegion::Cn);
+
+        // Logged-in -> never overwritten even if manual flag was false
+        cfg.region_manually_selected = false;
+        cfg.account_id = Some("acct-1".to_string());
+        assert!(!apply_region_for_language(
+            &mut cfg,
+            SyncStatusKind::Synced,
+            ResolvedLanguage::En
+        ));
+        assert_eq!(cfg.region, CloudRegion::Cn);
+    }
 }
 
 fn is_sse_replaced_event(current_event: Option<&str>) -> bool {
@@ -2088,6 +2247,7 @@ mod sse_v2_replaced_tests {
             window_dirty_notes: HashMap::new(),
             pending_deferred_pull: false,
             has_unsynced_local_changes: true,
+            consecutive_error_count: 0,
         };
 
         let cleared_id =

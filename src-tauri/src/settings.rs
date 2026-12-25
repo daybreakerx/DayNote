@@ -703,6 +703,9 @@ impl SettingsManager {
 
         let resolved = crate::i18n::resolve_language(language);
         crate::i18n::set_current_language(resolved);
+        if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+            sync.sync_region_with_language(app, resolved);
+        }
 
         crate::tray::refresh_tray_tooltip(app);
         if let Some(win) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {

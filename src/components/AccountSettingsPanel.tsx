@@ -708,18 +708,25 @@ export function AccountSettingsPanel({
                     <RefreshCw className="h-2.5 w-2.5 animate-spin" />
                     {t("account.status.syncing")}
                   </span>
+                ) : sync.status === "error" ? (
+                  <span className="rounded-full bg-red-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-red-600">
+                    {t("account.status.error")}
+                  </span>
                 ) : sync.conflicts.length > 0 ? (
                   <span className="rounded-full bg-[#E8844E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#9A4A1C]">
                     {t("account.status.syncedWithConflicts", { count: sync.conflicts.length })}
                   </span>
-                ) : sync.syncEnabled ? (
-                  <span className="rounded-full bg-emerald-600/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
-                    {t("account.status.synced")}
-                    {sync.lastSyncedAt ? ` · ${formatSyncTime(sync.lastSyncedAt, t)}` : ""}
-                  </span>
-                ) : (
+                ) : !sync.syncEnabled ? (
                   <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
                     {t("account.status.paused")}
+                  </span>
+                ) : !sync.lastSyncedAt ? (
+                  <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
+                    {t("account.status.pending")}
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-emerald-600/10 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">
+                    {t("account.status.synced")} · {formatSyncTime(sync.lastSyncedAt, t)}
                   </span>
                 )}
               </div>

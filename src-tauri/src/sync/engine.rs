@@ -507,54 +507,83 @@ pub async fn run_sync_cycle(
             }
 
             // Unbound remote note: check if an unbound local note already has the same lower(title)
-            let same_title_record = records_now
-                .iter()
-                .find(|r| r.meta.title.to_lowercase() == remote.title.to_lowercase())
-                .cloned();
+            let same_title_record =
+                find_unbound_same_title_record(&records_now, &remote.title, &sync_state).cloned();
 
             if let Some(existing_rec) = same_title_record {
                 let existing_note = store.get_note(&existing_rec.meta.id).ok();
-                let same_content = existing_note
-                    .as_ref()
-                    .is_some_and(|n| content_hash(&n.content) == remote.content_hash);
-
-                if same_content {
-                    // Same title + same content -> bind directly without duplicating
-                    let updated = store
-                        .patch_note(
-                            &existing_rec.meta.id,
-                            NotePatch {
-                                color: Some(parse_note_color(&remote.color)),
-                                starred: Some(remote.starred),
-                                mcp_visible: Some(remote.mcp_visible),
-                                ..Default::default()
+                match decide_unbound_collision_action(
+                    &existing_rec.meta.id,
+                    existing_note.as_ref().map(|n| n.content.as_str()),
+                    &remote.content_hash,
+                    is_first_merge,
+                    editing_dirty_notes,
+                ) {
+                    UnboundCollisionAction::DeferDirty => {
+                        deferred_dirty_pull = true;
+                        continue;
+                    }
+                    UnboundCollisionAction::BindSameContent => {
+                        // Same title + same content -> bind directly without duplicating
+                        let updated = store
+                            .patch_note(
+                                &existing_rec.meta.id,
+                                NotePatch {
+                                    color: Some(parse_note_color(&remote.color)),
+                                    starred: Some(remote.starred),
+                                    mcp_visible: Some(remote.mcp_visible),
+                                    ..Default::default()
+                                },
+                            )
+                            .map_err(|e| e.to_string())?;
+                        sync_state.notes.insert(
+                            existing_rec.meta.id.clone(),
+                            SyncedNoteEntry {
+                                remote_id: remote.id.clone(),
+                                last_synced_file_id: existing_rec.file_id,
+                                last_synced_title: updated.meta.title.clone(),
+                                last_synced_hash: remote.content_hash.clone(),
+                                last_synced_color: color_to_str(updated.meta.color).to_string(),
+                                last_synced_starred: updated.meta.starred,
+                                last_synced_mcp_visible: updated.meta.mcp_visible,
+                                last_synced_rev: remote.rev,
                             },
-                        )
-                        .map_err(|e| e.to_string())?;
-                    sync_state.notes.insert(
-                        existing_rec.meta.id.clone(),
-                        SyncedNoteEntry {
-                            remote_id: remote.id.clone(),
-                            last_synced_file_id: existing_rec.file_id,
-                            last_synced_title: updated.meta.title.clone(),
-                            last_synced_hash: remote.content_hash.clone(),
-                            last_synced_color: color_to_str(updated.meta.color).to_string(),
-                            last_synced_starred: updated.meta.starred,
-                            last_synced_mcp_visible: updated.meta.mcp_visible,
-                            last_synced_rev: remote.rev,
-                        },
-                    );
-                    remote_to_local.insert(remote.id.clone(), existing_rec.meta.id);
-                    continue;
-                } else {
-                    // Different content: move local file aside to conflict copy before writing remote
-                    move_colliding_unbound_note(
-                        &store,
-                        &remote.title,
-                        None,
-                        is_first_merge,
-                        &mut new_conflicts,
-                    )?;
+                        );
+                        remote_to_local.insert(remote.id.clone(), existing_rec.meta.id);
+                        continue;
+                    }
+                    UnboundCollisionAction::MergeEmptyFirstSync => {
+                        let updated = merge_empty_unbound_local_note(
+                            &store,
+                            &existing_rec,
+                            remote,
+                            &remote_content,
+                            &mut sync_state,
+                            &mut remote_to_local,
+                        )?;
+                        if let Some(label) =
+                            registry.find_label_for_note(&existing_rec.meta.id, &store)
+                        {
+                            tabs_to_refresh.insert(label);
+                        }
+                        ui_events.push(RemoteNoteUpdatedEvent {
+                            note_id: existing_rec.meta.id,
+                            title: updated.meta.title,
+                            content: Some(updated.content),
+                            source: "RemotePull",
+                        });
+                        continue;
+                    }
+                    UnboundCollisionAction::PreserveLocalCopy => {
+                        // Different non-empty content: move local file aside to conflict copy before writing remote
+                        move_colliding_unbound_note(
+                            &store,
+                            &remote.title,
+                            None,
+                            is_first_merge,
+                            &mut new_conflicts,
+                        )?;
+                    }
                 }
             }
 
@@ -977,6 +1006,93 @@ fn move_colliding_unbound_note(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnboundCollisionAction {
+    DeferDirty,
+    BindSameContent,
+    MergeEmptyFirstSync,
+    PreserveLocalCopy,
+}
+
+fn find_unbound_same_title_record<'a>(
+    records: &'a [NoteRecord],
+    remote_title: &str,
+    sync_state: &SyncStateFile,
+) -> Option<&'a NoteRecord> {
+    let target_lower = remote_title.to_lowercase();
+    records.iter().find(|r| {
+        !sync_state.notes.contains_key(&r.meta.id) && r.meta.title.to_lowercase() == target_lower
+    })
+}
+
+fn decide_unbound_collision_action(
+    local_id: &str,
+    local_content: Option<&str>,
+    remote_content_hash: &str,
+    is_first_merge: bool,
+    editing_dirty_notes: &HashSet<String>,
+) -> UnboundCollisionAction {
+    if editing_dirty_notes.contains(local_id) {
+        return UnboundCollisionAction::DeferDirty;
+    }
+    if let Some(content) = local_content {
+        if content_hash(content) == remote_content_hash {
+            return UnboundCollisionAction::BindSameContent;
+        }
+        if is_first_merge && content.trim().is_empty() {
+            return UnboundCollisionAction::MergeEmptyFirstSync;
+        }
+    }
+    UnboundCollisionAction::PreserveLocalCopy
+}
+
+fn merge_empty_unbound_local_note(
+    store: &NoteStore,
+    existing_rec: &NoteRecord,
+    remote: &PulledNote,
+    remote_content: &str,
+    sync_state: &mut SyncStateFile,
+    remote_to_local: &mut HashMap<String, String>,
+) -> Result<daynote_core::Note, String> {
+    if existing_rec.meta.title != remote.title {
+        store
+            .rename_note(&existing_rec.meta.id, &remote.title)
+            .map_err(|e| e.to_string())?;
+    }
+    let updated = store
+        .patch_note(
+            &existing_rec.meta.id,
+            NotePatch {
+                content: Some(remote_content.to_string()),
+                color: Some(parse_note_color(&remote.color)),
+                starred: Some(remote.starred),
+                mcp_visible: Some(remote.mcp_visible),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let fid = store.list_records().ok().and_then(|recs| {
+        recs.into_iter()
+            .find(|r| r.meta.id == existing_rec.meta.id)
+            .and_then(|r| r.file_id)
+    });
+    sync_state.notes.insert(
+        existing_rec.meta.id.clone(),
+        SyncedNoteEntry {
+            remote_id: remote.id.clone(),
+            last_synced_file_id: fid,
+            last_synced_title: updated.meta.title.clone(),
+            last_synced_hash: content_hash(&updated.content),
+            last_synced_color: color_to_str(updated.meta.color).to_string(),
+            last_synced_starred: updated.meta.starred,
+            last_synced_mcp_visible: updated.meta.mcp_visible,
+            last_synced_rev: remote.rev,
+        },
+    );
+    remote_to_local.insert(remote.id.clone(), existing_rec.meta.id.clone());
+    Ok(updated)
+}
+
 /// Returns true when a REV_CONFLICT overwrite must be deferred because the user is actively
 /// editing the note (checked against both the cycle-start snapshot and the post-push live set).
 pub(crate) fn should_defer_rev_conflict_overwrite(
@@ -1187,5 +1303,135 @@ mod rev_conflict_dirty_guard_tests {
         live.insert("note-2".to_string());
         assert!(!should_defer_rev_conflict_overwrite("note-1", &initial, &live));
         assert!(should_defer_rev_conflict_overwrite("note-2", &initial, &live));
+    }
+
+    #[test]
+    fn unbound_collision_decision_handles_empty_nonempty_dirty_and_same_content() {
+        let remote_hash = content_hash("Hello cloud");
+        let empty_dirty = HashSet::new();
+
+        // First merge + empty local content -> merge directly without local copy
+        assert_eq!(
+            decide_unbound_collision_action("n1", Some("   \n\t "), &remote_hash, true, &empty_dirty),
+            UnboundCollisionAction::MergeEmptyFirstSync
+        );
+        // Non-first merge + empty local content -> preserve local copy
+        assert_eq!(
+            decide_unbound_collision_action("n1", Some(""), &remote_hash, false, &empty_dirty),
+            UnboundCollisionAction::PreserveLocalCopy
+        );
+        // Non-empty local content (or frontmatter) -> preserve local copy even on first merge
+        assert_eq!(
+            decide_unbound_collision_action("n1", Some("local text"), &remote_hash, true, &empty_dirty),
+            UnboundCollisionAction::PreserveLocalCopy
+        );
+        assert_eq!(
+            decide_unbound_collision_action(
+                "n1",
+                Some("---\ntags: [work]\n---\n"),
+                &remote_hash,
+                true,
+                &empty_dirty
+            ),
+            UnboundCollisionAction::PreserveLocalCopy
+        );
+        // Same content -> bind directly
+        assert_eq!(
+            decide_unbound_collision_action("n1", Some("Hello cloud"), &remote_hash, true, &empty_dirty),
+            UnboundCollisionAction::BindSameContent
+        );
+        // Actively being edited (dirty) -> defer even if on-disk content is still empty
+        let dirty = HashSet::from(["n1".to_string()]);
+        assert_eq!(
+            decide_unbound_collision_action("n1", Some(""), &remote_hash, true, &dirty),
+            UnboundCollisionAction::DeferDirty
+        );
+    }
+
+    #[test]
+    fn find_unbound_same_title_skips_already_bound_notes_and_merges_empty_note() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-first-merge-empty-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let empty_local = store
+            .create_note(Some(CreateNoteInput {
+                title: Some("new note 1".to_string()),
+                content: Some("   ".to_string()),
+                ..Default::default()
+            }))
+            .unwrap();
+        let bound_local = store
+            .create_note(Some(CreateNoteInput {
+                title: Some("Bound Note".to_string()),
+                content: Some("".to_string()),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let mut sync_state = SyncStateFile::new("acct-1".to_string(), "dev-1".to_string());
+        sync_state.notes.insert(
+            bound_local.meta.id.clone(),
+            SyncedNoteEntry {
+                remote_id: "remote-existing".to_string(),
+                last_synced_file_id: None,
+                last_synced_title: "Bound Note".to_string(),
+                last_synced_hash: content_hash(""),
+                last_synced_color: "cream".to_string(),
+                last_synced_starred: false,
+                last_synced_mcp_visible: true,
+                last_synced_rev: 1,
+            },
+        );
+
+        let records = store.list_records().unwrap();
+        // Already-bound note must never be matched as an unbound collision candidate
+        assert!(find_unbound_same_title_record(&records, "bound note", &sync_state).is_none());
+
+        // Unbound empty note matches case-insensitively and merges cleanly without creating a copy
+        let candidate =
+            find_unbound_same_title_record(&records, "New Note 1", &sync_state).unwrap();
+        assert_eq!(candidate.meta.id, empty_local.meta.id);
+
+        let remote = PulledNote {
+            id: "remote-1".to_string(),
+            title: "New Note 1".to_string(),
+            content: "Cloud body".to_string(),
+            content_hash: content_hash("Cloud body"),
+            color: "sky".to_string(),
+            starred: true,
+            mcp_visible: false,
+            rev: 3,
+            sync_seq: 10,
+            deleted_at: None,
+            asset_refs: Vec::new(),
+        };
+        let mut remote_to_local = HashMap::new();
+        let updated = merge_empty_unbound_local_note(
+            &store,
+            candidate,
+            &remote,
+            &remote.content,
+            &mut sync_state,
+            &mut remote_to_local,
+        )
+        .unwrap();
+
+        assert_eq!(updated.meta.title, "New Note 1");
+        assert_eq!(updated.content, "Cloud body");
+        assert!(updated.meta.starred);
+        assert!(!updated.meta.mcp_visible);
+        assert_eq!(
+            remote_to_local.get("remote-1").map(String::as_str),
+            Some(empty_local.meta.id.as_str())
+        );
+        assert!(sync_state.notes.contains_key(&empty_local.meta.id));
+        // Still only 2 notes in store — no "(本机副本)" created
+        assert_eq!(store.list_records().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -17,6 +17,7 @@
 
 ### 2. 便签数据与配置的本地存储
 - 您在 DayNote 中创建、编辑的所有便签内容均以纯净 Markdown（`.md`）文件形式保存在您的本地设备，粘贴的剪贴板图片保存在数据目录下的 `assets/` 文件夹中，窗口位置与样式元数据保存在数据目录的隐藏文件夹 `.daynote/meta.json` 中（Windows 默认目录为 `%APPDATA%\com.daybreaker.daynote\notes\`，您也可以在「设置 → 常规 → 数据存储目录」或通过 `DAYNOTE_DIR` 环境变量自由更改）。
+- 单文件独立文档模式仅在本地读写您主动打开的 `.md` / `.markdown` 文件，不纳入云同步；在「设置 → 常规」执行「清理未引用图片」时，未被引用的图片仅移至系统回收站，可随时还原。
 - 应用偏好设置（界面语言、自定义目录路径、快捷键与贴边样式配置）保存在本地应用配置目录的 `settings.json` 中；仅在您主动开启「开机自启动」时，应用才会写入本机系统启动项。
 - 您对本地便签、图片与配置文件拥有完全控制权，可随时备份、迁移或删除。
 
@@ -27,7 +28,7 @@
 
 ### 4. 其他明确场景的网络请求
 除您主动开启的 DayNote Cloud 同步外，DayNote 仅在以下明确场景发起网络请求：
-- **检查与下载更新**：应用内「检查更新」功能会访问 GitHub Releases（`https://github.com/daybreakerx/DayNote`）读取最新版本信息与安装包。该请求为只读操作，**不发送任何便签内容或个人数据**。
+- **检查与下载更新**：应用内「检查更新」功能会访问官方更新镜像（`https://releases-note.daybreaker.cn`）或回退至 GitHub Releases（`https://github.com/daybreakerx/DayNote`）读取最新版本信息与安装包。该请求为只读操作，**不发送任何便签内容或个人数据**。
 - **打开外部链接**：当您主动点击便签正文或设置页中的网页链接时，应用会调用系统默认浏览器打开目标地址。
 - **加载便签内远程图片**：若您在便签中手动写入了外链图片地址（`http://` / `https://`），编辑器会向对应图片地址发起只读展示请求；剪贴板粘贴的本地图片仅从本地磁盘读取。
 
@@ -51,7 +52,8 @@ Thank you for using **DayNote**. We respect your privacy and follow a local-firs
 - We do **not** collect, store, or sell telemetry, usage analytics, advertising identifiers, or third-party tracking data.
 
 ### 2. Local Storage of Your Notes & Preferences
-- All notes you create in DayNote are stored on your local device as plain Markdown (`.md`) files, pasted clipboard images are saved in the local `assets/` folder, and window geometry/appearance metadata is kept in `.daynote/meta.json` inside your notes directory (by default under `%APPDATA%\com.daybreaker.daynote\notes\`, or any custom folder selected in *Settings → General → Storage Directory* or via the `DAYNOTE_DIR` environment variable).
+- All notes you create in DayNote are stored on your local device as plain Markdown (`.md`) files, pasted clipboard images are saved in the local `assets/` folder, and window geometry/appearance metadata is kept in `.daynote/meta.json` inside your notes directory (by default under `%APPDATA%\com.daybreaker.daynote\notes\`, or any custom folder selected in *Settings → General → Notes folder* or via the `DAYNOTE_DIR` environment variable).
+- Standalone Markdown document mode reads and writes only the local `.md` / `.markdown` file you open and is excluded from cloud sync. Running unreferenced image cleanup under *Settings → General* moves unused images only to your system Recycle Bin so they can be restored anytime.
 - App preferences (UI language, custom directory path, shortcuts, and edge-docking style) are stored locally in `settings.json`. System launch-at-startup entries are written only when you explicitly enable autostart.
 - You retain full ownership and control over your local files at all times.
 
@@ -62,7 +64,7 @@ Thank you for using **DayNote**. We respect your privacy and follow a local-firs
 
 ### 4. Other Explicit Network Activity
 Outside of opt-in DayNote Cloud sync, DayNote initiates network requests only in these limited cases:
-- **Checking for Updates**: The built-in update checker fetches release metadata and installer packages from GitHub Releases (`https://github.com/daybreakerx/DayNote`). These read-only requests do **not** include any note content or personal information.
+- **Checking for Updates**: The built-in update checker fetches release metadata and installer packages from the official update mirror (`https://releases-note.daybreaker.cn`) with fallback to GitHub Releases (`https://github.com/daybreakerx/DayNote`). These read-only requests do **not** include any note content or personal information.
 - **External Links**: Clicking a web link inside a note or Settings opens that URL in your default system browser.
 - **Remote Images in Markdown**: If you manually reference a remote image URL (`http://` / `https://`) in a note, the editor fetches it for display. Clipboard-pasted images are read purely from local disk.
 

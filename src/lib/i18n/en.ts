@@ -279,6 +279,8 @@ export const en: Record<TranslationKey, string> = {
   "account.status.pausedDeletion": "Paused (deletion pending)",
   "account.status.pausedOffline": "Paused (offline)",
   "account.status.syncing": "Syncing",
+  "account.status.error": "Sync failed",
+  "account.status.pending": "Pending",
   "account.status.syncedWithConflicts": "Synced · {{count}} conflict(s)",
   "account.status.synced": "Synced",
   "account.status.paused": "Paused",
