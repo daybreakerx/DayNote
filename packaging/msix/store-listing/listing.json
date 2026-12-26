@@ -1,0 +1,52 @@
+{
+  "$schemaVersion": 1,
+  "notesForCertification": "DayNote is a local-first Markdown sticky notes desktop application. Core features work completely offline without requiring an account. Optional cloud sync and MCP access require signing in via the user's own account.",
+  "listings": {
+    "zh-cn": {
+      "description": "DayNote 是一款轻量、纯净的 Windows 本地 Markdown 浮窗便签应用。每条便签都以标准纯文本 .md 文件保存在你指定的本地目录中，兼容 Obsidian 与 Git 等工具。\n\n核心特性：\n• 多浮窗自由贴纸与贴边隐藏：支持多条便签同时置顶显示、屏幕边缘自动吸附隐藏与系统托盘快速召回。\n• Obsidian 风格实时预览编辑器：支持待办清单、代码块、表格、YAML 属性卡片、双链与内联图片粘贴预览。\n• 独立 Markdown 文档模式：可直接打开任意本地 .md 文件并设为默认打开程序，不混入便签目录。\n• 可选跨端云同步与 MCP 接入：支持按需开启云端增量同步与 AI 助手 MCP 读取。",
+      "shortDescription": "轻量纯净的 Windows 本地 Markdown 多浮窗便签应用，支持贴边隐藏、实时预览、独立文档模式与可选云同步。",
+      "features": [
+        "多浮窗自由贴纸与屏幕边缘吸附贴边隐藏",
+        "Obsidian 风格 Markdown 实时预览与内联图片粘贴",
+        "本地纯净 .md 文件存储，兼容 Obsidian 与 Git",
+        "独立 Markdown 文档窗口与 .md 文件关联",
+        "全局快捷键与系统托盘快速召回",
+        "可选跨端云同步与 AI 助手 MCP 接入"
+      ],
+      "keywords": [
+        "Markdown",
+        "便签",
+        "桌面便签",
+        "笔记",
+        "浮窗",
+        "Obsidian",
+        "DayNote"
+      ],
+      "releaseNotes": "",
+      "screenshots": []
+    },
+    "en-us": {
+      "description": "DayNote is a lightweight, local-first Markdown sticky notes app for Windows. Every note is stored as a clean plain-text .md file in your local folder, making it naturally compatible with Obsidian and Git.\n\nKey highlights:\n• Multi-window floating notes & edge docking: Pin multiple sticky notes on screen, dock them neatly to screen edges, and recall hidden notes from the system tray.\n• Obsidian-style live preview editor: Enjoy checklists, code blocks, tables, YAML frontmatter cards, wiki links, and inline image pasting.\n• Standalone Markdown document mode: Open any local .md file in a dedicated window without mixing it into your sticky-notes folder.\n• Optional cloud sync & MCP access: Enable incremental multi-device sync and AI assistant integration whenever you need it.",
+      "shortDescription": "Lightweight, local-first Markdown floating sticky notes for Windows with edge docking, live preview, standalone .md viewer, and optional cloud sync.",
+      "features": [
+        "Multi-window floating sticky notes with edge docking",
+        "Obsidian-style Markdown live preview and inline image paste",
+        "Plain local .md storage compatible with Obsidian and Git",
+        "Standalone Markdown document window and .md file association",
+        "Global shortcuts and custom system tray quick recall",
+        "Optional multi-device cloud sync and AI assistant MCP access"
+      ],
+      "keywords": [
+        "Markdown",
+        "Sticky Notes",
+        "Notes",
+        "Floating Notes",
+        "Obsidian",
+        "Local-first",
+        "DayNote"
+      ],
+      "releaseNotes": "",
+      "screenshots": []
+    }
+  }
+}
