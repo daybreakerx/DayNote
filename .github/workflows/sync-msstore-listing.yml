@@ -1,0 +1,101 @@
+name: Sync Microsoft Store Listing (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Operation: sync local listing/screenshots to Store, or pull-baseline to export current online copy as artifact"
+        required: true
+        default: sync
+        type: choice
+        options:
+          - sync
+          - pull-baseline
+      sync_text:
+        description: "Sync text copy (Description, ShortDescription, Features, Keywords, NotesForCertification)"
+        required: false
+        default: true
+        type: boolean
+      sync_screenshots:
+        description: "Sync screenshots from packaging/msix/store-listing/screenshots/ (replaces online screenshots per configured locale)"
+        required: false
+        default: false
+        type: boolean
+      draft_only:
+        description: "Keep as Partner Center draft without committing for certification (recommended for preview)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: msstore-9P3XSNWM5Q2J
+  cancel-in-progress: false
+
+jobs:
+  sync-listing:
+    name: Microsoft Store Listing (${{ inputs.action }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Microsoft Store Secrets
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+        run: |
+          if [ -z "${MSSTORE_TENANT_ID}" ] || [ -z "${MSSTORE_CLIENT_ID}" ] || [ -z "${MSSTORE_CLIENT_SECRET}" ]; then
+            echo "::error::Microsoft Store API secrets (MSSTORE_TENANT_ID, MSSTORE_CLIENT_ID, MSSTORE_CLIENT_SECRET) are not configured."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pull online Store listing baseline
+        if: inputs.action == 'pull-baseline'
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+        run: |
+          node scripts/msstore-sync.mjs pull \
+            --app-id 9P3XSNWM5Q2J \
+            --out-dir /tmp/msstore-baseline
+
+      - name: Upload baseline listing artifact
+        if: inputs.action == 'pull-baseline'
+        uses: actions/upload-artifact@v4
+        with:
+          name: msstore-listing-baseline
+          path: /tmp/msstore-baseline/listing.json
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Sync listing copy and/or screenshots to Microsoft Store
+        if: inputs.action == 'sync'
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          SYNC_TEXT: ${{ inputs.sync_text }}
+          SYNC_SCREENSHOTS: ${{ inputs.sync_screenshots }}
+          DRAFT_ONLY: ${{ inputs.draft_only }}
+        run: |
+          SHOULD_COMMIT="true"
+          if [ "${DRAFT_ONLY}" = "true" ]; then
+            SHOULD_COMMIT="false"
+          fi
+          node scripts/msstore-sync.mjs sync-listing \
+            --app-id 9P3XSNWM5Q2J \
+            --dir packaging/msix/store-listing \
+            --sync-text "${SYNC_TEXT}" \
+            --sync-screenshots "${SYNC_SCREENSHOTS}" \
+            --commit "${SHOULD_COMMIT}" \
+            --poll true
