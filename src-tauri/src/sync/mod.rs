@@ -148,7 +148,7 @@ struct RuntimeState {
     access_expires_at: Option<Instant>,
     pending_refresh_token: Option<(String, String)>,
     me_flags_fetched_at: Option<Instant>,
-    preflight_cache: Option<(PathBuf, Option<std::time::SystemTime>, SyncPreflightReport)>,
+    preflight_cache: Option<(PathBuf, Option<std::time::SystemTime>, crate::i18n::ResolvedLanguage, SyncPreflightReport)>,
     subscription: Option<SubscriptionSummary>,
     quota: Option<SyncQuota>,
     mcp_enabled: bool,
@@ -589,10 +589,11 @@ impl SyncManager {
         let dir_mtime = notes_dir
             .as_deref()
             .and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+        let current_lang = crate::i18n::current_language();
         let cached_preflight = notes_dir.as_deref().and_then(|dir| {
             let guard = self.inner.lock().ok()?;
-            let (cached_dir, cached_mtime, report) = guard.preflight_cache.as_ref()?;
-            if cached_dir == dir && *cached_mtime == dir_mtime {
+            let (cached_dir, cached_mtime, cached_lang, report) = guard.preflight_cache.as_ref()?;
+            if cached_dir == dir && *cached_mtime == dir_mtime && *cached_lang == current_lang {
                 Some(report.clone())
             } else {
                 None
@@ -603,7 +604,12 @@ impl SyncManager {
             (Some(dir), None) => {
                 let computed = run_directory_preflight(dir);
                 if let Ok(mut guard) = self.inner.lock() {
-                    guard.preflight_cache = Some((dir.to_path_buf(), dir_mtime, computed.clone()));
+                    guard.preflight_cache = Some((
+                        dir.to_path_buf(),
+                        dir_mtime,
+                        current_lang,
+                        computed.clone(),
+                    ));
                 }
                 computed
             }
@@ -890,20 +896,25 @@ impl SyncManager {
     }
 
     pub async fn logout(&self, app: &AppHandle) -> Result<SyncSnapshot, String> {
-        let (origin, account_id) = {
+        let (origin, account_id, pending_rt) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             let origin = guard.config.region.resolve_origin();
+            let pending_rt = guard.pending_refresh_token.take();
             guard.config.auth_expired_reason = None;
             guard.config.auth_expired_at = None;
             guard.config.dismissed_alert_key = None;
             let account_id = clear_local_session(&mut guard, &self.config_dir);
             guard.last_error = None;
-            (origin, account_id)
+            (origin, account_id, pending_rt)
         };
 
         // Revoke token on server & delete from OS Keyring, while NEVER deleting `.daynote/sync-state.json`.
         if let Some(aid) = account_id {
-            if let Ok(Some(rt)) = load_refresh_token(&aid, &self.config_dir) {
+            let mem_rt = pending_rt
+                .and_then(|(pending_aid, tok)| if pending_aid == aid { Some(tok) } else { None });
+            let rt_to_revoke = mem_rt
+                .or_else(|| load_refresh_token(&aid, &self.config_dir).ok().flatten());
+            if let Some(rt) = rt_to_revoke {
                 logout_session(&self.http, &origin, &rt).await;
             }
             delete_refresh_token(&aid, &self.config_dir);
@@ -944,6 +955,7 @@ impl SyncManager {
                     guard.warnings.clear();
                     guard.consecutive_error_count = 0;
                     guard.preflight_cache = None;
+                    guard.me_flags_fetched_at = None;
                     guard.last_known_cursor = 0;
                 }
             }
@@ -1253,6 +1265,7 @@ impl SyncManager {
                     guard.consecutive_error_count = 0;
                     guard.has_unsynced_local_changes = false;
                     if outcome.writable_blocked {
+                        guard.me_flags_fetched_at = None;
                         if let Some(sub) = guard.subscription.as_mut() {
                             sub.writable = false;
                         }
@@ -1532,7 +1545,9 @@ impl SyncManager {
                     .unwrap_or(0);
                 if seed_cursor > 0 {
                     if let Ok(mut state) = inner.lock() {
-                        state.last_known_cursor = state.last_known_cursor.max(seed_cursor);
+                        if state.sse_generation == my_gen {
+                            state.last_known_cursor = state.last_known_cursor.max(seed_cursor);
+                        }
                     }
                 }
 
@@ -1595,8 +1610,10 @@ impl SyncManager {
                                         SseSyncDecision::IgnoreStale => {}
                                         SseSyncDecision::SkipSelfEcho { next_cursor } => {
                                             if let Ok(mut state) = inner.lock() {
-                                                state.last_known_cursor =
-                                                    state.last_known_cursor.max(next_cursor);
+                                                if state.sse_generation == my_gen {
+                                                    state.last_known_cursor =
+                                                        state.last_known_cursor.max(next_cursor);
+                                                }
                                             }
                                         }
                                         SseSyncDecision::TriggerPull => {

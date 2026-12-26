@@ -1153,6 +1153,16 @@ export function SettingsWindow() {
             </div>
           ) : (
             <>
+              {settings.corruptSettingsNotice && (
+                <div
+                  role="alert"
+                  className="mb-4 flex items-start gap-2 rounded-xl border border-amber-300/80 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span>{settings.corruptSettingsNotice}</span>
+                </div>
+              )}
+
               {activeSection === "account" && (
                 <AccountSettingsPanel
                   sync={syncSnapshot}

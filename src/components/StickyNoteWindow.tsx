@@ -249,7 +249,7 @@ export function StickyNoteWindow({
   const [editingTitle, setEditingTitle] = useState(Boolean(autoFocusTitle));
   const [titleDraft, setTitleDraft] = useState(initialNote.meta.title);
   const [titleError, setTitleError] = useState<string | null>(null);
-  const [unsavedError, setUnsavedError] = useState<string | null>(null);
+  const [unsavedErrorsByNote, setUnsavedErrorsByNote] = useState<Record<string, string>>({});
   const [noteTitles, setNoteTitles] = useState<string[]>([
     initialNote.meta.title,
   ]);
@@ -916,9 +916,16 @@ export function StickyNoteWindow({
 
   saveErrorStateRef.current = (noteId: string, message: string | null) => {
     if (!mountedRef.current) return;
-    if (currentNoteIdRef.current === noteId || message === null) {
-      setUnsavedError(message);
-    }
+    setUnsavedErrorsByNote((prev) => {
+      if (message === null) {
+        if (!(noteId in prev)) return prev;
+        const next = { ...prev };
+        delete next[noteId];
+        return next;
+      }
+      if (prev[noteId] === message) return prev;
+      return { ...prev, [noteId]: message };
+    });
   };
 
   const flushContentSave = useCallback(
@@ -2375,8 +2382,10 @@ export function StickyNoteWindow({
       await refreshNoteTitles();
     } catch (error) {
       // Keep the user's draft title and remain in edit mode so they can fix it without retyping.
-      titleEditingRef.current = true;
-      setEditingTitle(true);
+      if (currentNoteIdRef.current === note.meta.id) {
+        titleEditingRef.current = true;
+        setEditingTitle(true);
+      }
       showTitleError(getErrorMessage(error));
     }
   }, [
@@ -3939,21 +3948,23 @@ export function StickyNoteWindow({
         </div>
       )}
 
-      {(titleError || unsavedError) && (
+      {(titleError || unsavedErrorsByNote[note.meta.id]) && (
         <div
           role="alert"
-          title={titleError ?? unsavedError ?? undefined}
+          title={titleError ?? unsavedErrorsByNote[note.meta.id] ?? undefined}
           className="absolute left-2 right-2 top-10 z-40 flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50/95 px-2.5 py-1 text-[11px] font-medium text-red-600 shadow-md"
           style={{
             animation: "daynote-title-error-in 140ms ease-out",
           }}
         >
-          {unsavedError && (
+          {unsavedErrorsByNote[note.meta.id] && (
             <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[10px] font-semibold leading-none text-white">
               {t("note.unsavedBadge")}
             </span>
           )}
-          <span className="min-w-0 truncate">{titleError ?? unsavedError}</span>
+          <span className="min-w-0 truncate">
+            {titleError ?? unsavedErrorsByNote[note.meta.id]}
+          </span>
         </div>
       )}
 

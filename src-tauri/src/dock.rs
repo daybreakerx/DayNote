@@ -3385,7 +3385,7 @@ impl DockManager {
                         let actually_moved =
                             (moved.x - base.x).abs() > 2 || (moved.y - base.y).abs() > 2;
                         let recently_resized = rt.last_resize_event_at.is_some_and(|t| {
-                            now.duration_since(t) <= Duration::from_millis(RESIZE_SUPPRESS_MERGE_MS)
+                            now.saturating_duration_since(t) <= Duration::from_millis(RESIZE_SUPPRESS_MERGE_MS)
                         });
                         actually_moved && !recently_resized
                     })
@@ -3543,7 +3543,7 @@ impl DockManager {
                 // 1. Handle debounced post-move / post-resize geometry save & auto-snap/detach
                 if !mouse_down && rt.visual_state != DockVisualState::Hidden {
                     if let Some(moved_at) = rt.last_user_move_at {
-                        if now.duration_since(moved_at) >= Duration::from_millis(MOVE_DEBOUNCE_MS) {
+                        if now.saturating_duration_since(moved_at) >= Duration::from_millis(MOVE_DEBOUNCE_MS) {
                             let claimed = manager
                                 .inner
                                 .lock()

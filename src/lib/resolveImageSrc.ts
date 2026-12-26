@@ -26,42 +26,78 @@ const DATA_URL_RE = /^data:([^;,]+)(;base64)?,(.*)$/is;
 export const MAX_BLOB_URL_CACHE_ENTRIES = 64;
 
 const blobUrlCache = new Map<string, string>();
+const deferredRevokeUrls = new Set<string>();
+
+function collectActiveDomBlobUrls(): Set<string> | null {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+    return null;
+  }
+  const active = new Set<string>();
+  const imgs = document.querySelectorAll('img[src^="blob:"]');
+  for (const img of imgs) {
+    const attrSrc = img.getAttribute("src");
+    if (attrSrc) active.add(attrSrc);
+    const propSrc = (img as HTMLImageElement).src;
+    if (propSrc) active.add(propSrc);
+  }
+  return active;
+}
+
+function safeRevokeObjectUrl(blobUrl: string): void {
+  try {
+    URL.revokeObjectURL(blobUrl);
+  } catch {
+    // Ignore revoke errors in non-browser test environments
+  }
+}
+
+function sweepDeferredRevokes(activeDomUrls: Set<string> | null): void {
+  if (deferredRevokeUrls.size === 0) return;
+  for (const url of Array.from(deferredRevokeUrls)) {
+    if (!activeDomUrls || !activeDomUrls.has(url)) {
+      deferredRevokeUrls.delete(url);
+      safeRevokeObjectUrl(url);
+    }
+  }
+}
 
 function setBlobUrlCache(key: string, blobUrl: string): void {
+  const activeDomUrls = collectActiveDomBlobUrls();
+  sweepDeferredRevokes(activeDomUrls);
+
   const existing = blobUrlCache.get(key);
   if (existing && existing !== blobUrl) {
-    try {
-      URL.revokeObjectURL(existing);
-    } catch {
-      // Ignore revoke errors in non-browser test environments
+    if (activeDomUrls?.has(existing)) {
+      deferredRevokeUrls.add(existing);
+    } else {
+      safeRevokeObjectUrl(existing);
     }
     blobUrlCache.delete(key);
   }
   blobUrlCache.set(key, blobUrl);
-  while (blobUrlCache.size > MAX_BLOB_URL_CACHE_ENTRIES) {
-    const oldestKey = blobUrlCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldestUrl = blobUrlCache.get(oldestKey);
-    blobUrlCache.delete(oldestKey);
-    if (oldestUrl) {
-      try {
-        URL.revokeObjectURL(oldestUrl);
-      } catch {
-        // Ignore revoke errors in non-browser test environments
-      }
+
+  if (blobUrlCache.size <= MAX_BLOB_URL_CACHE_ENTRIES) return;
+  for (const [candidateKey, candidateUrl] of Array.from(blobUrlCache.entries())) {
+    if (blobUrlCache.size <= MAX_BLOB_URL_CACHE_ENTRIES) break;
+    if (candidateKey === key) continue;
+    blobUrlCache.delete(candidateKey);
+    if (activeDomUrls?.has(candidateUrl)) {
+      deferredRevokeUrls.add(candidateUrl);
+    } else {
+      safeRevokeObjectUrl(candidateUrl);
     }
   }
 }
 
 export function clearBlobUrlCache(): void {
   for (const blobUrl of blobUrlCache.values()) {
-    try {
-      URL.revokeObjectURL(blobUrl);
-    } catch {
-      // Ignore revoke errors in non-browser test environments
-    }
+    safeRevokeObjectUrl(blobUrl);
   }
   blobUrlCache.clear();
+  for (const blobUrl of deferredRevokeUrls) {
+    safeRevokeObjectUrl(blobUrl);
+  }
+  deferredRevokeUrls.clear();
 }
 
 export function getBlobUrlCacheSize(): number {

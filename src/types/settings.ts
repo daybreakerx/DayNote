@@ -45,6 +45,7 @@ export interface SettingsSnapshot {
   newNoteMode: NewNoteMode;
   language: AppLanguage;
   resolvedLanguage: ResolvedLocale;
+  corruptSettingsNotice?: string | null;
 }
 
 export type DirectorySwitchMode = "migrate" | "switchOnly";

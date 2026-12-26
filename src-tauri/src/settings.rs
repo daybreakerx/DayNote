@@ -343,30 +343,42 @@ pub fn has_duplicate_shortcuts(config: &ShortcutConfig) -> bool {
     false
 }
 
+fn backup_corrupt_settings(path: &Path, reason: &str) -> String {
+    let ts = chrono::Utc::now().timestamp();
+    let backup_name = format!("settings.json.corrupt-{ts}");
+    let backup_path = path
+        .parent()
+        .map(|p| p.join(&backup_name))
+        .unwrap_or_else(|| PathBuf::from(&backup_name));
+    let backed_up =
+        fs::rename(path, &backup_path).is_ok() || fs::copy(path, &backup_path).is_ok();
+    eprintln!(
+        "[DayNote] warn: settings.json is corrupt ({reason}); backed_up={backed_up}, backup={}",
+        backup_path.display()
+    );
+    if backed_up {
+        backup_name
+    } else {
+        "settings.json".to_string()
+    }
+}
+
 fn load_persisted_settings(path: &Path) -> (PersistedSettings, Option<String>) {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return (PersistedSettings::default(), None);
+    let raw = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (PersistedSettings::default(), None);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            let notice = backup_corrupt_settings(path, &err.to_string());
+            return (PersistedSettings::default(), Some(notice));
+        }
+        Err(_) => return (PersistedSettings::default(), None),
     };
     match serde_json::from_str::<PersistedSettings>(&raw) {
         Ok(parsed) => (parsed, None),
         Err(err) => {
-            let ts = chrono::Utc::now().timestamp();
-            let backup_name = format!("settings.json.corrupt-{ts}");
-            let backup_path = path
-                .parent()
-                .map(|p| p.join(&backup_name))
-                .unwrap_or_else(|| PathBuf::from(&backup_name));
-            let backed_up = fs::rename(path, &backup_path).is_ok()
-                || fs::copy(path, &backup_path).is_ok();
-            eprintln!(
-                "[DayNote] warn: settings.json is corrupt ({err}); backed_up={backed_up}, backup={}",
-                backup_path.display()
-            );
-            let notice = if backed_up {
-                backup_name
-            } else {
-                "settings.json".to_string()
-            };
+            let notice = backup_corrupt_settings(path, &err.to_string());
             (PersistedSettings::default(), Some(notice))
         }
     }

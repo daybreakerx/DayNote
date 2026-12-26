@@ -48,7 +48,7 @@ import {
   wrapMatchIndex,
 } from "../lib/documentSearch";
 import { getEditorLabels, useI18n } from "../lib/i18n";
-import { adaptResolvedImageSrc } from "../lib/resolveImageSrc";
+import { adaptResolvedImageSrc, clearBlobUrlCache } from "../lib/resolveImageSrc";
 import {
   isWin10CssFrame,
   useWin10TransparentDocument,
@@ -180,6 +180,7 @@ export function DocumentWindow() {
         window.clearTimeout(toastTimerRef.current);
       }
       clearReadingDomHighlights();
+      clearBlobUrlCache();
     };
   }, []);
 

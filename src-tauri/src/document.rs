@@ -393,7 +393,11 @@ pub fn open_document_window(app: &AppHandle, raw_path: PathBuf) -> Result<String
     let bootstrap_json = serde_json::to_string(&snapshot)
         .map_err(|e| e.to_string())?
         .replace('<', "\\u003c");
-    let init_script = format!("window.__DAYNOTE_DOC_BOOTSTRAP__ = {bootstrap_json};");
+    let lang_json = serde_json::to_string(&crate::i18n::current_language())
+        .unwrap_or_else(|_| "\"zh-CN\"".to_string());
+    let init_script = format!(
+        "window.__DAYNOTE_RESOLVED_LANG__ = {lang_json}; window.__DAYNOTE_DOC_BOOTSTRAP__ = {bootstrap_json};"
+    );
     let url = format!("index.html?view=document&docWindowLabel={label}");
     let title = format!("{} — DayNote", snapshot.file_name);
 

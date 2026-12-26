@@ -270,4 +270,27 @@ describe("NoteContentSaver (monotonic saveSeq + tracked backups)", () => {
     await vi.advanceTimersByTimeAsync(350);
     expect(writes).toEqual([{ noteId: "n1", content: "typed-during-backup" }]);
   });
+
+  it("preserves newer keystrokes with higher saveSeq on dispose() during in-flight backup", () => {
+    const writes: Array<{ noteId: string; content: string; seq: number }> = [];
+    const saver = new NoteContentSaver({
+      writeContent: async (noteId, content, seq) => {
+        writes.push({ noteId, content, seq });
+      },
+      setEditingDirty: () => {},
+      flushCloudSync: () => {},
+      debounceMs: 300,
+    });
+
+    saver.schedule("n1", "older-backup-draft");
+    void saver.runConflictBackup("n1", () => new Promise(() => {}));
+    saver.schedule("n1", "newer-typed-during-backup");
+
+    saver.dispose();
+
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.content).toBe("older-backup-draft");
+    expect(writes[1]?.content).toBe("newer-typed-during-backup");
+    expect(writes[1]!.seq).toBeGreaterThan(writes[0]!.seq);
+  });
 });

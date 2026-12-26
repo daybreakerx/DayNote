@@ -233,12 +233,6 @@ export class NoteContentSaver {
     if (this.disposed) return;
     this.disposed = true;
     for (const [noteId, state] of this.notes) {
-      if (state.pending) {
-        const entry = state.pending;
-        if (entry.timer) clearTimeout(entry.timer);
-        entry.timer = null;
-        this.writeEntry(noteId, state, entry);
-      }
       for (const task of state.backups.values()) {
         if (!task.fallbackSent) {
           task.fallbackSent = true;
@@ -251,6 +245,22 @@ export class NoteContentSaver {
             true
           );
         }
+      }
+      if (state.pending) {
+        const entry = state.pending;
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = null;
+        // Bypass the in-flight backup guard during teardown and dispatch with a
+        // higher monotonic saveSeq so newer keystrokes are never dropped or overwritten
+        // by an older backup safety write.
+        this.dispatchWrite(
+          noteId,
+          state,
+          entry.content,
+          ++this.seq,
+          entry,
+          true
+        );
       }
     }
   }

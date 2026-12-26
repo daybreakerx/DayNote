@@ -113,4 +113,35 @@ describe("adaptResolvedImageSrc", () => {
     expect(revokeSpy).toHaveBeenCalledTimes(total);
     revokeSpy.mockRestore();
   });
+
+  it("defers revoking evicted blob URLs still referenced by an active DOM <img>", () => {
+    clearBlobUrlCache();
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL");
+    const firstUrl = dataUrlToBlobUrl("data:image/bmp,%4100");
+    expect(firstUrl).toMatch(/^blob:/);
+
+    let activeImgs: Array<{ src: string; getAttribute: (name: string) => string | null }> = [
+      { src: firstUrl!, getAttribute: (name) => (name === "src" ? firstUrl! : null) },
+    ];
+    vi.stubGlobal("document", {
+      querySelectorAll: () => activeImgs,
+    });
+
+    try {
+      for (let i = 1; i <= MAX_BLOB_URL_CACHE_ENTRIES + 2; i += 1) {
+        dataUrlToBlobUrl(`data:image/bmp,%41${i.toString(16).padStart(2, "0")}`);
+      }
+      // firstUrl was evicted from LRU map but MUST NOT be revoked while mounted in DOM.
+      expect(revokeSpy).not.toHaveBeenCalledWith(firstUrl);
+
+      // Unmount the <img>; next insertion sweeps deferred URLs.
+      activeImgs = [];
+      dataUrlToBlobUrl("data:image/bmp,%41ff");
+      expect(revokeSpy).toHaveBeenCalledWith(firstUrl);
+    } finally {
+      vi.unstubAllGlobals();
+      clearBlobUrlCache();
+      revokeSpy.mockRestore();
+    }
+  });
 });
