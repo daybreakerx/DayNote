@@ -231,10 +231,10 @@ pub fn serialize_note_markdown(note: &Note) -> Result<String, CoreError> {
     Ok(note.content.clone())
 }
 
-/// Strips leading UTF-8 BOM (`\u{feff}`) and normalizes line endings (`\r\n` -> `\n`).
+/// Strips leading UTF-8 BOM (`\u{feff}`) and normalizes line endings (`\r\n` and lone `\r` -> `\n`).
 pub fn normalize_markdown_content(content: &str) -> String {
     let without_bom = content.strip_prefix('\u{feff}').unwrap_or(content);
-    without_bom.replace("\r\n", "\n")
+    without_bom.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Returns the lowercase SHA-256 hex digest of raw bytes.

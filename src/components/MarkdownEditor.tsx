@@ -22,6 +22,10 @@ import {
   type SelectionHoldController,
 } from "../lib/selectionHold";
 import { formatShortcutLabel } from "../types/settings";
+import {
+  MAX_LOCAL_IMAGE_BYTES,
+  runWithImagePasteLimit,
+} from "../lib/imagePaste";
 import { getEditorLabels, useI18n } from "../lib/i18n";
 import { Tooltip } from "./Tooltip";
 
@@ -45,6 +49,7 @@ interface MarkdownEditorProps {
   onOpenWikilink?: (target: string) => void;
   noteTitles?: string[];
   onPasteImage?: (mimeType: string, bytes: Uint8Array) => Promise<string | null>;
+  onPasteImageError?: (message: string) => void;
   resolveImageSrc?: (src: string) => Promise<string | null>;
   initialFoldedHeadings?: string[];
   onFoldedHeadingsChange?: (fingerprints: string[]) => void;
@@ -103,6 +108,7 @@ export const MarkdownEditor = forwardRef<
     onOpenWikilink,
     noteTitles,
     onPasteImage,
+    onPasteImageError,
     resolveImageSrc,
     initialFoldedHeadings,
     onFoldedHeadingsChange,
@@ -150,27 +156,40 @@ export const MarkdownEditor = forwardRef<
     []
   );
 
+  const { locale, t } = useI18n();
+
   // 稳定引用的回调，避免共享编辑器因 props 身份变化而重建图片 Widget / 触发重排。
   const onPasteImageRef = useRef(onPasteImage);
   onPasteImageRef.current = onPasteImage;
+  const onPasteImageErrorRef = useRef(onPasteImageError);
+  onPasteImageErrorRef.current = onPasteImageError;
   const resolveImageSrcRef = useRef(resolveImageSrc);
   resolveImageSrcRef.current = resolveImageSrc;
 
-  const handleUploadImage = useCallback(async (file: File) => {
-    const handler = onPasteImageRef.current;
-    if (!handler) return null;
-    try {
-      const buffer = await file.arrayBuffer();
-      const relPath = await handler(
-        file.type || "image/png",
-        new Uint8Array(buffer)
-      );
-      return relPath ? { refPath: relPath } : null;
-    } catch {
-      // 保存或读取剪贴板图片失败时静默，由上层回调负责提示用户。
-      return null;
-    }
-  }, []);
+  const handleUploadImage = useCallback(
+    async (file: File) => {
+      const handler = onPasteImageRef.current;
+      if (!handler) return null;
+      if (file.size > MAX_LOCAL_IMAGE_BYTES) {
+        onPasteImageErrorRef.current?.(t("note.imageTooLargeLocalLimit"));
+        return null;
+      }
+      return runWithImagePasteLimit(async () => {
+        try {
+          const buffer = await file.arrayBuffer();
+          const relPath = await handler(
+            file.type || "image/png",
+            new Uint8Array(buffer)
+          );
+          return relPath ? { refPath: relPath } : null;
+        } catch {
+          // 保存或读取剪贴板图片失败时静默，由上层回调负责提示用户。
+          return null;
+        }
+      });
+    },
+    [t]
+  );
 
   const handleResolveImageSrc = useCallback(async (src: string) => {
     const resolver = resolveImageSrcRef.current;
@@ -202,7 +221,6 @@ export const MarkdownEditor = forwardRef<
     view.focus();
   }, []);
 
-  const { locale, t } = useI18n();
   const editorLabels = useMemo(() => getEditorLabels(locale), [locale]);
   const todoShortcutLabel = formatShortcutLabel("CmdOrCtrl+L");
 

@@ -152,6 +152,8 @@ pub struct SyncedNoteEntry {
     pub last_synced_title: String,
     pub last_synced_hash: String,
     pub last_synced_color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_local_color: Option<String>,
     #[serde(default)]
     pub last_synced_starred: bool,
     #[serde(default = "default_true")]
@@ -164,6 +166,8 @@ pub struct SyncedNoteEntry {
 pub struct SyncedAssetEntry {
     pub sha256: String,
     pub remote_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<i64>,
 }
 
 /// Persisted in `<notes_dir>/.daynote/sync-state.json`.

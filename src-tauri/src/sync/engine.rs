@@ -348,14 +348,48 @@ fn format_rejected_warning(
     }
 }
 
-fn parse_note_color(color: &str) -> NoteColor {
+fn try_parse_note_color(color: &str) -> Option<NoteColor> {
     match color.trim().to_ascii_lowercase().as_str() {
-        "pink" => NoteColor::Pink,
-        "mint" => NoteColor::Mint,
-        "sky" => NoteColor::Sky,
-        "lavender" => NoteColor::Lavender,
-        "graphite" => NoteColor::Graphite,
-        _ => NoteColor::Yellow,
+        "yellow" => Some(NoteColor::Yellow),
+        "pink" => Some(NoteColor::Pink),
+        "mint" => Some(NoteColor::Mint),
+        "sky" => Some(NoteColor::Sky),
+        "lavender" => Some(NoteColor::Lavender),
+        "graphite" => Some(NoteColor::Graphite),
+        _ => None,
+    }
+}
+
+fn resolved_synced_color(remote_color: &str, local_color: NoteColor) -> (String, Option<String>) {
+    if try_parse_note_color(remote_color).is_some() {
+        (color_to_str(local_color).to_string(), None)
+    } else {
+        (
+            remote_color.to_string(),
+            Some(color_to_str(local_color).to_string()),
+        )
+    }
+}
+
+fn resolve_push_color(
+    local_color: NoteColor,
+    baseline: Option<&SyncedNoteEntry>,
+) -> (bool, String, Option<String>) {
+    let local_str = color_to_str(local_color).to_string();
+    let Some(base) = baseline else {
+        return (true, local_str, None);
+    };
+    if try_parse_note_color(&base.last_synced_color).is_some() {
+        return (base.last_synced_color != local_str, local_str, None);
+    }
+    let local_changed = base
+        .last_synced_local_color
+        .as_deref()
+        .is_some_and(|saved_local| saved_local != local_str);
+    if local_changed {
+        (true, local_str, None)
+    } else {
+        (false, base.last_synced_color.clone(), Some(local_str))
     }
 }
 
@@ -669,8 +703,18 @@ pub async fn run_sync_cycle(
 
     let local_ids: HashSet<String> = local_notes.iter().map(|n| n.meta.id.clone()).collect();
     let mut operations: Vec<PushOperation> = Vec::new();
-    let mut pending_upserts: HashMap<String, (String, String, String, bool, bool, Option<String>)> =
-        HashMap::new();
+    let mut pending_upserts: HashMap<
+        String,
+        (
+            String,
+            String,
+            String,
+            Option<String>,
+            bool,
+            bool,
+            Option<String>,
+        ),
+    > = HashMap::new();
 
     // 5a. Deletes (in sync_state.notes but removed locally; never delete unreadable or mid-cycle transient files)
     for (local_id, entry) in &sync_state.notes {
@@ -696,15 +740,16 @@ pub async fn run_sync_cycle(
             continue;
         }
         let hash = content_hash(&note.content);
-        let color_str = color_to_str(note.meta.color).to_string();
         let baseline = sync_state.notes.get(&note.meta.id).cloned();
+        let (color_changed, color_str, local_color_for_state) =
+            resolve_push_color(note.meta.color, baseline.as_ref());
 
         let needs_push = match baseline.as_ref() {
             None => true,
             Some(base) => {
                 base.last_synced_hash != hash
                     || base.last_synced_title != note.meta.title
-                    || base.last_synced_color != color_str
+                    || color_changed
                     || base.last_synced_starred != note.meta.starred
                     || base.last_synced_mcp_visible != note.meta.mcp_visible
             }
@@ -764,6 +809,7 @@ pub async fn run_sync_cycle(
                 note.meta.title.clone(),
                 hash.clone(),
                 color_str.clone(),
+                local_color_for_state,
                 note.meta.starred,
                 note.meta.mcp_visible,
                 fid,
@@ -835,8 +881,15 @@ pub async fn run_sync_cycle(
             for applied in push_res.applied {
                 if applied.deleted_at.is_some() {
                     sync_state.notes.remove(&applied.local_id);
-                } else if let Some((title, hash, color, starred, mcp_visible, fid)) =
-                    pending_upserts.get(&applied.local_id)
+                } else if let Some((
+                    title,
+                    hash,
+                    color,
+                    local_color,
+                    starred,
+                    mcp_visible,
+                    fid,
+                )) = pending_upserts.get(&applied.local_id)
                 {
                     sync_state.notes.insert(
                         applied.local_id.clone(),
@@ -846,6 +899,7 @@ pub async fn run_sync_cycle(
                             last_synced_title: title.clone(),
                             last_synced_hash: hash.clone(),
                             last_synced_color: color.clone(),
+                            last_synced_local_color: local_color.clone(),
                             last_synced_starred: *starred,
                             last_synced_mcp_visible: *mcp_visible,
                             last_synced_rev: applied.rev,
@@ -875,6 +929,7 @@ pub async fn run_sync_cycle(
                     &live_dirty_notes,
                     &mut sync_state,
                     &mut new_conflicts,
+                    &mut warnings,
                 )?;
             }
         }
@@ -984,20 +1039,31 @@ fn apply_single_pulled_note(
             });
 
             if local_changed && local_hash != remote.content_hash {
-                // Both sides edited -> save local content as conflict copy, then apply remote
+                // Both sides edited -> save local content as conflict copy, then apply remote.
+                // If creating the conflict copy fails, never overwrite local content.
                 let conflict_title = build_conflict_title(
                     &local_note.meta.title,
                     crate::i18n::pick("冲突", "Conflict"),
                     &existing_lower,
                 );
-                let _ = store.create_note(Some(CreateNoteInput {
-                    title: Some(conflict_title.clone()),
-                    content: Some(local_note.content.clone()),
-                    color: Some(local_note.meta.color),
-                    starred: Some(local_note.meta.starred),
-                    mcp_visible: Some(local_note.meta.mcp_visible),
-                    ..Default::default()
-                }));
+                store
+                    .create_note(Some(CreateNoteInput {
+                        title: Some(conflict_title.clone()),
+                        content: Some(local_note.content.clone()),
+                        color: Some(local_note.meta.color),
+                        starred: Some(local_note.meta.starred),
+                        mcp_visible: Some(local_note.meta.mcp_visible),
+                        ..Default::default()
+                    }))
+                    .map_err(|e| {
+                        format!(
+                            "{}: {e}",
+                            crate::i18n::pick(
+                                "创建冲突副本失败，已保留本地内容未覆盖",
+                                "Failed to create conflict copy; local content preserved"
+                            )
+                        )
+                    })?;
                 new_conflicts.push(SyncConflictItem {
                     id: uuid::Uuid::new_v4().to_string(),
                     title: remote.title.clone(),
@@ -1032,7 +1098,7 @@ fn apply_single_pulled_note(
                     &lid,
                     NotePatch {
                         content: Some(remote_content.to_string()),
-                        color: Some(parse_note_color(&remote.color)),
+                        color: try_parse_note_color(&remote.color),
                         starred: Some(remote.starred),
                         mcp_visible: Some(remote.mcp_visible),
                         ..Default::default()
@@ -1050,6 +1116,8 @@ fn apply_single_pulled_note(
                     .find(|r| r.meta.id == lid)
                     .and_then(|r| r.file_id)
             });
+            let (synced_color, synced_local_color) =
+                resolved_synced_color(&remote.color, updated.meta.color);
             sync_state.notes.insert(
                 lid.clone(),
                 SyncedNoteEntry {
@@ -1057,7 +1125,8 @@ fn apply_single_pulled_note(
                     last_synced_file_id: fid,
                     last_synced_title: updated.meta.title.clone(),
                     last_synced_hash: content_hash(&updated.content),
-                    last_synced_color: color_to_str(updated.meta.color).to_string(),
+                    last_synced_color: synced_color,
+                    last_synced_local_color: synced_local_color,
                     last_synced_starred: updated.meta.starred,
                     last_synced_mcp_visible: updated.meta.mcp_visible,
                     last_synced_rev: remote.rev,
@@ -1099,13 +1168,15 @@ fn apply_single_pulled_note(
                     .patch_note(
                         &existing_rec.meta.id,
                         NotePatch {
-                            color: Some(parse_note_color(&remote.color)),
+                            color: try_parse_note_color(&remote.color),
                             starred: Some(remote.starred),
                             mcp_visible: Some(remote.mcp_visible),
                             ..Default::default()
                         },
                     )
                     .map_err(|e| e.to_string())?;
+                let (synced_color, synced_local_color) =
+                    resolved_synced_color(&remote.color, updated.meta.color);
                 sync_state.notes.insert(
                     existing_rec.meta.id.clone(),
                     SyncedNoteEntry {
@@ -1113,7 +1184,8 @@ fn apply_single_pulled_note(
                         last_synced_file_id: existing_rec.file_id,
                         last_synced_title: updated.meta.title.clone(),
                         last_synced_hash: remote.content_hash.clone(),
-                        last_synced_color: color_to_str(updated.meta.color).to_string(),
+                        last_synced_color: synced_color,
+                        last_synced_local_color: synced_local_color,
                         last_synced_starred: updated.meta.starred,
                         last_synced_mcp_visible: updated.meta.mcp_visible,
                         last_synced_rev: remote.rev,
@@ -1162,7 +1234,7 @@ fn apply_single_pulled_note(
         .create_note(Some(CreateNoteInput {
             title: Some(remote.title.clone()),
             content: Some(remote_content.to_string()),
-            color: Some(parse_note_color(&remote.color)),
+            color: Some(try_parse_note_color(&remote.color).unwrap_or(NoteColor::Yellow)),
             starred: Some(remote.starred),
             mcp_visible: Some(remote.mcp_visible),
             ..Default::default()
@@ -1178,6 +1250,8 @@ fn apply_single_pulled_note(
             .find(|r| r.meta.id == created.meta.id)
             .and_then(|r| r.file_id)
     });
+    let (synced_color, synced_local_color) =
+        resolved_synced_color(&remote.color, created.meta.color);
     sync_state.notes.insert(
         created.meta.id.clone(),
         SyncedNoteEntry {
@@ -1185,7 +1259,8 @@ fn apply_single_pulled_note(
             last_synced_file_id: fid,
             last_synced_title: created.meta.title.clone(),
             last_synced_hash: content_hash(&created.content),
-            last_synced_color: color_to_str(created.meta.color).to_string(),
+            last_synced_color: synced_color,
+            last_synced_local_color: synced_local_color,
             last_synced_starred: created.meta.starred,
             last_synced_mcp_visible: created.meta.mcp_visible,
             last_synced_rev: remote.rev,
@@ -1378,7 +1453,7 @@ fn merge_empty_unbound_local_note(
             &existing_rec.meta.id,
             NotePatch {
                 content: Some(remote_content.to_string()),
-                color: Some(parse_note_color(&remote.color)),
+                color: try_parse_note_color(&remote.color),
                 starred: Some(remote.starred),
                 mcp_visible: Some(remote.mcp_visible),
                 ..Default::default()
@@ -1390,6 +1465,8 @@ fn merge_empty_unbound_local_note(
             .find(|r| r.meta.id == existing_rec.meta.id)
             .and_then(|r| r.file_id)
     });
+    let (synced_color, synced_local_color) =
+        resolved_synced_color(&remote.color, updated.meta.color);
     sync_state.notes.insert(
         existing_rec.meta.id.clone(),
         SyncedNoteEntry {
@@ -1397,7 +1474,8 @@ fn merge_empty_unbound_local_note(
             last_synced_file_id: fid,
             last_synced_title: updated.meta.title.clone(),
             last_synced_hash: content_hash(&updated.content),
-            last_synced_color: color_to_str(updated.meta.color).to_string(),
+            last_synced_color: synced_color,
+            last_synced_local_color: synced_local_color,
             last_synced_starred: updated.meta.starred,
             last_synced_mcp_visible: updated.meta.mcp_visible,
             last_synced_rev: remote.rev,
@@ -1417,6 +1495,182 @@ pub(crate) fn should_defer_rev_conflict_overwrite(
     initial_dirty_notes.contains(local_id) || live_dirty_notes.contains(local_id)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_push_conflicts_with_store(
+    store: &NoteStore,
+    registry: Option<&WindowRegistry>,
+    conflicts: &[PushConflict],
+    initial_dirty_notes: &HashSet<String>,
+    live_dirty_notes: &HashSet<String>,
+    sync_state: &mut SyncStateFile,
+    out_items: &mut Vec<SyncConflictItem>,
+    out_warnings: &mut Vec<SyncWarningItem>,
+    ui_events: &mut Vec<RemoteNoteUpdatedEvent>,
+    tabs_to_refresh: &mut HashSet<String>,
+) -> bool {
+    let mut touched = false;
+    let records = store.list_records().unwrap_or_default();
+    let mut existing_lower: HashSet<String> = records
+        .iter()
+        .map(|r| r.meta.title.to_lowercase())
+        .collect();
+
+    for conflict in conflicts {
+        match conflict.reason.as_str() {
+            "TITLE_OCCUPIED" => {
+                if let Ok(local_note) = store.get_note(&conflict.local_id) {
+                    let new_title = build_conflict_title(
+                        &local_note.meta.title,
+                        crate::i18n::pick("恢复冲突", "Restore Conflict"),
+                        &existing_lower,
+                    );
+                    existing_lower.insert(new_title.to_lowercase());
+                    if store.rename_note(&conflict.local_id, &new_title).is_ok() {
+                        touched = true;
+                        if let Some(label) =
+                            registry.and_then(|reg| reg.find_label_for_note(&conflict.local_id, store))
+                        {
+                            tabs_to_refresh.insert(label);
+                        }
+                        ui_events.push(RemoteNoteUpdatedEvent {
+                            note_id: conflict.local_id.clone(),
+                            title: new_title.clone(),
+                            content: None,
+                            source: "RemotePull",
+                        });
+                        out_items.push(SyncConflictItem {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            title: local_note.meta.title,
+                            conflict_file_name: format!("{new_title}.md"),
+                            reason: crate::i18n::pick(
+                                "云端同名便签已被占用，已自动重命名本地便签",
+                                "A cloud note already uses this title; local note was renamed",
+                            )
+                            .to_string(),
+                            created_at: chrono::Utc::now().to_rfc3339(),
+                        });
+                    }
+                }
+            }
+            "REV_CONFLICT" => {
+                if let Some(latest) = &conflict.latest {
+                    // Decision 3A: remote was deleted while local was edited -> keep local note
+                    // intact and detach old remote binding so the next cycle re-uploads it without
+                    // creating a duplicate conflict copy.
+                    if latest.deleted_at.is_some() {
+                        sync_state.notes.remove(&conflict.local_id);
+                        continue;
+                    }
+                    if should_defer_rev_conflict_overwrite(
+                        &conflict.local_id,
+                        initial_dirty_notes,
+                        live_dirty_notes,
+                    ) {
+                        // User is actively editing this note while push was in flight;
+                        // preserve live local edits and defer conflict resolution to the next cycle.
+                        continue;
+                    }
+                    if let Ok(local_note) = store.get_note(&conflict.local_id) {
+                        let conflict_title = build_conflict_title(
+                            &local_note.meta.title,
+                            crate::i18n::pick("冲突", "Conflict"),
+                            &existing_lower,
+                        );
+                        existing_lower.insert(conflict_title.to_lowercase());
+                        if let Err(err) = store.create_note(Some(CreateNoteInput {
+                            title: Some(conflict_title.clone()),
+                            content: Some(local_note.content.clone()),
+                            color: Some(local_note.meta.color),
+                            starred: Some(local_note.meta.starred),
+                            mcp_visible: Some(local_note.meta.mcp_visible),
+                            ..Default::default()
+                        })) {
+                            out_warnings.push(SyncWarningItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                note_id: Some(conflict.local_id.clone()),
+                                title: local_note.meta.title.clone(),
+                                reason: format!(
+                                    "{}: {err}",
+                                    crate::i18n::pick(
+                                        "创建冲突副本失败，已保留本地内容未覆盖",
+                                        "Failed to create conflict copy; local content preserved"
+                                    )
+                                ),
+                                source: SyncWarningSource::Push,
+                                created_at: chrono::Utc::now().to_rfc3339(),
+                            });
+                            continue;
+                        }
+                        touched = true;
+                        out_items.push(SyncConflictItem {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            title: latest.title.clone(),
+                            conflict_file_name: format!("{conflict_title}.md"),
+                            reason: crate::i18n::pick(
+                                "版本冲突，已将本机改动另存为冲突副本",
+                                "Version conflict; local edits saved as a conflict copy",
+                            )
+                            .to_string(),
+                            created_at: chrono::Utc::now().to_rfc3339(),
+                        });
+
+                        if local_note.meta.title != latest.title {
+                            let _ = store.rename_note(&conflict.local_id, &latest.title);
+                        }
+                        if let Ok(updated) = store.patch_note(
+                            &conflict.local_id,
+                            NotePatch {
+                                content: Some(latest.content.clone()),
+                                color: try_parse_note_color(&latest.color),
+                                starred: Some(latest.starred),
+                                mcp_visible: Some(latest.mcp_visible),
+                                ..Default::default()
+                            },
+                        ) {
+                            let fid = store.list_records().ok().and_then(|recs| {
+                                recs.into_iter()
+                                    .find(|r| r.meta.id == conflict.local_id)
+                                    .and_then(|r| r.file_id)
+                            });
+                            let (synced_color, synced_local_color) =
+                                resolved_synced_color(&latest.color, updated.meta.color);
+                            sync_state.notes.insert(
+                                conflict.local_id.clone(),
+                                SyncedNoteEntry {
+                                    remote_id: latest.id.clone(),
+                                    last_synced_file_id: fid,
+                                    last_synced_title: updated.meta.title.clone(),
+                                    last_synced_hash: content_hash(&updated.content),
+                                    last_synced_color: synced_color,
+                                    last_synced_local_color: synced_local_color,
+                                    last_synced_starred: updated.meta.starred,
+                                    last_synced_mcp_visible: updated.meta.mcp_visible,
+                                    last_synced_rev: latest.rev,
+                                },
+                            );
+                            if let Some(label) = registry
+                                .and_then(|reg| reg.find_label_for_note(&conflict.local_id, store))
+                            {
+                                tabs_to_refresh.insert(label);
+                            }
+                            ui_events.push(RemoteNoteUpdatedEvent {
+                                note_id: conflict.local_id.clone(),
+                                title: updated.meta.title,
+                                content: Some(updated.content),
+                                source: "RemotePull",
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    touched
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_push_conflicts(
     app: &AppHandle,
     conflicts: &[PushConflict],
@@ -1424,141 +1678,29 @@ fn handle_push_conflicts(
     live_dirty_notes: &HashSet<String>,
     sync_state: &mut SyncStateFile,
     out_items: &mut Vec<SyncConflictItem>,
+    out_warnings: &mut Vec<SyncWarningItem>,
 ) -> Result<(), String> {
     let mut ui_events: Vec<RemoteNoteUpdatedEvent> = Vec::new();
     let mut tabs_to_refresh: HashSet<String> = HashSet::new();
-    let mut touched = false;
 
-    {
+    let touched = {
         let state = app.state::<AppState>();
         let registry = app.state::<WindowRegistry>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
         watcher::mark_internal_write(app);
-
-        let records = store.list_records().unwrap_or_default();
-        let mut existing_lower: HashSet<String> = records
-            .iter()
-            .map(|r| r.meta.title.to_lowercase())
-            .collect();
-
-        for conflict in conflicts {
-            match conflict.reason.as_str() {
-                "TITLE_OCCUPIED" => {
-                    if let Ok(local_note) = store.get_note(&conflict.local_id) {
-                        let new_title =
-                            build_conflict_title(&local_note.meta.title, crate::i18n::pick("恢复冲突", "Restore Conflict"), &existing_lower);
-                        existing_lower.insert(new_title.to_lowercase());
-                        if store.rename_note(&conflict.local_id, &new_title).is_ok() {
-                            touched = true;
-                            if let Some(label) =
-                                registry.find_label_for_note(&conflict.local_id, &store)
-                            {
-                                tabs_to_refresh.insert(label);
-                            }
-                            ui_events.push(RemoteNoteUpdatedEvent {
-                                note_id: conflict.local_id.clone(),
-                                title: new_title.clone(),
-                                content: None,
-                                source: "RemotePull",
-                            });
-                            out_items.push(SyncConflictItem {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                title: local_note.meta.title,
-                                conflict_file_name: format!("{new_title}.md"),
-                                reason: crate::i18n::pick("云端同名便签已被占用，已自动重命名本地便签", "A cloud note already uses this title; local note was renamed").to_string(),
-                                created_at: chrono::Utc::now().to_rfc3339(),
-                            });
-                        }
-                    }
-                }
-                "REV_CONFLICT" => {
-                    if let Some(latest) = &conflict.latest {
-                        if should_defer_rev_conflict_overwrite(
-                            &conflict.local_id,
-                            initial_dirty_notes,
-                            live_dirty_notes,
-                        ) {
-                            // User is actively editing this note while push was in flight;
-                            // preserve live local edits and defer conflict resolution to the next cycle.
-                            continue;
-                        }
-                        if let Ok(local_note) = store.get_note(&conflict.local_id) {
-                            let conflict_title =
-                                build_conflict_title(&local_note.meta.title, crate::i18n::pick("冲突", "Conflict"), &existing_lower);
-                            existing_lower.insert(conflict_title.to_lowercase());
-                            let _ = store.create_note(Some(CreateNoteInput {
-                                title: Some(conflict_title.clone()),
-                                content: Some(local_note.content.clone()),
-                                color: Some(local_note.meta.color),
-                                starred: Some(local_note.meta.starred),
-                                mcp_visible: Some(local_note.meta.mcp_visible),
-                                ..Default::default()
-                            }));
-                            touched = true;
-                            out_items.push(SyncConflictItem {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                title: latest.title.clone(),
-                                conflict_file_name: format!("{conflict_title}.md"),
-                                reason: crate::i18n::pick("版本冲突，已将本机改动另存为冲突副本", "Version conflict; local edits saved as a conflict copy").to_string(),
-                                created_at: chrono::Utc::now().to_rfc3339(),
-                            });
-
-                            if latest.deleted_at.is_none() {
-                                if local_note.meta.title != latest.title {
-                                    let _ = store.rename_note(&conflict.local_id, &latest.title);
-                                }
-                                if let Ok(updated) = store.patch_note(
-                                    &conflict.local_id,
-                                    NotePatch {
-                                        content: Some(latest.content.clone()),
-                                        color: Some(parse_note_color(&latest.color)),
-                                        starred: Some(latest.starred),
-                                        mcp_visible: Some(latest.mcp_visible),
-                                        ..Default::default()
-                                    },
-                                ) {
-                                    let fid = store.list_records().ok().and_then(|recs| {
-                                        recs.into_iter()
-                                            .find(|r| r.meta.id == conflict.local_id)
-                                            .and_then(|r| r.file_id)
-                                    });
-                                    sync_state.notes.insert(
-                                        conflict.local_id.clone(),
-                                        SyncedNoteEntry {
-                                            remote_id: latest.id.clone(),
-                                            last_synced_file_id: fid,
-                                            last_synced_title: updated.meta.title.clone(),
-                                            last_synced_hash: content_hash(&updated.content),
-                                            last_synced_color: color_to_str(updated.meta.color)
-                                                .to_string(),
-                                            last_synced_starred: updated.meta.starred,
-                                            last_synced_mcp_visible: updated.meta.mcp_visible,
-                                            last_synced_rev: latest.rev,
-                                        },
-                                    );
-                                    if let Some(label) =
-                                        registry.find_label_for_note(&conflict.local_id, &store)
-                                    {
-                                        tabs_to_refresh.insert(label);
-                                    }
-                                    ui_events.push(RemoteNoteUpdatedEvent {
-                                        note_id: conflict.local_id.clone(),
-                                        title: updated.meta.title,
-                                        content: Some(updated.content),
-                                        source: "RemotePull",
-                                    });
-                                }
-                            } else {
-                                // Remote was soft-deleted; detach old remote binding so local conflict copy stays independent
-                                sync_state.notes.remove(&conflict.local_id);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+        apply_push_conflicts_with_store(
+            &store,
+            Some(&registry),
+            conflicts,
+            initial_dirty_notes,
+            live_dirty_notes,
+            sync_state,
+            out_items,
+            out_warnings,
+            &mut ui_events,
+            &mut tabs_to_refresh,
+        )
+    };
 
     for ev in ui_events {
         let _ = app.emit(watcher::NOTE_UPDATED_EVENT, &ev);
@@ -1695,6 +1837,7 @@ mod rev_conflict_dirty_guard_tests {
                 last_synced_title: "Bound Note".to_string(),
                 last_synced_hash: content_hash(""),
                 last_synced_color: "cream".to_string(),
+                last_synced_local_color: None,
                 last_synced_starred: false,
                 last_synced_mcp_visible: true,
                 last_synced_rev: 1,
@@ -1919,6 +2062,319 @@ mod rev_conflict_dirty_guard_tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].meta.title, "Valid Cloud Note");
         assert_eq!(notes[0].content, "Safe body");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_rev_conflict_remote_deleted_detaches_without_conflict_copy() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-l1-rev-conflict-del-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let local = store
+            .create_note(Some(CreateNoteInput {
+                title: Some("Local Edited".to_string()),
+                content: Some("Important local edits".to_string()),
+                color: Some(NoteColor::Sky),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let mut sync_state = SyncStateFile::new("acct-1".to_string(), "dev-1".to_string());
+        sync_state.notes.insert(
+            local.meta.id.clone(),
+            SyncedNoteEntry {
+                remote_id: "remote-1".to_string(),
+                last_synced_file_id: None,
+                last_synced_title: "Local Edited".to_string(),
+                last_synced_hash: content_hash("Old body"),
+                last_synced_color: "sky".to_string(),
+                last_synced_local_color: None,
+                last_synced_starred: false,
+                last_synced_mcp_visible: true,
+                last_synced_rev: 1,
+            },
+        );
+
+        let conflicts = vec![PushConflict {
+            local_id: local.meta.id.clone(),
+            reason: "REV_CONFLICT".to_string(),
+            latest: Some(ConflictLatestNote {
+                id: "remote-1".to_string(),
+                title: "Local Edited".to_string(),
+                content: "Old body".to_string(),
+                content_hash: content_hash("Old body"),
+                color: "sky".to_string(),
+                starred: false,
+                mcp_visible: true,
+                rev: 2,
+                deleted_at: Some("2026-12-26T00:00:00Z".to_string()),
+            }),
+        }];
+
+        let empty = HashSet::new();
+        let mut out_items = Vec::new();
+        let mut out_warnings = Vec::new();
+        let mut ui_events = Vec::new();
+        let mut tabs_to_refresh = HashSet::new();
+
+        apply_push_conflicts_with_store(
+            &store,
+            None,
+            &conflicts,
+            &empty,
+            &empty,
+            &mut sync_state,
+            &mut out_items,
+            &mut out_warnings,
+            &mut ui_events,
+            &mut tabs_to_refresh,
+        );
+
+        // Decision 3A: no conflict copy, original note intact, detached from old remote_id
+        assert!(out_items.is_empty());
+        assert!(out_warnings.is_empty());
+        assert!(!sync_state.notes.contains_key(&local.meta.id));
+        let notes = store.list_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].content, "Important local edits");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_copy_creation_failure_never_overwrites_local_note() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-l1-conflict-fail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let local = store
+            .create_note(Some(CreateNoteInput {
+                title: Some("Shared Note".to_string()),
+                content: Some("My precious local content".to_string()),
+                color: Some(NoteColor::Mint),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let mut sync_state = SyncStateFile::new("acct-1".to_string(), "dev-1".to_string());
+        sync_state.notes.insert(
+            local.meta.id.clone(),
+            SyncedNoteEntry {
+                remote_id: "remote-1".to_string(),
+                last_synced_file_id: None,
+                last_synced_title: "Shared Note".to_string(),
+                last_synced_hash: content_hash("Base content"),
+                last_synced_color: "mint".to_string(),
+                last_synced_local_color: None,
+                last_synced_starred: false,
+                last_synced_mcp_visible: true,
+                last_synced_rev: 1,
+            },
+        );
+
+        // Block conflict copy creation by placing a directory at the exact target `.md` path
+        let existing_lower: HashSet<String> = store
+            .list_records()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.meta.title.to_lowercase())
+            .collect();
+        let expected_conflict_title = build_conflict_title(
+            "Shared Note",
+            crate::i18n::pick("冲突", "Conflict"),
+            &existing_lower,
+        );
+        std::fs::create_dir_all(dir.join(format!("{expected_conflict_title}.md"))).unwrap();
+
+        // 1. Pull side: create_note fails -> returns Err and local note is untouched
+        let remote = PulledNote {
+            id: "remote-1".to_string(),
+            title: "Shared Note".to_string(),
+            content: "Remote overwrite attempt".to_string(),
+            content_hash: content_hash("Remote overwrite attempt"),
+            color: "sky".to_string(),
+            starred: false,
+            mcp_visible: true,
+            rev: 2,
+            sync_seq: 2,
+            deleted_at: None,
+            asset_refs: Vec::new(),
+        };
+        let mut remote_to_local = HashMap::from([("remote-1".to_string(), local.meta.id.clone())]);
+        let mut pull_conflicts = Vec::new();
+        let mut ui_events = Vec::new();
+        let mut labels_to_close = Vec::new();
+        let mut tabs_to_refresh = HashSet::new();
+        let mut deferred = false;
+        let empty = HashSet::new();
+
+        let pull_res = apply_single_pulled_note(
+            &store,
+            None,
+            &remote,
+            &remote.content,
+            false,
+            &empty,
+            &mut sync_state,
+            &mut remote_to_local,
+            &mut pull_conflicts,
+            &mut ui_events,
+            &mut labels_to_close,
+            &mut tabs_to_refresh,
+            &mut deferred,
+        );
+        assert!(pull_res.is_err());
+        assert!(pull_conflicts.is_empty());
+        assert_eq!(
+            store.get_note(&local.meta.id).unwrap().content,
+            "My precious local content"
+        );
+
+        // 2. Push side: create_note fails -> records warning and local note is untouched
+        let push_conflicts = vec![PushConflict {
+            local_id: local.meta.id.clone(),
+            reason: "REV_CONFLICT".to_string(),
+            latest: Some(ConflictLatestNote {
+                id: "remote-1".to_string(),
+                title: "Shared Note".to_string(),
+                content: "Remote overwrite attempt".to_string(),
+                content_hash: content_hash("Remote overwrite attempt"),
+                color: "sky".to_string(),
+                starred: false,
+                mcp_visible: true,
+                rev: 2,
+                deleted_at: None,
+            }),
+        }];
+        let mut push_out_items = Vec::new();
+        let mut push_warnings = Vec::new();
+
+        apply_push_conflicts_with_store(
+            &store,
+            None,
+            &push_conflicts,
+            &empty,
+            &empty,
+            &mut sync_state,
+            &mut push_out_items,
+            &mut push_warnings,
+            &mut ui_events,
+            &mut tabs_to_refresh,
+        );
+        assert!(push_out_items.is_empty());
+        assert_eq!(push_warnings.len(), 1);
+        assert_eq!(push_warnings[0].title, "Shared Note");
+        assert_eq!(
+            store.get_note(&local.meta.id).unwrap().content,
+            "My precious local content"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_remote_color_preserves_local_color_and_raw_remote_string() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-l1-unknown-color-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let local = store
+            .create_note(Some(CreateNoteInput {
+                title: Some("Color Note".to_string()),
+                content: Some("v1".to_string()),
+                color: Some(NoteColor::Lavender),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let mut sync_state = SyncStateFile::new("acct-1".to_string(), "dev-1".to_string());
+        sync_state.notes.insert(
+            local.meta.id.clone(),
+            SyncedNoteEntry {
+                remote_id: "remote-c1".to_string(),
+                last_synced_file_id: None,
+                last_synced_title: "Color Note".to_string(),
+                last_synced_hash: content_hash("v1"),
+                last_synced_color: "lavender".to_string(),
+                last_synced_local_color: None,
+                last_synced_starred: false,
+                last_synced_mcp_visible: true,
+                last_synced_rev: 1,
+            },
+        );
+
+        let remote = PulledNote {
+            id: "remote-c1".to_string(),
+            title: "Color Note".to_string(),
+            content: "v2".to_string(),
+            content_hash: content_hash("v2"),
+            color: "coral_future".to_string(),
+            starred: false,
+            mcp_visible: true,
+            rev: 2,
+            sync_seq: 2,
+            deleted_at: None,
+            asset_refs: Vec::new(),
+        };
+        let mut remote_to_local = HashMap::from([("remote-c1".to_string(), local.meta.id.clone())]);
+        let mut conflicts = Vec::new();
+        let mut ui_events = Vec::new();
+        let mut labels_to_close = Vec::new();
+        let mut tabs_to_refresh = HashSet::new();
+        let mut deferred = false;
+        let empty = HashSet::new();
+
+        apply_single_pulled_note(
+            &store,
+            None,
+            &remote,
+            &remote.content,
+            false,
+            &empty,
+            &mut sync_state,
+            &mut remote_to_local,
+            &mut conflicts,
+            &mut ui_events,
+            &mut labels_to_close,
+            &mut tabs_to_refresh,
+            &mut deferred,
+        )
+        .unwrap();
+
+        // Local color remains Lavender (not washed to Yellow)
+        let after = store.get_note(&local.meta.id).unwrap();
+        assert_eq!(after.meta.color, NoteColor::Lavender);
+        assert_eq!(after.content, "v2");
+
+        // sync_state retains raw remote color string
+        let entry = sync_state.notes.get(&local.meta.id).unwrap();
+        assert_eq!(entry.last_synced_color, "coral_future");
+        assert_eq!(entry.last_synced_local_color.as_deref(), Some("lavender"));
+
+        // Subsequent push without changing local color does NOT wash remote color back to lavender/yellow
+        let (changed, push_color, local_color_opt) =
+            resolve_push_color(NoteColor::Lavender, Some(entry));
+        assert!(!changed);
+        assert_eq!(push_color, "coral_future");
+        assert_eq!(local_color_opt.as_deref(), Some("lavender"));
+
+        // Explicit local color change DOES push the new known color
+        let (changed2, push_color2, local_color_opt2) =
+            resolve_push_color(NoteColor::Mint, Some(entry));
+        assert!(changed2);
+        assert_eq!(push_color2, "mint");
+        assert!(local_color_opt2.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

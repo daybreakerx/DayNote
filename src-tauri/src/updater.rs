@@ -14,7 +14,46 @@ pub const UPDATER_WINDOW_LABEL: &str = "updater";
 pub const UPDATER_STATE_EVENT: &str = "daynote://updater-state";
 
 const PROGRESS_EMIT_STEP_BYTES: u64 = 64 * 1024;
-const REQUEST_TIMEOUT_SECS: u64 = 30;
+const CHECK_TIMEOUT_SECS: u64 = 30;
+const DOWNLOAD_TIMEOUT_SECS: u64 = 600;
+
+fn localize_updater_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return crate::i18n::pick(
+            "更新请求超时，请检查网络连接后重试",
+            "Update request timed out. Check your network connection and try again.",
+        )
+        .to_string();
+    }
+    if lower.contains("dns")
+        || lower.contains("failed to lookup")
+        || lower.contains("error sending request")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+    {
+        return crate::i18n::pick(
+            "无法连接更新服务器，请检查网络或代理设置后重试",
+            "Unable to reach the update server. Check your network or proxy settings and try again.",
+        )
+        .to_string();
+    }
+    if lower.contains("signature") || lower.contains("pubkey") {
+        return crate::i18n::pick(
+            "更新包签名校验失败，已中止安装",
+            "Update signature verification failed; installation aborted.",
+        )
+        .to_string();
+    }
+    if lower.contains("404") || lower.contains("not found") {
+        return crate::i18n::pick(
+            "未找到可用的更新清单，请稍后重试",
+            "Update manifest not found. Please try again later.",
+        )
+        .to_string();
+    }
+    raw.to_string()
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
@@ -149,13 +188,36 @@ impl UpdaterManager {
         };
         let _ = app.emit(UPDATER_STATE_EVENT, &checking_payload);
 
-        let check_result = match app
+        // Pass long download timeout to updater_builder (tauri-plugin-updater binds this timeout
+        // to the returned Update instance), and enforce the 30s check cap via tokio::time::timeout.
+        let app_for_before_exit = app.clone();
+        let updater_build = app
             .updater_builder()
-            .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()
+            .timeout(std::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
+            .on_before_exit(move || {
+                crate::tray::remove_tray_icon(&app_for_before_exit);
+            })
+            .build();
+
+        let check_result: Result<Option<tauri_plugin_updater::Update>, String> = match updater_build
         {
-            Ok(updater) => updater.check().await,
-            Err(error) => Err(error),
+            Ok(updater) => {
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(CHECK_TIMEOUT_SECS),
+                    updater.check(),
+                )
+                .await
+                {
+                    Ok(Ok(opt)) => Ok(opt),
+                    Ok(Err(error)) => Err(localize_updater_error(&error.to_string())),
+                    Err(_) => Err(crate::i18n::pick(
+                        "检查更新超时，请检查网络连接后重试",
+                        "Update check timed out. Check your network connection and try again.",
+                    )
+                    .to_string()),
+                }
+            }
+            Err(error) => Err(localize_updater_error(&error.to_string())),
         };
 
         match check_result {
@@ -184,11 +246,11 @@ impl UpdaterManager {
                 self.set_and_emit(app, payload.clone());
                 payload
             }
-            Err(error) => {
+            Err(message) => {
                 *self.pending_update.lock().await = None;
                 let payload = UpdateStatusPayload::Error {
                     current_version,
-                    message: error.to_string(),
+                    message,
                 };
                 self.set_and_emit(app, payload.clone());
                 payload
@@ -231,8 +293,8 @@ impl UpdaterManager {
         let mut downloaded: u64 = 0;
         let mut last_emitted: Option<u64> = None;
 
-        let result = update
-            .download_and_install(
+        let bytes = match update
+            .download(
                 |chunk_len, content_len| {
                     downloaded += chunk_len as u64;
                     let finished = content_len.is_some_and(|total| downloaded >= total);
@@ -266,12 +328,42 @@ impl UpdaterManager {
                     );
                 },
             )
-            .await;
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = localize_updater_error(&error.to_string());
+                self.set_and_emit(
+                    app,
+                    UpdateStatusPayload::Error {
+                        current_version,
+                        message: message.clone(),
+                    },
+                );
+                return Err(message);
+            }
+        };
 
-        match result {
+        // Flush all dirty buffers and close note windows cleanly before launching the installer.
+        let _ = app.emit(crate::sync::APP_FLUSH_BEFORE_EXIT_EVENT, ());
+        let flush_app = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::windows::close_all_note_windows_and_wait(
+                &flush_app,
+                std::time::Duration::from_millis(5000),
+            );
+        })
+        .await;
+        if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+            sync.flush_before_exit(app, std::time::Duration::from_secs(3))
+                .await;
+        }
+        crate::tray::remove_tray_icon(app);
+
+        match update.install(bytes) {
             Ok(()) => app.restart(),
             Err(error) => {
-                let message = error.to_string();
+                let message = localize_updater_error(&error.to_string());
                 self.set_and_emit(
                     app,
                     UpdateStatusPayload::Error {
@@ -504,5 +596,20 @@ mod tests {
                 "message": "network error"
             })
         );
+    }
+
+    #[test]
+    fn localizes_common_updater_network_and_timeout_errors() {
+        let timeout_msg = localize_updater_error("operation timed out");
+        assert_ne!(timeout_msg, "operation timed out");
+
+        let dns_msg = localize_updater_error("error sending request for url: dns error");
+        assert_ne!(dns_msg, "error sending request for url: dns error");
+
+        let sig_msg = localize_updater_error("invalid signature for pubkey");
+        assert_ne!(sig_msg, "invalid signature for pubkey");
+
+        let passthrough = localize_updater_error("some custom unexpected error");
+        assert_eq!(passthrough, "some custom unexpected error");
     }
 }

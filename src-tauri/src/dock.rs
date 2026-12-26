@@ -387,10 +387,10 @@ pub fn note_logical_rect(note: &Note) -> LogicalRect {
     }
 }
 
-pub fn dockable_edges_for(work_rect: RectPx, all_monitors: &[RectPx]) -> Vec<DockEdge> {
+pub fn dockable_edges_for(current_full: RectPx, all_full_monitors: &[RectPx]) -> Vec<DockEdge> {
     [DockEdge::Left, DockEdge::Right, DockEdge::Top]
         .into_iter()
-        .filter(|edge| !has_adjacent_monitor(work_rect, *edge, all_monitors))
+        .filter(|edge| !has_adjacent_monitor(current_full, *edge, all_full_monitors))
         .collect()
 }
 
@@ -453,7 +453,8 @@ pub fn has_adjacent_monitor(current: RectPx, edge: DockEdge, all: &[RectPx]) -> 
 pub fn detect_snap_edge(
     win: RectPx,
     work: RectPx,
-    all_monitors: &[RectPx],
+    current_full: RectPx,
+    all_full_monitors: &[RectPx],
     scale: f64,
 ) -> Option<DockEdge> {
     let thresh = (SNAP_THRESHOLD_LOGICAL * scale).round() as i32;
@@ -476,7 +477,7 @@ pub fn detect_snap_edge(
     ];
 
     for (edge, dist, near) in candidates {
-        if !near || has_adjacent_monitor(work, edge, all_monitors) {
+        if !near || has_adjacent_monitor(current_full, edge, all_full_monitors) {
             continue;
         }
         if best.map_or(true, |(_, d)| dist < d) {
@@ -488,7 +489,12 @@ pub fn detect_snap_edge(
 
 /// Picks the closest dockable outer edge (Left, Right, or Top) for manual one-click docking,
 /// skipping inner seams shared with adjacent monitors.
-pub fn nearest_dock_edge(win: RectPx, work: RectPx, all_monitors: &[RectPx]) -> DockEdge {
+pub fn nearest_dock_edge(
+    win: RectPx,
+    work: RectPx,
+    current_full: RectPx,
+    all_full_monitors: &[RectPx],
+) -> DockEdge {
     let dist_left = (win.x - work.x).abs();
     let dist_right = (work.right() - win.right()).abs();
     let dist_top = (win.y - work.y).abs();
@@ -501,7 +507,7 @@ pub fn nearest_dock_edge(win: RectPx, work: RectPx, all_monitors: &[RectPx]) -> 
 
     candidates
         .into_iter()
-        .filter(|(edge, _)| !has_adjacent_monitor(work, *edge, all_monitors))
+        .filter(|(edge, _)| !has_adjacent_monitor(current_full, *edge, all_full_monitors))
         .min_by_key(|(_, dist)| *dist)
         .map(|(edge, _)| edge)
         .unwrap_or(DockEdge::Top)
@@ -2380,10 +2386,11 @@ impl DockManager {
             return Ok(None);
         }
 
-        let all_monitors = read_all_monitor_work_areas(app);
+        let all_full_monitors = read_all_monitor_full_rects(app);
         let edge = if let Some(win) = app.get_webview_window(window_label) {
             if let Some((win_rect, work_rect, _)) = read_window_and_work_area(&win) {
-                nearest_dock_edge(win_rect, work_rect, &all_monitors)
+                let current_full = read_monitor_full_rect(&win).unwrap_or(work_rect);
+                nearest_dock_edge(win_rect, work_rect, current_full, &all_full_monitors)
             } else {
                 DockEdge::Right
             }
@@ -3942,7 +3949,8 @@ impl DockManager {
             return;
         };
         self.set_scale_factor(window_label, scale);
-        let all_monitors = read_all_monitor_work_areas(app);
+        let all_full_monitors = read_all_monitor_full_rects(app);
+        let current_full = read_monitor_full_rect(&win).unwrap_or(work_rect);
 
         if let Some(edge) = rt.dock_edge {
             if should_detach_dock(win_rect, work_rect, edge, scale) {
@@ -4038,7 +4046,7 @@ impl DockManager {
                 self.recompute_stagger_slots(app, Some(edge));
             }
         } else if let Some(edge) = is_user_drag_move(rt.last_known_rect, win_rect)
-            .then(|| detect_snap_edge(win_rect, work_rect, &all_monitors, scale))
+            .then(|| detect_snap_edge(win_rect, work_rect, current_full, &all_full_monitors, scale))
             .flatten()
         {
             // User dragged a normal window to an outer screen edge -> auto-dock.
@@ -4105,6 +4113,39 @@ pub fn read_window_and_work_area(win: &WebviewWindow) -> Option<(RectPx, RectPx,
         height: wa.size.height as i32,
     };
     Some((win_rect, work_rect, scale))
+}
+
+pub fn read_monitor_full_rect(win: &WebviewWindow) -> Option<RectPx> {
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())?;
+    let pos = monitor.position();
+    let size = monitor.size();
+    Some(RectPx {
+        x: pos.x,
+        y: pos.y,
+        width: size.width as i32,
+        height: size.height as i32,
+    })
+}
+
+pub fn read_all_monitor_full_rects(app: &AppHandle) -> Vec<RectPx> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let pos = m.position();
+            let size = m.size();
+            RectPx {
+                x: pos.x,
+                y: pos.y,
+                width: size.width as i32,
+                height: size.height as i32,
+            }
+        })
+        .collect()
 }
 
 pub fn read_all_monitor_work_areas(app: &AppHandle) -> Vec<RectPx> {
@@ -4277,8 +4318,14 @@ mod tests {
             width: 315,
             height: 360,
         };
-        assert_eq!(detect_snap_edge(seam_win, left_mon, &both, 1.0), None);
-        assert_eq!(nearest_dock_edge(seam_win, left_mon, &both), DockEdge::Top);
+        assert_eq!(
+            detect_snap_edge(seam_win, left_mon, left_mon, &both, 1.0),
+            None
+        );
+        assert_eq!(
+            nearest_dock_edge(seam_win, left_mon, left_mon, &both),
+            DockEdge::Top
+        );
 
         let left_win = RectPx {
             x: 10,
@@ -4287,7 +4334,7 @@ mod tests {
             height: 360,
         };
         assert_eq!(
-            detect_snap_edge(left_win, left_mon, &both, 1.0),
+            detect_snap_edge(left_win, left_mon, left_mon, &both, 1.0),
             Some(DockEdge::Left)
         );
 
@@ -4298,8 +4345,107 @@ mod tests {
             height: 360,
         };
         assert_eq!(
-            detect_snap_edge(top_win, left_mon, &both, 1.0),
+            detect_snap_edge(top_win, left_mon, left_mon, &both, 1.0),
             Some(DockEdge::Top)
+        );
+    }
+
+    #[test]
+    fn vertically_stacked_monitors_with_48px_taskbar_and_left_vertical_taskbar_skip_seams() {
+        // Case 1: Vertically stacked monitors where top monitor has a 48px bottom taskbar.
+        // Full rects touch cleanly at y=1080, while work areas have a 48px gap (1032 vs 1080).
+        let top_full = RectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let bottom_full = RectPx {
+            x: 0,
+            y: 1080,
+            width: 1920,
+            height: 1080,
+        };
+        let bottom_work = RectPx {
+            x: 0,
+            y: 1080,
+            width: 1920,
+            height: 1032,
+        };
+        let all_vertical_full = [top_full, bottom_full];
+
+        assert!(has_adjacent_monitor(
+            bottom_full,
+            DockEdge::Top,
+            &all_vertical_full
+        ));
+        let top_seam_win = RectPx {
+            x: 600,
+            y: 1084,
+            width: 320,
+            height: 360,
+        };
+        assert_eq!(
+            detect_snap_edge(
+                top_seam_win,
+                bottom_work,
+                bottom_full,
+                &all_vertical_full,
+                1.0
+            ),
+            None
+        );
+        let bottom_edges = dockable_edges_for(bottom_full, &all_vertical_full);
+        assert!(!bottom_edges.contains(&DockEdge::Top));
+        assert!(bottom_edges.contains(&DockEdge::Left));
+        assert!(bottom_edges.contains(&DockEdge::Right));
+
+        // Case 2: Side-by-side monitors where right monitor has a 60px left vertical taskbar.
+        // Full rects touch at x=1920, while work_area starts at x=1980.
+        let left_full = RectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let right_full = RectPx {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let right_work = RectPx {
+            x: 1980,
+            y: 0,
+            width: 1860,
+            height: 1080,
+        };
+        let all_horiz_full = [left_full, right_full];
+
+        assert!(has_adjacent_monitor(
+            right_full,
+            DockEdge::Left,
+            &all_horiz_full
+        ));
+        let left_seam_win = RectPx {
+            x: 1984,
+            y: 300,
+            width: 320,
+            height: 360,
+        };
+        assert_eq!(
+            detect_snap_edge(
+                left_seam_win,
+                right_work,
+                right_full,
+                &all_horiz_full,
+                1.0
+            ),
+            None
+        );
+        assert_ne!(
+            nearest_dock_edge(left_seam_win, right_work, right_full, &all_horiz_full),
+            DockEdge::Left
         );
     }
 
@@ -4312,7 +4458,7 @@ mod tests {
             width: 320,
             height: 360,
         };
-        assert_eq!(detect_snap_edge(minimized, work, &[work], 1.0), None);
+        assert_eq!(detect_snap_edge(minimized, work, work, &[work], 1.0), None);
     }
 
     #[test]

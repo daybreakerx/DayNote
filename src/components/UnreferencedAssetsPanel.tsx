@@ -7,7 +7,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { noteBridge, settingsBridge } from "../lib/bridge";
 import { useI18n } from "../lib/i18n";
 import type { UnreferencedAsset, UnreferencedAssetsScan } from "../types/settings";
@@ -48,10 +48,32 @@ function formatDate(iso: string): string {
 }
 
 function AssetThumbnail({ relPath, alt }: { relPath: string; alt: string }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(
+    () => typeof IntersectionObserver === "undefined"
+  );
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    if (visible || typeof IntersectionObserver === "undefined") return;
+    const node = containerRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "120px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
     let active = true;
     setFailed(false);
     void noteBridge.readNoteImage(relPath).then((url) => {
@@ -65,10 +87,11 @@ function AssetThumbnail({ relPath, alt }: { relPath: string; alt: string }) {
     return () => {
       active = false;
     };
-  }, [relPath]);
+  }, [relPath, visible]);
 
   return (
     <div
+      ref={containerRef}
       className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border"
       style={{
         backgroundColor: "rgba(255, 255, 255, 0.75)",
@@ -120,7 +143,7 @@ export function UnreferencedAssetsPanel({
     try {
       const result = await settingsBridge.scanUnreferencedAssets();
       setScan(result);
-      setSelected(new Set(result.items.map((item) => item.relPath)));
+      setSelected(new Set());
       setExpanded(result.items.length > 0);
     } catch (err) {
       setFeedback({
@@ -193,7 +216,7 @@ export function UnreferencedAssetsPanel({
         items: remaining,
         totalBytes: remainingBytes,
       });
-      setSelected(new Set(remaining.map((item) => item.relPath)));
+      setSelected(new Set());
 
       if (res.failed.length > 0) {
         setFeedback({

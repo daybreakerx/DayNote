@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -502,6 +502,66 @@ pub fn get_document_state(app: &AppHandle, window_label: &str) -> Result<Documen
     build_snapshot(window_label, &canonical)
 }
 
+/// Atomically writes `bytes` to `target` via a same-directory hidden temp file
+/// (`.daynote-tmp-<uuid>`), `sync_all()`, and atomic replace (`ReplaceFileW` / `MoveFileExW` on
+/// Windows, `rename` on Unix) without ever leaving a `.bak` file.
+/// Falls back to direct write only if creating/replacing the temp file hits `PermissionDenied`.
+fn atomic_write_document_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(ErrorKind::InvalidInput, "target path has no parent")
+    })?;
+    let tmp_path = parent.join(format!(".daynote-tmp-{}", Uuid::new_v4().simple()));
+
+    let write_tmp = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp_path)?;
+        platform::set_hidden_file_attribute(&tmp_path);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_tmp {
+        let _ = fs::remove_file(&tmp_path);
+        if err.kind() == ErrorKind::PermissionDenied {
+            let mut file = File::create(target)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            return Ok(());
+        }
+        return Err(err);
+    }
+
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match platform::atomic_replace_file(&tmp_path, target) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && attempt < 2 => {
+                last_err = Some(err);
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                last_err = Some(err);
+                break;
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp_path);
+    if last_err
+        .as_ref()
+        .is_some_and(|e| e.kind() == ErrorKind::PermissionDenied)
+    {
+        let mut file = File::create(target)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        return Ok(());
+    }
+
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(ErrorKind::Other, "failed to replace document file")
+    }))
+}
+
 pub fn save_document_file(
     app: &AppHandle,
     window_label: &str,
@@ -523,18 +583,27 @@ pub fn save_document_file(
         if let Ok(mut guard) = mgr.inner.lock() {
             if let Some(session) = guard.sessions.get_mut(window_label) {
                 session.last_internal_write = Some(Instant::now());
-                session.last_saved_hash = hash.clone();
             }
         };
     }
 
-    // Write directly to preserve file metadata/permissions/symlinks/FileId; fallback atomic if needed.
-    fs::write(&canonical, content.as_bytes()).map_err(|e| {
+    atomic_write_document_file(&canonical, content.as_bytes()).map_err(|e| {
         format!(
             "{}: {e}",
             crate::i18n::pick("保存文件失败", "Failed to save file")
         )
     })?;
+
+    // Only update `last_saved_hash` after the write has durably succeeded.
+    {
+        let mgr = app.state::<DocumentManager>();
+        if let Ok(mut guard) = mgr.inner.lock() {
+            if let Some(session) = guard.sessions.get_mut(window_label) {
+                session.last_internal_write = Some(Instant::now());
+                session.last_saved_hash = hash.clone();
+            }
+        };
+    }
 
     Ok(DocumentSaveResult {
         saved_at: chrono::Utc::now().to_rfc3339(),
@@ -775,6 +844,30 @@ mod tests {
 
         let found = extract_markdown_file_args(args, Some(&dir));
         assert_eq!(found.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_document_file_replaces_content_without_bak_or_tmp_leftovers() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-doc-atomic-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sample.md");
+        fs::write(&target, "old content").unwrap();
+
+        atomic_write_document_file(&target, b"new atomic content").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new atomic content");
+
+        // Verify strictly zero .bak or .daynote-tmp-* files left in the user directory
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec!["sample.md".to_string()]);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

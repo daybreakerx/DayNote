@@ -931,18 +931,46 @@ pub fn merge_windows_into_target(
 }
 
 pub const WINDOW_CLOSE_FLUSH_EVENT: &str = "daynote://window-close-flush";
-const CLOSE_FLUSH_TIMEOUT_MS: u64 = 1500;
+const CLOSE_FLUSH_INITIAL_TIMEOUT_MS: u64 = 1500;
+const CLOSE_FLUSH_ACKED_TIMEOUT_MS: u64 = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 struct WindowCloseFlushPayload {
     token: u64,
 }
 
-static NEXT_CLOSE_TOKEN: AtomicU64 = AtomicU64::new(1);
-static PENDING_CLOSE_TOKENS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingCloseState {
+    token: u64,
+    acked: bool,
+}
 
-fn pending_close_tokens() -> &'static Mutex<HashMap<String, u64>> {
+static NEXT_CLOSE_TOKEN: AtomicU64 = AtomicU64::new(1);
+static PENDING_CLOSE_TOKENS: OnceLock<Mutex<HashMap<String, PendingCloseState>>> = OnceLock::new();
+
+fn pending_close_tokens() -> &'static Mutex<HashMap<String, PendingCloseState>> {
     PENDING_CLOSE_TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn mark_close_flush_acked(
+    map: &mut HashMap<String, PendingCloseState>,
+    label: &str,
+    token: u64,
+) -> bool {
+    if let Some(state) = map.get_mut(label) {
+        if state.token == token {
+            state.acked = true;
+            return true;
+        }
+    }
+    false
+}
+
+pub fn ack_window_close_flush(label: &str, token: u64) -> bool {
+    let Ok(mut map) = pending_close_tokens().lock() else {
+        return false;
+    };
+    mark_close_flush_acked(&mut map, label, token)
 }
 
 fn request_graceful_close(app: &AppHandle, label: &str) {
@@ -958,7 +986,7 @@ fn request_graceful_close(app: &AppHandle, label: &str) {
             // A close attempt is already in flight with its own timeout fallback.
             return;
         }
-        map.insert(label.to_string(), token);
+        map.insert(label.to_string(), PendingCloseState { token, acked: false });
     }
 
     let _ = app.emit_to(label, WINDOW_CLOSE_FLUSH_EVENT, WindowCloseFlushPayload { token });
@@ -966,8 +994,36 @@ fn request_graceful_close(app: &AppHandle, label: &str) {
     let app_handle = app.clone();
     let label_owned = label.to_string();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(CLOSE_FLUSH_TIMEOUT_MS)).await;
-        close_window_immediately(&app_handle, &label_owned, Some(token));
+        tokio::time::sleep(Duration::from_millis(CLOSE_FLUSH_INITIAL_TIMEOUT_MS)).await;
+        let state_after_initial = pending_close_tokens()
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&label_owned).copied());
+        match state_after_initial {
+            Some(state) if state.token == token && state.acked => {
+                let extra_ms =
+                    CLOSE_FLUSH_ACKED_TIMEOUT_MS.saturating_sub(CLOSE_FLUSH_INITIAL_TIMEOUT_MS);
+                tokio::time::sleep(Duration::from_millis(extra_ms)).await;
+                let still_pending = pending_close_tokens()
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&label_owned).copied())
+                    .is_some_and(|s| s.token == token);
+                if still_pending {
+                    eprintln!(
+                        "[DayNote] warn: window '{label_owned}' close flush timed out after {CLOSE_FLUSH_ACKED_TIMEOUT_MS}ms (acked)"
+                    );
+                    close_window_immediately(&app_handle, &label_owned, Some(token));
+                }
+            }
+            Some(state) if state.token == token => {
+                eprintln!(
+                    "[DayNote] warn: window '{label_owned}' close flush timed out after {CLOSE_FLUSH_INITIAL_TIMEOUT_MS}ms (no ack)"
+                );
+                close_window_immediately(&app_handle, &label_owned, Some(token));
+            }
+            _ => {}
+        }
     });
 }
 
@@ -982,7 +1038,7 @@ fn close_window_immediately(app: &AppHandle, label: &str, expected_token: Option
         };
         match map.get(label) {
             Some(stored)
-                if expected_token.map_or(true, |expected| expected == *stored) =>
+                if expected_token.map_or(true, |expected| expected == stored.token) =>
             {
                 map.remove(label);
             }
@@ -1231,5 +1287,22 @@ mod tests {
         assert_eq!(tabs[0].id, second.meta.id);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_flush_ack_marks_matching_token_and_ignores_mismatch() {
+        let mut map = HashMap::new();
+        map.insert(
+            "note-1".to_string(),
+            PendingCloseState {
+                token: 42,
+                acked: false,
+            },
+        );
+        assert!(!mark_close_flush_acked(&mut map, "note-1", 99));
+        assert!(!map["note-1"].acked);
+        assert!(!mark_close_flush_acked(&mut map, "note-missing", 42));
+        assert!(mark_close_flush_acked(&mut map, "note-1", 42));
+        assert!(map["note-1"].acked);
     }
 }

@@ -152,6 +152,27 @@ describe("evaluateSubscriptionNotice", () => {
     expect(evaluateSubscriptionNotice(creemWithin24h, BASE_NOW)).toBeNull();
   });
 
+  it("shows canceled notice when auto-renewal is canceled but still writable", () => {
+    const canceled = makeSnapshot({
+      region: "global",
+      subscription: {
+        status: "canceled",
+        planCode: "pro_monthly",
+        provider: "creem",
+        storageQuotaBytes: 1024,
+        noteQuotaCount: 100,
+        currentPeriodEnd: new Date(BASE_NOW + 10 * 24 * 3600 * 1000).toISOString(),
+        writable: true,
+      },
+    });
+    const notice = evaluateSubscriptionNotice(canceled, BASE_NOW);
+    expect(notice?.kind).toBe("canceled");
+    expect(notice?.daysLeft).toBe(10);
+    expect(notice?.storageKey).toBe(
+      `daynote_sub_notice_dismissed:acct-123:canceled:${notice?.periodEndDate}`
+    );
+  });
+
   it("shows expired notice for expired or unwritable past_due subscriptions", () => {
     const expired = makeSnapshot({
       status: "expired_readonly",

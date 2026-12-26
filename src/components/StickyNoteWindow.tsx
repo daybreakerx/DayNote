@@ -1013,11 +1013,12 @@ export function StickyNoteWindow({
 
   const refreshNoteTitles = useCallback(async () => {
     try {
-      const notes = await noteBridge.listNotes();
-      setNoteTitles(
-        notes
-          .map((item) => item.meta.title)
-          .filter((title): title is string => Boolean(title))
+      const nextTitles = await noteBridge.listNoteTitles();
+      setNoteTitles((prev) =>
+        prev.length === nextTitles.length &&
+        prev.every((title, idx) => title === nextTitles[idx])
+          ? prev
+          : nextTitles
       );
     } catch {
       // Keep the previous title list when a transient IPC refresh fails.
@@ -1448,6 +1449,7 @@ export function StickyNoteWindow({
       noteBridge
         .subscribeWindowCloseFlush((token) => {
           if (!active) return;
+          void noteBridge.ackWindowCloseFlush(token).catch(() => {});
           fireAndForget(
             (async () => {
               try {
@@ -2328,12 +2330,18 @@ export function StickyNoteWindow({
 
     try {
       const updated = await noteBridge.renameNote(note.meta.id, titleDraft);
-      setTitleDraft(updated.meta.title);
-      setTitleError(null);
-      setNote((prev) => ({
-        ...prev,
-        meta: { ...prev.meta, title: updated.meta.title },
-      }));
+      if (currentNoteIdRef.current === updated.meta.id) {
+        setTitleDraft(updated.meta.title);
+        setTitleError(null);
+      }
+      setNote((prev) =>
+        prev.meta.id === updated.meta.id
+          ? {
+              ...prev,
+              meta: { ...prev.meta, title: updated.meta.title },
+            }
+          : prev
+      );
       setTabs((prev) =>
         prev.map((t) =>
           t.id === updated.meta.id ? { ...t, title: updated.meta.title } : t
@@ -2395,7 +2403,9 @@ export function StickyNoteWindow({
 
   const handleToggleDock = async () => {
     const updated = await noteBridge.toggleNoteDock(effectiveWindowLabel);
-    setNote((prev) => ({ ...prev, meta: updated.meta }));
+    setNote((prev) =>
+      prev.meta.id === updated.meta.id ? { ...prev, meta: updated.meta } : prev
+    );
     const nextEdge = updated.meta.dockEdge ?? null;
     setDockEdge(nextEdge);
     setDockVisualState(nextEdge ? "expanded" : "normal");
@@ -2453,7 +2463,9 @@ export function StickyNoteWindow({
     setMenuOpen(false);
     resetDeleteConfirm();
     const updated = await noteBridge.patchNote(note.meta.id, { color });
-    setNote((prev) => ({ ...prev, meta: updated.meta }));
+    setNote((prev) =>
+      prev.meta.id === updated.meta.id ? { ...prev, meta: updated.meta } : prev
+    );
     setTabs((prev) =>
       prev.map((t) => (t.id === updated.meta.id ? { ...t, color } : t))
     );
@@ -3909,6 +3921,7 @@ export function StickyNoteWindow({
           onOpenWikilink={handleOpenWikilink}
           noteTitles={noteTitles}
           onPasteImage={handlePasteImage}
+          onPasteImageError={showTitleError}
           resolveImageSrc={handleResolveImageSrc}
           initialFoldedHeadings={note.meta.foldedHeadings}
           onFoldedHeadingsChange={handleFoldedHeadingsChange}

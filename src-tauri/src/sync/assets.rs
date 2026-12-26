@@ -10,8 +10,16 @@ use serde::Deserialize;
 use super::state::{atomic_write_file, SyncStateFile, SyncedAssetEntry};
 
 pub const MAX_CLOUD_ASSET_BYTES: usize = 5 * 1024 * 1024;
+const ASSET_CACHE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const ASSET_MAX_ATTEMPTS: usize = 3;
 const ASSET_RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+
+fn is_asset_cache_fresh(entry: &SyncedAssetEntry, now_secs: i64) -> bool {
+    entry.remote_ready
+        && entry
+            .verified_at
+            .is_some_and(|ts| now_secs.saturating_sub(ts) < ASSET_CACHE_TTL_SECS)
+}
 
 fn retry_backoff_for_attempt_in(attempt: usize, backoff: &[Duration]) -> Option<Duration> {
     backoff.get(attempt).copied()
@@ -115,6 +123,7 @@ pub async fn download_missing_assets(
                         SyncedAssetEntry {
                             sha256: asset.sha256.clone(),
                             remote_ready: true,
+                            verified_at: Some(chrono::Utc::now().timestamp()),
                         },
                     );
                     continue;
@@ -144,6 +153,7 @@ pub async fn download_missing_assets(
                         SyncedAssetEntry {
                             sha256: asset.sha256.clone(),
                             remote_ready: true,
+                            verified_at: Some(chrono::Utc::now().timestamp()),
                         },
                     );
                     continue;
@@ -154,6 +164,13 @@ pub async fn download_missing_assets(
         let Some(bytes) =
             download_single_asset_with_retry(client, origin, access_token, &asset.sha256).await?
         else {
+            // 404 on remote asset: immediately evict stale remote_ready cache entries so
+            // subsequent sync cycles can self-heal / re-upload if needed.
+            sync_state.assets.remove(&final_ref);
+            sync_state.assets.remove(&norm_ref);
+            sync_state
+                .assets
+                .retain(|_, entry| entry.sha256 != asset.sha256);
             continue;
         };
 
@@ -164,6 +181,7 @@ pub async fn download_missing_assets(
             SyncedAssetEntry {
                 sha256: asset.sha256.clone(),
                 remote_ready: true,
+                verified_at: Some(chrono::Utc::now().timestamp()),
             },
         );
     }
@@ -307,12 +325,16 @@ pub async fn upload_referenced_assets(
     let mut hints = HashMap::new();
     let refs = extract_markdown_image_refs(content);
 
+    let now_secs = chrono::Utc::now().timestamp();
     for rel_path in refs {
         let Some(mime_type) = mime_for_cloud_asset_path(&rel_path) else {
             continue;
         };
         let full_path = notes_dir.join(&rel_path);
-        if !full_path.is_file() {
+        let Ok(meta) = fs::metadata(&full_path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CLOUD_ASSET_BYTES as u64 {
             continue;
         }
         let Ok(bytes) = fs::read(&full_path) else {
@@ -324,7 +346,7 @@ pub async fn upload_referenced_assets(
         let digest = sha256_hex(&bytes);
 
         if let Some(cached) = sync_state.assets.get(&rel_path) {
-            if cached.sha256 == digest && cached.remote_ready {
+            if cached.sha256 == digest && is_asset_cache_fresh(cached, now_secs) {
                 hints.insert(rel_path, digest);
                 continue;
             }
@@ -351,6 +373,7 @@ pub async fn upload_referenced_assets(
             SyncedAssetEntry {
                 sha256: digest.clone(),
                 remote_ready: true,
+                verified_at: Some(chrono::Utc::now().timestamp()),
             },
         );
         hints.insert(rel_path, digest);
@@ -808,5 +831,103 @@ mod tests {
         assert!(reqs[2].starts_with("POST /v1/assets/presign-upload "));
         assert!(reqs[3].starts_with("PUT /put/2 "));
         assert!(reqs[4].starts_with("POST /v1/assets/up2/confirm "));
+    }
+
+    #[test]
+    fn asset_cache_ttl_expires_after_seven_days_or_missing_verified_at() {
+        let now = 1_800_000_000i64;
+        let fresh = SyncedAssetEntry {
+            sha256: "abc".to_string(),
+            remote_ready: true,
+            verified_at: Some(now - 60),
+        };
+        assert!(is_asset_cache_fresh(&fresh, now));
+
+        let stale = SyncedAssetEntry {
+            sha256: "abc".to_string(),
+            remote_ready: true,
+            verified_at: Some(now - ASSET_CACHE_TTL_SECS - 1),
+        };
+        assert!(!is_asset_cache_fresh(&stale, now));
+
+        let legacy_no_ts = SyncedAssetEntry {
+            sha256: "abc".to_string(),
+            remote_ready: true,
+            verified_at: None,
+        };
+        assert!(!is_asset_cache_fresh(&legacy_no_ts, now));
+    }
+
+    #[tokio::test]
+    async fn download_404_evicts_stale_remote_ready_cache_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-asset-404-evict-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let (origin, _seen, server) =
+            spawn_mock_http_server(vec![("404 Not Found", String::new())]).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let mut sync_state = SyncStateFile::new("acct-1".to_string(), "dev-1".to_string());
+        sync_state.assets.insert(
+            "assets/gone.png".to_string(),
+            SyncedAssetEntry {
+                sha256: "deadbeef".to_string(),
+                remote_ready: true,
+                verified_at: Some(chrono::Utc::now().timestamp()),
+            },
+        );
+
+        let refs = vec![RemoteAssetRef {
+            ref_path: "assets/gone.png".to_string(),
+            sha256: "deadbeef".to_string(),
+            mime_type: "image/png".to_string(),
+            size_bytes: 100,
+        }];
+
+        download_missing_assets(&client, &origin, "tok", &dir, &refs, &mut sync_state)
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert!(
+            !sync_state.assets.contains_key("assets/gone.png"),
+            "404 should evict stale remote_ready cache"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upload_skips_assets_exceeding_max_cloud_asset_bytes_precheck() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-asset-size-precheck-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let assets_dir = dir.join("assets");
+        fs::create_dir_all(&assets_dir).unwrap();
+        // Create a file strictly larger than 5MB (MAX_CLOUD_ASSET_BYTES)
+        let big_file = assets_dir.join("huge.png");
+        let f = fs::File::create(&big_file).unwrap();
+        f.set_len((MAX_CLOUD_ASSET_BYTES + 1) as u64).unwrap();
+        drop(f);
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut sync_state = SyncStateFile::new("acct-1".to_string(), "dev-1".to_string());
+        // Unreachable origin: if size precheck fails to skip, this would error trying to connect
+        let hints = upload_referenced_assets(
+            &client,
+            "http://127.0.0.1:1",
+            "tok",
+            &dir,
+            "![huge](assets/huge.png)",
+            &mut sync_state,
+        )
+        .await
+        .unwrap();
+
+        assert!(hints.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

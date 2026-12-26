@@ -13,8 +13,8 @@ use tauri_plugin_dialog::DialogExt;
 use crate::cheatsheet::{self, CheatSheetTarget, InsertMarkdownPayload};
 use crate::dock::{
     compute_new_note_position, dockable_edges_for, logical_rect_from_physical, note_logical_rect,
-    read_all_monitor_work_areas, read_window_and_work_area, DockManager, DockStatePayload,
-    LogicalRect, RectPx,
+    read_all_monitor_full_rects, read_monitor_full_rect, read_window_and_work_area, DockManager,
+    DockStatePayload, LogicalRect, RectPx,
 };
 use crate::platform;
 use crate::settings::{
@@ -83,19 +83,45 @@ mod buffer_seq_tests {
         seqs.remove("win-1");
         assert!(!save_seq_is_stale(&seqs, "win-1", "note-1", 1));
     }
+
+    #[test]
+    fn filter_live_unreferenced_targets_excludes_newly_referenced_assets() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-live-unreferenced-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let assets = dir.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("still-orphan.png"), b"a").unwrap();
+        std::fs::write(assets.join("relinked.png"), b"b").unwrap();
+        // User re-referenced `relinked.png` between scan and trash click
+        std::fs::write(dir.join("Note.md"), "![ok](assets/relinked.png)").unwrap();
+
+        let safe = filter_live_unreferenced_targets(
+            &dir,
+            vec![
+                "assets/still-orphan.png".to_string(),
+                "assets/relinked.png".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(safe, vec!["assets/still-orphan.png".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 fn resolve_creation_work_area(
     app: &AppHandle,
     anchor_note_id: Option<&str>,
 ) -> (LogicalRect, Vec<DockEdge>) {
-    let all_physical = read_all_monitor_work_areas(app);
-    let mut physical: Option<(RectPx, f64)> = None;
+    let all_full_monitors = read_all_monitor_full_rects(app);
+    let mut physical: Option<(RectPx, RectPx, f64)> = None;
     if let Some(anchor_id) = anchor_note_id {
         if let Some(label) = resolve_window_label(app, anchor_id) {
             if let Some(window) = app.get_webview_window(&label) {
                 if let Some((_win_rect, work_rect, scale)) = read_window_and_work_area(&window) {
-                    physical = Some((work_rect, scale));
+                    let full_rect = read_monitor_full_rect(&window).unwrap_or(work_rect);
+                    physical = Some((work_rect, full_rect, scale));
                 }
             }
         }
@@ -112,6 +138,8 @@ fn resolve_creation_work_area(
         });
         if let Some(monitor) = monitor {
             let work_area = monitor.work_area();
+            let pos = monitor.position();
+            let size = monitor.size();
             physical = Some((
                 RectPx {
                     x: work_area.position.x,
@@ -119,24 +147,28 @@ fn resolve_creation_work_area(
                     width: work_area.size.width as i32,
                     height: work_area.size.height as i32,
                 },
+                RectPx {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width as i32,
+                    height: size.height as i32,
+                },
                 monitor.scale_factor(),
             ));
         }
     }
-    let (work_phys, scale) = physical.unwrap_or((
-        RectPx {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1040,
-        },
-        1.0,
-    ));
+    let default_rect = RectPx {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1040,
+    };
+    let (work_phys, full_phys, scale) = physical.unwrap_or((default_rect, default_rect, 1.0));
     let work_logical = logical_rect_from_physical(work_phys, scale);
-    let dockable = if all_physical.is_empty() {
+    let dockable = if all_full_monitors.is_empty() {
         vec![DockEdge::Left, DockEdge::Right, DockEdge::Top]
     } else {
-        dockable_edges_for(work_phys, &all_physical)
+        dockable_edges_for(full_phys, &all_full_monitors)
     };
     (work_logical, dockable)
 }
@@ -264,6 +296,18 @@ pub fn create_note_and_open_with_options(
 pub async fn list_notes(state: State<'_, AppState>) -> Result<Vec<Note>, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
     store.list_notes().map_err(|e| e.to_string())
+}
+
+/// Lightweight title list backed solely by `.daynote/meta.json` (zero `.md` disk reads).
+#[tauri::command]
+pub async fn list_note_titles(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let records = store.list_records().map_err(|e| e.to_string())?;
+    Ok(records
+        .into_iter()
+        .map(|r| r.meta.title)
+        .filter(|t| !t.is_empty())
+        .collect())
 }
 
 #[tauri::command]
@@ -1483,6 +1527,30 @@ pub async fn scan_unreferenced_assets(app: AppHandle) -> Result<UnreferencedAsse
     .map_err(|e| e.to_string())?
 }
 
+fn filter_live_unreferenced_targets(
+    notes_dir: &std::path::Path,
+    rel_paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let live_scan = core_scan_unreferenced_assets(notes_dir, std::time::Duration::ZERO)
+        .map_err(|e| crate::i18n::format_core_error(&e))?;
+    let live_unreferenced: std::collections::HashSet<String> = live_scan
+        .items
+        .into_iter()
+        .map(|item| item.rel_path.trim().replace('\\', "/").to_ascii_lowercase())
+        .collect();
+    Ok(rel_paths
+        .into_iter()
+        .filter(|rel| {
+            let normalized = rel
+                .trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_ascii_lowercase();
+            live_unreferenced.contains(&normalized)
+        })
+        .collect())
+}
+
 #[tauri::command]
 pub async fn trash_unreferenced_assets(
     app: AppHandle,
@@ -1495,12 +1563,16 @@ pub async fn trash_unreferenced_assets(
     };
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Re-scan live unreferenced assets right before trashing and only move the
+        // intersection (user_selected ∩ live_unreferenced) so recently re-referenced images
+        // are never deleted.
+        let safe_targets = filter_live_unreferenced_targets(&notes_dir, rel_paths)?;
         let mut deleted_count = 0usize;
         let mut freed_bytes = 0u64;
         let mut failed = Vec::new();
         let mut removed_keys = std::collections::HashSet::new();
 
-        for rel_path in rel_paths {
+        for rel_path in safe_targets {
             let abs_path = match resolve_cleanup_asset_path(&notes_dir, &rel_path) {
                 Ok(p) => p,
                 Err(_) => {
@@ -1963,6 +2035,15 @@ pub async fn flush_cloud_sync_now(
     sync: State<'_, crate::sync::SyncManager>,
 ) -> Result<(), String> {
     sync.flush_sync_now();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ack_window_close_flush(
+    window: WebviewWindow,
+    token: u64,
+) -> Result<(), String> {
+    crate::windows::ack_window_close_flush(window.label(), token);
     Ok(())
 }
 

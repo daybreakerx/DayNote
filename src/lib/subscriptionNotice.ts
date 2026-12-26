@@ -4,7 +4,11 @@ export const TRIAL_NOTICE_WINDOW_MS = 48 * 60 * 60 * 1000;
 export const PASS_NOTICE_WINDOW_MS = 72 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type SubscriptionNoticeKind = "trial_ending" | "pass_ending" | "expired";
+export type SubscriptionNoticeKind =
+  | "trial_ending"
+  | "pass_ending"
+  | "canceled"
+  | "expired";
 
 export interface SubscriptionNoticeState {
   kind: SubscriptionNoticeKind;
@@ -78,6 +82,19 @@ export function evaluateSubscriptionNotice(
 
   const remainingMs = endMs - nowMs;
   if (remainingMs <= 0) return null;
+
+  if (sub.status === "canceled") {
+    return {
+      kind: "canceled",
+      storageKey: buildSubscriptionNoticeDismissKey(
+        sync.accountId,
+        "canceled",
+        periodEndDate
+      ),
+      periodEndDate,
+      daysLeft: Math.max(1, Math.ceil(remainingMs / DAY_MS)),
+    };
+  }
 
   if (sub.status === "trial" && remainingMs <= TRIAL_NOTICE_WINDOW_MS) {
     return {

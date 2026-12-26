@@ -269,6 +269,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_notes,
+            commands::list_note_titles,
             commands::get_note,
             commands::create_note,
             commands::reveal_note_window,
@@ -277,6 +278,7 @@ pub fn run() {
             commands::hide_native_tooltip,
             commands::rename_note,
             commands::patch_note,
+            commands::ack_window_close_flush,
             commands::confirm_window_close,
             commands::hide_note,
             commands::delete_note,

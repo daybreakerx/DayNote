@@ -126,6 +126,7 @@ function planLabel(
   t: (key: TranslationKey, params?: TranslationParams) => string
 ): string {
   if (status === "expired") return t("account.plan.expired");
+  if (status === "canceled") return t("account.plan.canceled");
   if (status === "trial") return t("account.plan.trial");
   if (status === "past_due") return t("account.plan.pastDue");
   switch (planCode) {
@@ -607,7 +608,9 @@ export function AccountSettingsPanel({
                   className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
                     isExpired
                       ? "bg-[#503E14]/[0.08] text-[#7A725A]"
-                      : "bg-emerald-600/10 text-emerald-700"
+                      : sync.subscription?.status === "canceled"
+                        ? "bg-[#E8844E]/15 text-[#9A4A1C]"
+                        : "bg-emerald-600/10 text-emerald-700"
                   }`}
                 >
                   {planLabel(sync.subscription?.planCode, sync.subscription?.status, t)}
@@ -662,14 +665,20 @@ export function AccountSettingsPanel({
                       ? t("account.notice.trialTitle", { days: subscriptionNotice.daysLeft })
                       : subscriptionNotice.kind === "pass_ending"
                         ? t("account.notice.passTitle", { days: subscriptionNotice.daysLeft })
-                        : t("account.notice.expiredTitle")}
+                        : subscriptionNotice.kind === "canceled"
+                          ? t("account.notice.canceledTitle")
+                          : t("account.notice.expiredTitle")}
                   </div>
                   <p className="mt-0.5 text-[11px] leading-relaxed" style={{ color: THEME.muted }}>
                     {subscriptionNotice.kind === "trial_ending"
                       ? t("account.notice.trialDesc")
                       : subscriptionNotice.kind === "pass_ending"
                         ? t("account.notice.passDesc")
-                        : t("account.notice.expiredDesc")}
+                        : subscriptionNotice.kind === "canceled"
+                          ? t("account.notice.canceledDesc", {
+                              date: subscriptionNotice.periodEndDate,
+                            })
+                          : t("account.notice.expiredDesc")}
                   </p>
                 </div>
                 <button

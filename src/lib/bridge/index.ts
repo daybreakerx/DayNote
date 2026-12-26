@@ -512,6 +512,15 @@ export const noteBridge = {
     return loadMockNotes();
   },
 
+  async listNoteTitles(): Promise<string[]> {
+    if (isTauriRuntime()) {
+      return invoke<string[]>("list_note_titles");
+    }
+    return loadMockNotes()
+      .map((item) => item.meta.title)
+      .filter((title): title is string => Boolean(title));
+  },
+
   async getNote(id: string): Promise<Note> {
     if (isTauriRuntime()) {
       return invoke<Note>("get_note", { id });
@@ -971,6 +980,12 @@ export const noteBridge = {
       );
     }
     return () => {};
+  },
+
+  async ackWindowCloseFlush(token: number): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("ack_window_close_flush", { token });
+    }
   },
 
   async confirmWindowClose(token: number): Promise<void> {

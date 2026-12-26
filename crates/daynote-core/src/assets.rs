@@ -102,13 +102,22 @@ fn is_external_uri(s: &str) -> bool {
         || lower.starts_with("tel:")
 }
 
-/// Normalizes a Markdown image reference path for cloud sync (stripping Obsidian `|size` suffix,
-/// leading `./`, backslashes, and resolving bare filenames into `assets/`). Excludes `.svg`.
-pub fn normalize_asset_ref(raw: &str) -> Option<String> {
-    normalize_asset_ref_internal(raw, false)
+fn is_cloud_sync_image_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif"
+            )
+        })
 }
 
-fn normalize_asset_ref_internal(raw: &str, include_svg: bool) -> Option<String> {
+/// Normalizes a Markdown image reference path for cloud sync (stripping Obsidian `|size` suffix,
+/// leading `./`, backslashes, and resolving bare filenames into `assets/`).
+/// Accepts only cloud-syncable raster extensions (`png|jpg|jpeg|webp|gif`).
+pub fn normalize_asset_ref(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || is_external_uri(trimmed) {
         return None;
@@ -126,10 +135,8 @@ fn normalize_asset_ref_internal(raw: &str, include_svg: bool) -> Option<String> 
         || stripped.starts_with('/')
         || stripped.contains("..")
         || stripped.contains(':')
+        || !is_cloud_sync_image_path(stripped)
     {
-        return None;
-    }
-    if !include_svg && stripped.to_ascii_lowercase().ends_with(".svg") {
         return None;
     }
     if !stripped.contains('/') {
@@ -276,10 +283,99 @@ fn find_markdown_link_close_paren(s: &str) -> Option<usize> {
     None
 }
 
+/// Strips fenced code blocks (```` ``` ```` / `~~~`) and inline code spans (`` `...` ``)
+/// so image-like syntax inside code is never extracted as an asset reference.
+fn strip_markdown_code(content: &str) -> String {
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let mut without_fences = String::with_capacity(normalized.len());
+    let mut fence: Option<(char, usize)> = None;
+
+    for line in normalized.split('\n') {
+        let trimmed_start = line.trim_start_matches(' ');
+        let leading_spaces = line.len() - trimmed_start.len();
+
+        if let Some((fence_ch, fence_len)) = fence {
+            let run_len = trimmed_start
+                .chars()
+                .take_while(|&c| c == fence_ch)
+                .count();
+            let rest = &trimmed_start[run_len..];
+            if leading_spaces <= 3 && run_len >= fence_len && rest.trim().is_empty() {
+                fence = None;
+            }
+            without_fences.push('\n');
+            continue;
+        }
+
+        if leading_spaces <= 3 {
+            let first = trimmed_start.chars().next();
+            if matches!(first, Some('`') | Some('~')) {
+                let ch = first.unwrap();
+                let run_len = trimmed_start.chars().take_while(|&c| c == ch).count();
+                let info = &trimmed_start[run_len..];
+                if run_len >= 3 && (ch == '~' || !info.contains('`')) {
+                    fence = Some((ch, run_len));
+                    without_fences.push('\n');
+                    continue;
+                }
+            }
+        }
+
+        without_fences.push_str(line);
+        without_fences.push('\n');
+    }
+
+    // Strip inline code spans (`...`, ``...``, etc.)
+    let bytes = without_fences.as_bytes();
+    let mut out = String::with_capacity(without_fences.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let tick_len = i - start;
+            // Search for a matching closing run of exact length `tick_len`
+            let mut j = i;
+            let mut found_end = None;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let close_start = j;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        j += 1;
+                    }
+                    if j - close_start == tick_len {
+                        found_end = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = found_end {
+                out.push(' ');
+                i = end;
+            } else {
+                out.push_str(&without_fences[start..i]);
+            }
+        } else {
+            let ch = without_fences[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+
+    out
+}
+
 /// Extracts local syncable image reference paths from Markdown content:
-/// supports standard `![alt](path)` and Obsidian `![[path|size]]`.
-/// Excludes `.svg` files to match cloud sync rules.
+/// strips fenced code blocks and inline code spans, supports standard `![alt](path)`
+/// (balanced parentheses, `<...>`, optional quoted title) and Obsidian `![[path|size]]`,
+/// accepts only `png|jpg|jpeg|webp|gif`, and returns a deduplicated, lexicographically sorted list.
 pub fn extract_markdown_image_refs(content: &str) -> Vec<String> {
+    let stripped_content = strip_markdown_code(content);
+    let content = stripped_content.as_str();
     let mut refs = Vec::new();
     let mut seen = HashSet::new();
     let bytes = content.as_bytes();
@@ -321,6 +417,7 @@ pub fn extract_markdown_image_refs(content: &str) -> Vec<String> {
         i += 1;
     }
 
+    refs.sort();
     refs
 }
 
@@ -742,14 +839,50 @@ gallery:
     }
 
     #[test]
-    fn cloud_sync_extract_markdown_image_refs_skips_svg_and_external() {
-        let content = "\
-![a](assets/a.png)
-![[b.webp|400]]
-![svg](assets/icon.svg)
-![web](https://example.com/x.png)
-";
-        let refs = extract_markdown_image_refs(content);
-        assert_eq!(refs, vec!["assets/a.png", "assets/b.webp"]);
+    fn cloud_sync_extract_markdown_image_refs_matches_shared_vectors() {
+        // Appendix A.3 shared cross-platform test vectors (1:1 with DayNote-Cloud)
+        assert_eq!(
+            extract_markdown_image_refs("![a](assets/Screenshot (1).png)"),
+            vec!["assets/Screenshot (1).png"]
+        );
+        assert_eq!(
+            extract_markdown_image_refs("![a](<assets/my photo (2).webp> \"cap\")"),
+            vec!["assets/my photo (2).webp"]
+        );
+        assert_eq!(
+            extract_markdown_image_refs("![[img.png|300]] and ![x](./assets/a%20b.jpg)"),
+            vec!["assets/a b.jpg", "assets/img.png"]
+        );
+        assert_eq!(
+            extract_markdown_image_refs(
+                "```md\n![fake](assets/in-fence.png)\n```\n`![inline](assets/in-code.png)`\n![real](assets/ok.gif)"
+            ),
+            vec!["assets/ok.gif"]
+        );
+        assert_eq!(
+            extract_markdown_image_refs(
+                "![svg](assets/icon.svg) ![trav](../secret.png) ![ext](https://a.com/x.png)"
+            ),
+            Vec::<String>::new()
+        );
+        // Also exclude .bmp and tilde fences
+        assert_eq!(
+            extract_markdown_image_refs(
+                "~~~\n![tilde](assets/in-tilde.png)\n~~~\n![bmp](assets/old.bmp) ![jpeg](assets/pic.JPEG)"
+            ),
+            vec!["assets/pic.JPEG"]
+        );
+    }
+
+    #[test]
+    fn content_hash_normalizes_crlf_and_lone_cr() {
+        let lf = "line1\nline2\nline3\n";
+        let crlf = "line1\r\nline2\r\nline3\r\n";
+        let lone_cr = "line1\rline2\rline3\r";
+        let mixed = "\u{feff}line1\r\nline2\rline3\n";
+
+        assert_eq!(crate::content_hash(lf), crate::content_hash(crlf));
+        assert_eq!(crate::content_hash(lf), crate::content_hash(lone_cr));
+        assert_eq!(crate::content_hash(lf), crate::content_hash(mixed));
     }
 }

@@ -93,6 +93,26 @@ pub(crate) struct TooltipBadgeRect {
     pub radius: f64,
 }
 
+/// Marks a temporary file as hidden on platforms that use file attributes (Windows).
+pub fn set_hidden_file_attribute(path: &Path) {
+    #[cfg(target_os = "windows")]
+    windows::set_hidden_file_attribute(path);
+    #[cfg(not(target_os = "windows"))]
+    let _ = path;
+}
+
+/// Atomically replaces `target` with `tmp_path` without leaving a `.bak` file.
+pub fn atomic_replace_file(tmp_path: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::atomic_replace_file(tmp_path, target);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::rename(tmp_path, target)
+    }
+}
+
 /// Returns true when the current OS requires transparent CSS rounded corners (Windows 10)
 /// instead of native DWM window corner rounding (Windows 11+).
 pub fn uses_css_rounded_frame() -> bool {

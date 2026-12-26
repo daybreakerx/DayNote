@@ -34,6 +34,10 @@ import {
   noteBridge,
 } from "../lib/bridge";
 import {
+  MAX_LOCAL_IMAGE_BYTES,
+  runWithImagePasteLimit,
+} from "../lib/imagePaste";
+import {
   applyReadingDomHighlights,
   clearReadingDomHighlights,
   createSearchHighlightExtension,
@@ -570,22 +574,31 @@ export function DocumentWindow() {
     []
   );
 
-  const handleUploadImage = useCallback(async (file: File) => {
-    const current = snapshotRef.current;
-    if (!current || current.readOnly) return null;
-    try {
-      const buffer = await file.arrayBuffer();
-      const res = await documentBridge.savePastedImage(
-        current.windowLabel,
-        file.type || "image/png",
-        new Uint8Array(buffer)
-      );
-      return { refPath: res.relPath };
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }, []);
+  const handleUploadImage = useCallback(
+    async (file: File) => {
+      const current = snapshotRef.current;
+      if (!current || current.readOnly) return null;
+      if (file.size > MAX_LOCAL_IMAGE_BYTES) {
+        setActionError(t("note.imageTooLargeLocalLimit"));
+        return null;
+      }
+      return runWithImagePasteLimit(async () => {
+        try {
+          const buffer = await file.arrayBuffer();
+          const res = await documentBridge.savePastedImage(
+            current.windowLabel,
+            file.type || "image/png",
+            new Uint8Array(buffer)
+          );
+          return { refPath: res.relPath };
+        } catch (err) {
+          setActionError(err instanceof Error ? err.message : String(err));
+          return null;
+        }
+      });
+    },
+    [t]
+  );
 
   const handleResolveImageSrc = useCallback(async (src: string) => {
     const current = snapshotRef.current;

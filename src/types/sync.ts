@@ -13,7 +13,7 @@ export type SyncStatusKind =
   | "error";
 
 export interface SubscriptionSummary {
-  status: "trial" | "active" | "past_due" | "expired" | string;
+  status: "trial" | "active" | "canceled" | "past_due" | "expired" | string;
   planCode: string;
   provider: string;
   storageQuotaBytes: number;

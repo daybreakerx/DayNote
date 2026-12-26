@@ -1,6 +1,55 @@
 export const MAX_PASTE_IMAGE_LONG_EDGE = 2560;
 export const PASTE_IMAGE_WEBP_QUALITY = 0.82;
 export const CLOUD_SYNC_MAX_ASSET_BYTES = 5 * 1024 * 1024;
+export const MAX_LOCAL_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_IMAGE_PASTE_CONCURRENCY = 2;
+
+export class ImageTooLargeError extends Error {
+  readonly sizeBytes: number;
+  readonly limitBytes: number;
+
+  constructor(sizeBytes: number, limitBytes = MAX_LOCAL_IMAGE_BYTES) {
+    super(`Image size ${sizeBytes} exceeds local limit ${limitBytes}`);
+    this.name = "ImageTooLargeError";
+    this.sizeBytes = sizeBytes;
+    this.limitBytes = limitBytes;
+  }
+}
+
+export function validateLocalImageFileSize(
+  sizeBytes: number,
+  limitBytes = MAX_LOCAL_IMAGE_BYTES
+): void {
+  if (sizeBytes > limitBytes) {
+    throw new ImageTooLargeError(sizeBytes, limitBytes);
+  }
+}
+
+let activeImagePasteTasks = 0;
+const imagePasteWaitQueue: Array<() => void> = [];
+
+/**
+ * Limits concurrent image decode / transcode / save operations to avoid OOM spikes
+ * when dropping or pasting many large images at once.
+ */
+export async function runWithImagePasteLimit<T>(
+  task: () => Promise<T>,
+  maxConcurrency = MAX_IMAGE_PASTE_CONCURRENCY
+): Promise<T> {
+  if (activeImagePasteTasks >= maxConcurrency) {
+    await new Promise<void>((resolve) => {
+      imagePasteWaitQueue.push(resolve);
+    });
+  }
+  activeImagePasteTasks += 1;
+  try {
+    return await task();
+  } finally {
+    activeImagePasteTasks -= 1;
+    const next = imagePasteWaitQueue.shift();
+    if (next) next();
+  }
+}
 
 export interface PreparedPastedImage {
   mimeType: string;

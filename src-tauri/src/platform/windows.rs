@@ -364,6 +364,20 @@ extern "system" {
         application_user_model_id_length: *mut u32,
         application_user_model_id: *mut u16,
     ) -> i32;
+    fn ReplaceFileW(
+        lp_replaced_file_name: *const u16,
+        lp_replacement_file_name: *const u16,
+        lp_backup_file_name: *const u16,
+        dw_replace_flags: u32,
+        lp_exclude: *mut std::ffi::c_void,
+        lp_reserved: *mut std::ffi::c_void,
+    ) -> i32;
+    fn MoveFileExW(
+        lp_existing_file_name: *const u16,
+        lp_new_file_name: *const u16,
+        dw_flags: u32,
+    ) -> i32;
+    fn SetFileAttributesW(lp_file_name: *const u16, dw_file_attributes: u32) -> i32;
 }
 
 #[link(name = "ntdll")]
@@ -408,6 +422,55 @@ pub fn is_windows_11_or_later() -> bool {
 
 pub fn uses_css_rounded_frame() -> bool {
     !is_windows_11_or_later()
+}
+
+pub fn set_hidden_file_attribute(path: &Path) {
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+    let wide = path_to_wide_null(path);
+    unsafe {
+        let _ = SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN);
+    }
+}
+
+/// Atomically replaces `target` with `tmp_path` without creating any `.bak` file.
+/// Tries `ReplaceFileW` (preserving target metadata/ACLs when target exists) and falls back
+/// to `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+pub fn atomic_replace_file(tmp_path: &Path, target: &Path) -> std::io::Result<()> {
+    const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x0000_0002;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+
+    let tmp_wide = path_to_wide_null(tmp_path);
+    let target_wide = path_to_wide_null(target);
+
+    if target.exists() {
+        let replaced = unsafe {
+            ReplaceFileW(
+                target_wide.as_ptr(),
+                tmp_wide.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if replaced != 0 {
+            return Ok(());
+        }
+    }
+
+    let moved = unsafe {
+        MoveFileExW(
+            tmp_wide.as_ptr(),
+            target_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 fn dock_handles_map() -> &'static Mutex<HashMap<String, isize>> {
