@@ -21,6 +21,7 @@ use crate::platform;
 
 pub const DOCUMENT_EXTERNAL_CHANGED_EVENT: &str = "daynote://document-external-changed";
 pub const DOCUMENT_CLOSE_REQUESTED_EVENT: &str = "daynote://document-close-requested";
+pub const DOCUMENT_FLUSH_AND_CLOSE_EVENT: &str = "daynote://document-flush-and-close";
 
 const DOC_REVEAL_FALLBACK_MS: u64 = 1200;
 const INTERNAL_WRITE_GRACE_MS: u64 = 1500;
@@ -489,6 +490,55 @@ pub fn force_close_document_window(app: &AppHandle, window: &WebviewWindow) -> R
     Ok(())
 }
 
+/// Emits `DOCUMENT_FLUSH_AND_CLOSE_EVENT` to every open standalone document window so each
+/// WebView can durably save dirty buffers and close cleanly before an app update / restart.
+pub fn request_flush_and_close_all_document_windows(app: &AppHandle) -> Vec<String> {
+    let labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| label.starts_with("doc-"))
+        .cloned()
+        .collect();
+    for label in &labels {
+        let _ = app.emit_to(label, DOCUMENT_FLUSH_AND_CLOSE_EVENT, label);
+    }
+    labels
+}
+
+/// Waits up to `timeout` for the given standalone document windows to finish flushing and close,
+/// then forcibly destroys any still-open document windows.
+pub fn wait_and_force_close_document_windows(
+    app: &AppHandle,
+    labels: &[String],
+    timeout: Duration,
+) {
+    if labels.is_empty() {
+        return;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining: Vec<&String> = labels
+            .iter()
+            .filter(|label| app.get_webview_window(label.as_str()).is_some())
+            .collect();
+        if remaining.is_empty() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            if let Some(mgr) = app.try_state::<DocumentManager>() {
+                for label in remaining {
+                    mgr.mark_allow_close(label);
+                    if let Some(win) = app.get_webview_window(label.as_str()) {
+                        let _ = win.destroy();
+                    }
+                }
+            }
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 pub fn get_document_state(app: &AppHandle, window_label: &str) -> Result<DocumentSnapshot, String> {
     let canonical = {
         let mgr = app.state::<DocumentManager>();
@@ -867,6 +917,27 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(entries, vec!["sample.md".to_string()]);
+
+        // Also test MoveFileExW path when target does not yet exist: file must NOT become hidden
+        let fresh_target = dir.join("fresh.md");
+        atomic_write_document_file(&fresh_target, b"fresh content").unwrap();
+        assert_eq!(fs::read_to_string(&fresh_target).unwrap(), "fresh content");
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+            assert_eq!(
+                fs::metadata(&target).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+                0,
+                "replaced document must not inherit hidden attribute"
+            );
+            assert_eq!(
+                fs::metadata(&fresh_target).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+                0,
+                "newly written document via MoveFileExW must not inherit hidden attribute"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

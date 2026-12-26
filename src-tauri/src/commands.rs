@@ -1538,6 +1538,7 @@ fn filter_live_unreferenced_targets(
         .into_iter()
         .map(|item| item.rel_path.trim().replace('\\', "/").to_ascii_lowercase())
         .collect();
+    let mut seen = std::collections::HashSet::new();
     Ok(rel_paths
         .into_iter()
         .filter(|rel| {
@@ -1546,7 +1547,7 @@ fn filter_live_unreferenced_targets(
                 .replace('\\', "/")
                 .trim_start_matches("./")
                 .to_ascii_lowercase();
-            live_unreferenced.contains(&normalized)
+            live_unreferenced.contains(&normalized) && seen.insert(normalized)
         })
         .collect())
 }

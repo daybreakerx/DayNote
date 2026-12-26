@@ -51,7 +51,7 @@ import {
 } from "../lib/syncHelpers";
 import { NoteContentSaver } from "../lib/noteContentSaver";
 import { isWin10CssFrame } from "../lib/windowFrame";
-import { preparePastedImage } from "../lib/imagePaste";
+import { ImageTooLargeError, preparePastedImage } from "../lib/imagePaste";
 import {
   NOTE_COLORS,
   NOTE_THEMES,
@@ -1584,12 +1584,12 @@ export function StickyNoteWindow({
                 const result = await contentSaver.runConflictBackup(
                   payload.noteId,
                   async (bufferContent) => {
-                    const existingNotes = await noteBridge
-                      .listNotes()
+                    const existingTitles = await noteBridge
+                      .listNoteTitles()
                       .catch(() => []);
                     const title = buildLocalConflictCopyTitle(
                       payload.title,
-                      existingNotes.map((n) => n.meta.title)
+                      existingTitles
                     );
                     await noteBridge.createNote(
                       { title, content: bufferContent },
@@ -2528,6 +2528,10 @@ export function StickyNoteWindow({
         }
         return result.relPath;
       } catch (error) {
+        if (error instanceof ImageTooLargeError) {
+          showTitleError(tGlobal("note.imageTooLargeLocalLimit"));
+          return null;
+        }
         showTitleError(tGlobal("note.pasteImageFailed", { error: getErrorMessage(error) }));
         return null;
       }
@@ -2548,10 +2552,14 @@ export function StickyNoteWindow({
 
   const handleFoldedHeadingsChange = useCallback(
     (foldedHeadings: string[]) => {
-      setNote((prev) => ({
-        ...prev,
-        meta: { ...prev.meta, foldedHeadings },
-      }));
+      setNote((prev) =>
+        prev.meta.id === note.meta.id
+          ? {
+              ...prev,
+              meta: { ...prev.meta, foldedHeadings },
+            }
+          : prev
+      );
       fireAndForget(noteBridge.patchNote(note.meta.id, { foldedHeadings }));
     },
     [note.meta.id]

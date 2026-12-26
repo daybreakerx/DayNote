@@ -377,6 +377,7 @@ extern "system" {
         lp_new_file_name: *const u16,
         dw_flags: u32,
     ) -> i32;
+    fn GetFileAttributesW(lp_file_name: *const u16) -> u32;
     fn SetFileAttributesW(lp_file_name: *const u16, dw_file_attributes: u32) -> i32;
 }
 
@@ -434,8 +435,12 @@ pub fn set_hidden_file_attribute(path: &Path) {
 
 /// Atomically replaces `target` with `tmp_path` without creating any `.bak` file.
 /// Tries `ReplaceFileW` (preserving target metadata/ACLs when target exists) and falls back
-/// to `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+/// to `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` while restoring
+/// non-hidden attributes so the hidden temp file never turns the user's file hidden.
 pub fn atomic_replace_file(tmp_path: &Path, target: &Path) -> std::io::Result<()> {
+    const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
     const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x0000_0002;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
@@ -443,7 +448,8 @@ pub fn atomic_replace_file(tmp_path: &Path, target: &Path) -> std::io::Result<()
     let tmp_wide = path_to_wide_null(tmp_path);
     let target_wide = path_to_wide_null(target);
 
-    if target.exists() {
+    let existing_attrs = unsafe { GetFileAttributesW(target_wide.as_ptr()) };
+    if existing_attrs != INVALID_FILE_ATTRIBUTES {
         let replaced = unsafe {
             ReplaceFileW(
                 target_wide.as_ptr(),
@@ -467,6 +473,26 @@ pub fn atomic_replace_file(tmp_path: &Path, target: &Path) -> std::io::Result<()
         )
     };
     if moved != 0 {
+        // `tmp_path` was marked HIDDEN before replacement; ensure the final target file
+        // inherits its previous visibility (or stays visible when newly created).
+        let desired_attrs = if existing_attrs != INVALID_FILE_ATTRIBUTES {
+            existing_attrs
+        } else {
+            let current = unsafe { GetFileAttributesW(target_wide.as_ptr()) };
+            if current != INVALID_FILE_ATTRIBUTES {
+                let cleared = current & !FILE_ATTRIBUTE_HIDDEN;
+                if cleared == 0 {
+                    FILE_ATTRIBUTE_NORMAL
+                } else {
+                    cleared
+                }
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            }
+        };
+        unsafe {
+            let _ = SetFileAttributesW(target_wide.as_ptr(), desired_attrs);
+        }
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())

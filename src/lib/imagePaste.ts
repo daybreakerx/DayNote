@@ -158,6 +158,7 @@ export async function preparePastedImage(
   mimeType: string,
   bytes: Uint8Array
 ): Promise<PreparedPastedImage> {
+  validateLocalImageFileSize(bytes.byteLength);
   const normalizedMime = mimeType.trim().toLowerCase();
   const isSvg = normalizedMime === "image/svg+xml";
   if (isSvg || normalizedMime === "image/gif") {

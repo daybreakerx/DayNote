@@ -171,6 +171,21 @@ describe("evaluateSubscriptionNotice", () => {
     expect(notice?.storageKey).toBe(
       `daynote_sub_notice_dismissed:acct-123:canceled:${notice?.periodEndDate}`
     );
+
+    const expiredCanceled = makeSnapshot({
+      region: "global",
+      status: "expired_readonly",
+      subscription: {
+        status: "canceled",
+        planCode: "pro_monthly",
+        provider: "creem",
+        storageQuotaBytes: 1024,
+        noteQuotaCount: 100,
+        currentPeriodEnd: new Date(BASE_NOW - 24 * 3600 * 1000).toISOString(),
+        writable: false,
+      },
+    });
+    expect(evaluateSubscriptionNotice(expiredCanceled, BASE_NOW)?.kind).toBe("expired");
   });
 
   it("shows expired notice for expired or unwritable past_due subscriptions", () => {

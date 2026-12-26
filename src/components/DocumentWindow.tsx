@@ -32,6 +32,7 @@ import {
   documentBridge,
   isTauriRuntime,
   noteBridge,
+  syncBridge,
 } from "../lib/bridge";
 import {
   MAX_LOCAL_IMAGE_BYTES,
@@ -344,6 +345,50 @@ export function DocumentWindow() {
     void documentBridge
       .subscribeCloseRequested(() => {
         if (!disposed) handleRequestClose();
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      });
+
+    void documentBridge
+      .subscribeFlushAndClose(() => {
+        if (disposed) return;
+        void (async () => {
+          const current = snapshotRef.current;
+          if (current && !current.readOnly && isDirtyRef.current) {
+            try {
+              const textToSave = contentRef.current;
+              await documentBridge.saveFile(current.windowLabel, textToSave);
+              if (!disposed) {
+                setSavedContent(textToSave);
+              }
+            } catch {
+              // Best effort flush before update restart.
+            }
+          }
+          await documentBridge.forceCloseWindow().catch(() => {});
+        })();
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisteners.push(fn);
+      });
+
+    void syncBridge
+      .subscribeFlushBeforeExit(() => {
+        if (disposed) return;
+        const current = snapshotRef.current;
+        if (!current || current.readOnly || !isDirtyRef.current) return;
+        const textToSave = contentRef.current;
+        void documentBridge
+          .saveFile(current.windowLabel, textToSave)
+          .then(() => {
+            if (!disposed) {
+              setSavedContent(textToSave);
+            }
+          })
+          .catch(() => {});
       })
       .then((fn) => {
         if (disposed) fn();

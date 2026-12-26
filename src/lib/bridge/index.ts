@@ -1040,6 +1040,20 @@ export const noteBridge = {
     await getCurrentWindow().startDragging();
   },
 
+  async closeCurrentWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      try {
+        await getCurrentWindow().close();
+        return;
+      } catch {
+        // Fall through to window.close()
+      }
+    }
+    if (typeof window !== "undefined") {
+      window.close();
+    }
+  },
+
   async setWindowHeight(fallbackWidth: number, height: number): Promise<void> {
     if (!isTauriRuntime()) return;
     const win = getCurrentWindow();

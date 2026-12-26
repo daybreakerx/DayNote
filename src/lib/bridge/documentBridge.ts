@@ -11,6 +11,7 @@ import { isTauriRuntime } from "./index";
 
 export const DOCUMENT_EXTERNAL_CHANGED_EVENT = "daynote://document-external-changed";
 export const DOCUMENT_CLOSE_REQUESTED_EVENT = "daynote://document-close-requested";
+export const DOCUMENT_FLUSH_AND_CLOSE_EVENT = "daynote://document-flush-and-close";
 
 declare global {
   interface Window {
@@ -235,6 +236,11 @@ export const documentBridge = {
   async subscribeCloseRequested(onRequested: () => void): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     return listen<string>(DOCUMENT_CLOSE_REQUESTED_EVENT, () => onRequested());
+  },
+
+  async subscribeFlushAndClose(onFlushAndClose: () => void): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<string>(DOCUMENT_FLUSH_AND_CLOSE_EVENT, () => onFlushAndClose());
   },
 
   async subscribeFileDrop(onDropPaths: (paths: string[]) => void): Promise<() => void> {

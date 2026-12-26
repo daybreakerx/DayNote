@@ -1005,8 +1005,13 @@ fn apply_single_pulled_note(
                 }
                 sync_state.notes.remove(&lid);
                 remote_to_local.remove(&remote.id);
+            } else {
+                // Decision 3A: remote deleted while local was edited -> keep local note intact
+                // without creating a duplicate conflict copy, and detach the old remote binding
+                // immediately so Step 5b re-uploads it in the same cycle.
+                sync_state.notes.remove(&lid);
+                remote_to_local.remove(&remote.id);
             }
-            // If local WAS modified, edit wins: leave local note intact so Push resurrects/updates it.
         }
         return Ok(());
     }
@@ -2375,6 +2380,88 @@ mod rev_conflict_dirty_guard_tests {
         assert!(changed2);
         assert_eq!(push_color2, "mint");
         assert!(local_color_opt2.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pull_remote_deleted_with_local_edit_detaches_without_conflict_copy() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-l1-pull-del-local-edit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let local = store
+            .create_note(Some(CreateNoteInput {
+                title: Some("Edited Locally".to_string()),
+                content: Some("Fresh local text".to_string()),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let mut sync_state = SyncStateFile::new("acct-1".to_string(), "dev-1".to_string());
+        sync_state.notes.insert(
+            local.meta.id.clone(),
+            SyncedNoteEntry {
+                remote_id: "remote-del-1".to_string(),
+                last_synced_file_id: None,
+                last_synced_title: "Edited Locally".to_string(),
+                last_synced_hash: content_hash("Older synced text"),
+                last_synced_color: "yellow".to_string(),
+                last_synced_local_color: None,
+                last_synced_starred: false,
+                last_synced_mcp_visible: true,
+                last_synced_rev: 1,
+            },
+        );
+        let mut remote_to_local =
+            HashMap::from([("remote-del-1".to_string(), local.meta.id.clone())]);
+        let remote = PulledNote {
+            id: "remote-del-1".to_string(),
+            title: "Edited Locally".to_string(),
+            content: "Older synced text".to_string(),
+            content_hash: content_hash("Older synced text"),
+            color: "yellow".to_string(),
+            starred: false,
+            mcp_visible: true,
+            rev: 2,
+            sync_seq: 5,
+            deleted_at: Some("2026-12-26T00:00:00Z".to_string()),
+            asset_refs: Vec::new(),
+        };
+
+        let mut conflicts = Vec::new();
+        let mut ui_events = Vec::new();
+        let mut labels_to_close = Vec::new();
+        let mut tabs_to_refresh = HashSet::new();
+        let mut deferred = false;
+        let empty = HashSet::new();
+
+        apply_single_pulled_note(
+            &store,
+            None,
+            &remote,
+            &remote.content,
+            false,
+            &empty,
+            &mut sync_state,
+            &mut remote_to_local,
+            &mut conflicts,
+            &mut ui_events,
+            &mut labels_to_close,
+            &mut tabs_to_refresh,
+            &mut deferred,
+        )
+        .unwrap();
+
+        assert!(conflicts.is_empty());
+        assert!(!sync_state.notes.contains_key(&local.meta.id));
+        assert!(!remote_to_local.contains_key("remote-del-1"));
+        let notes = store.list_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].content, "Fresh local text");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -123,9 +123,10 @@ function formatDateTime(iso: string | null | undefined): string {
 function planLabel(
   planCode: string | undefined,
   status: string | undefined,
+  isExpired: boolean,
   t: (key: TranslationKey, params?: TranslationParams) => string
 ): string {
-  if (status === "expired") return t("account.plan.expired");
+  if (isExpired || status === "expired") return t("account.plan.expired");
   if (status === "canceled") return t("account.plan.canceled");
   if (status === "trial") return t("account.plan.trial");
   if (status === "past_due") return t("account.plan.pastDue");
@@ -613,7 +614,7 @@ export function AccountSettingsPanel({
                         : "bg-emerald-600/10 text-emerald-700"
                   }`}
                 >
-                  {planLabel(sync.subscription?.planCode, sync.subscription?.status, t)}
+                  {planLabel(sync.subscription?.planCode, sync.subscription?.status, isExpired, t)}
                 </span>
               </div>
               <AccountMetaSubtitle

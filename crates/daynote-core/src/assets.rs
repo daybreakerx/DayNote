@@ -268,7 +268,9 @@ fn find_markdown_link_close_paren(s: &str) -> Option<usize> {
             continue;
         }
         match b {
-            b'<' if i == 0 => in_angle = true,
+            b'<' if depth == 0 && bytes[..i].iter().all(|c| c.is_ascii_whitespace()) => {
+                in_angle = true
+            }
             b'(' => depth += 1,
             b')' => {
                 if depth == 0 {
@@ -336,10 +338,13 @@ fn strip_markdown_code(content: &str) -> String {
                 i += 1;
             }
             let tick_len = i - start;
-            // Search for a matching closing run of exact length `tick_len`
+            // Search for a matching closing run of exact length `tick_len` within the same paragraph
             let mut j = i;
             let mut found_end = None;
             while j < bytes.len() {
+                if bytes[j] == b'\n' && j + 1 < bytes.len() && bytes[j + 1] == b'\n' {
+                    break;
+                }
                 if bytes[j] == b'`' {
                     let close_start = j;
                     while j < bytes.len() && bytes[j] == b'`' {
@@ -398,19 +403,40 @@ pub fn extract_markdown_image_refs(content: &str) -> Vec<String> {
                 continue;
             }
         } else if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            if let Some(close_bracket) = content[i + 2..].find("](") {
-                let target_start = i + 2 + close_bracket + 2;
-                if let Some(close_paren) = find_markdown_link_close_paren(&content[target_start..])
-                {
-                    let raw_target = &content[target_start..target_start + close_paren];
-                    let path_part = parse_markdown_link_target(raw_target);
-                    if let Some(norm) = normalize_asset_ref(path_part) {
-                        if seen.insert(norm.clone()) {
-                            refs.push(norm);
-                        }
-                    }
-                    i = target_start + close_paren + 1;
+            // Find the matching `]` for alt text on the same line (respecting backslash escapes)
+            let mut j = i + 2;
+            let mut close_bracket = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if b == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
                     continue;
+                }
+                if b == b'\n' || b == b'\r' {
+                    break;
+                }
+                if b == b']' {
+                    close_bracket = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(cb) = close_bracket {
+                if cb + 1 < bytes.len() && bytes[cb + 1] == b'(' {
+                    let target_start = cb + 2;
+                    if let Some(close_paren) =
+                        find_markdown_link_close_paren(&content[target_start..])
+                    {
+                        let raw_target = &content[target_start..target_start + close_paren];
+                        let path_part = parse_markdown_link_target(raw_target);
+                        if let Some(norm) = normalize_asset_ref(path_part) {
+                            if seen.insert(norm.clone()) {
+                                refs.push(norm);
+                            }
+                        }
+                        i = target_start + close_paren + 1;
+                        continue;
+                    }
                 }
             }
         }
@@ -865,12 +891,25 @@ gallery:
             ),
             Vec::<String>::new()
         );
-        // Also exclude .bmp and tilde fences
+        // Also exclude .bmp and tilde fences, guard unmatched backticks across paragraphs,
+        // and never misparse a normal link after a standalone `![text]` as an image.
         assert_eq!(
             extract_markdown_image_refs(
                 "~~~\n![tilde](assets/in-tilde.png)\n~~~\n![bmp](assets/old.bmp) ![jpeg](assets/pic.JPEG)"
             ),
             vec!["assets/pic.JPEG"]
+        );
+        assert_eq!(
+            extract_markdown_image_refs(
+                "stray ` tick\n\n![real](assets/real.png)\n\nanother stray ` tick"
+            ),
+            vec!["assets/real.png"]
+        );
+        assert_eq!(
+            extract_markdown_image_refs(
+                "![not image] text [normal link](assets/link-only.png) ![ok]( <assets/sp (1).png> )"
+            ),
+            vec!["assets/sp (1).png"]
         );
     }
 

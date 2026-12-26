@@ -344,12 +344,19 @@ impl UpdaterManager {
             }
         };
 
-        // Flush all dirty buffers and close note windows cleanly before launching the installer.
+        // Flush all dirty buffers and close both sticky note and standalone document windows
+        // cleanly before launching the installer.
         let _ = app.emit(crate::sync::APP_FLUSH_BEFORE_EXIT_EVENT, ());
         let flush_app = app.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
+            let doc_labels = crate::document::request_flush_and_close_all_document_windows(&flush_app);
             crate::windows::close_all_note_windows_and_wait(
                 &flush_app,
+                std::time::Duration::from_millis(5000),
+            );
+            crate::document::wait_and_force_close_document_windows(
+                &flush_app,
+                &doc_labels,
                 std::time::Duration::from_millis(5000),
             );
         })

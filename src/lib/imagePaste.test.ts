@@ -47,11 +47,14 @@ describe("imagePaste", () => {
     expect(gif.mimeType).toBe("image/gif");
   });
 
-  it("validates local 20MB image size limit before decoding", () => {
+  it("validates local 20MB image size limit before decoding", async () => {
     expect(() => validateLocalImageFileSize(MAX_LOCAL_IMAGE_BYTES)).not.toThrow();
     expect(() => validateLocalImageFileSize(MAX_LOCAL_IMAGE_BYTES + 1)).toThrow(
       ImageTooLargeError
     );
+    await expect(
+      preparePastedImage("image/png", new Uint8Array(MAX_LOCAL_IMAGE_BYTES + 1))
+    ).rejects.toThrow(ImageTooLargeError);
   });
 
   it("caps concurrent image paste tasks to max concurrency", async () => {

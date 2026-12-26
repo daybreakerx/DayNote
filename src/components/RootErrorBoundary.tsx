@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { isTauriRuntime } from "../lib/bridge";
+import { noteBridge } from "../lib/bridge";
 
 interface RootErrorBoundaryProps {
   children: ReactNode;
@@ -28,16 +28,7 @@ export class RootErrorBoundary extends Component<
   };
 
   private handleClose = async () => {
-    if (isTauriRuntime()) {
-      try {
-        const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().close();
-        return;
-      } catch {
-        // Fall through to window.close()
-      }
-    }
-    window.close();
+    await noteBridge.closeCurrentWindow();
   };
 
   render() {
