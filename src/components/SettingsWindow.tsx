@@ -557,22 +557,27 @@ export function SettingsWindow() {
     };
   }, [updateSettings]);
 
-  // Refresh unreadable-file diagnostics whenever the notes directory changes.
+  // Refresh unreadable-file diagnostics whenever the notes directory changes or window regains focus.
   const currentNotesDir = settings?.notesDir ?? null;
   useEffect(() => {
     if (!currentNotesDir || typeof settingsBridge.getUnreadableFiles !== "function") {
       return;
     }
     let active = true;
-    fireAndForget(
-      Promise.resolve(settingsBridge.getUnreadableFiles()).then((files) => {
-        if (active && Array.isArray(files)) {
-          setUnreadableFiles(files);
-        }
-      })
-    );
+    const refreshUnreadableFiles = () => {
+      fireAndForget(
+        Promise.resolve(settingsBridge.getUnreadableFiles()).then((files) => {
+          if (active && Array.isArray(files)) {
+            setUnreadableFiles(files);
+          }
+        })
+      );
+    };
+    refreshUnreadableFiles();
+    window.addEventListener("focus", refreshUnreadableFiles);
     return () => {
       active = false;
+      window.removeEventListener("focus", refreshUnreadableFiles);
     };
   }, [currentNotesDir]);
 

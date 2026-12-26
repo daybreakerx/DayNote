@@ -359,6 +359,7 @@ pub fn run() {
             commands::set_note_editing_dirty,
             commands::dismiss_sync_preflight,
             commands::dismiss_sync_conflicts,
+            commands::dismiss_sync_warnings,
             commands::dismiss_sync_alert,
             commands::show_note_popup,
             commands::hide_note_popup,

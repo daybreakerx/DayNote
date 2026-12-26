@@ -226,6 +226,15 @@ export const syncBridge = {
     return { ...mockSyncState };
   },
 
+  async dismissWarnings(): Promise<SyncSnapshot> {
+    if (isTauri()) {
+      return invoke<SyncSnapshot>("dismiss_sync_warnings");
+    }
+    mockSyncState = { ...mockSyncState, warnings: [] };
+    emitMockSync();
+    return { ...mockSyncState };
+  },
+
   async dismissSyncAlert(alertKey: string): Promise<SyncSnapshot> {
     if (isTauri()) {
       return invoke<SyncSnapshot>("dismiss_sync_alert", { alertKey });

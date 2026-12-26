@@ -943,11 +943,22 @@ export function AccountSettingsPanel({
                 color: "#8A4A24",
               }}
             >
-              <div className="flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {t("account.warningsSummary", { count: sync.warnings.length })}
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {t("account.warningsSummary", { count: sync.warnings.length })}
+                  </span>
                 </span>
+                <button
+                  type="button"
+                  className={`${GHOST_BUTTON_CLASS} h-5 px-1.5 text-[11px]`}
+                  onClick={() =>
+                    void runAction(() => syncBridge.dismissWarnings())
+                  }
+                >
+                  {t("common.gotIt")}
+                </button>
               </div>
               <div className="mt-1 space-y-1 text-[11px]">
                 {sync.warnings.slice(0, 5).map((item) => (

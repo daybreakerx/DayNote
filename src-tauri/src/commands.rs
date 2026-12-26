@@ -2074,6 +2074,14 @@ pub async fn dismiss_sync_conflicts(
 }
 
 #[tauri::command]
+pub async fn dismiss_sync_warnings(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::SyncSnapshot, String> {
+    sync.dismiss_warnings(&app)
+}
+
+#[tauri::command]
 pub async fn dismiss_sync_alert(
     app: AppHandle,
     sync: State<'_, crate::sync::SyncManager>,

@@ -52,6 +52,7 @@ export interface SyncWarningItem {
   noteId: string | null;
   title: string;
   reason: string;
+  source?: "pull" | "push";
   createdAt: string;
 }
 

@@ -40,6 +40,19 @@ pub struct SyncConflictItem {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncWarningSource {
+    Pull,
+    Push,
+}
+
+impl Default for SyncWarningSource {
+    fn default() -> Self {
+        Self::Push
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncWarningItem {
@@ -47,6 +60,8 @@ pub struct SyncWarningItem {
     pub note_id: Option<String>,
     pub title: String,
     pub reason: String,
+    #[serde(default)]
+    pub source: SyncWarningSource,
     pub created_at: String,
 }
 
@@ -297,6 +312,7 @@ fn check_note_size_limit(note_id: &str, title: &str, content: &str) -> Option<Sy
         note_id: Some(note_id.to_string()),
         title: title.to_string(),
         reason,
+        source: SyncWarningSource::Push,
         created_at: chrono::Utc::now().to_rfc3339(),
     })
 }
@@ -327,6 +343,7 @@ fn format_rejected_warning(
         note_id: Some(item.local_id.clone()),
         title,
         reason,
+        source: SyncWarningSource::Push,
         created_at: chrono::Utc::now().to_rfc3339(),
     }
 }
@@ -491,9 +508,11 @@ pub async fn run_sync_cycle(
     });
 
     // 3. Download missing assets for all active pulled notes BEFORE applying them to disk
+    ensure_dir_gate(app, &notes_dir)?;
     let mut asset_rewrites_by_remote: HashMap<String, HashMap<String, String>> = HashMap::new();
     for remote in pulled_map.values() {
         if remote.deleted_at.is_none() && !remote.asset_refs.is_empty() {
+            ensure_dir_gate(app, &notes_dir)?;
             let rewrites = download_missing_assets(
                 client,
                 origin,
@@ -559,6 +578,7 @@ pub async fn run_sync_cycle(
                     note_id: Some(remote.id.clone()),
                     title: remote.title.clone(),
                     reason: err,
+                    source: SyncWarningSource::Pull,
                     created_at: chrono::Utc::now().to_rfc3339(),
                 });
             }
@@ -1887,6 +1907,7 @@ mod rev_conflict_dirty_guard_tests {
                     note_id: Some(remote.id.clone()),
                     title: remote.title.clone(),
                     reason: err,
+                    source: SyncWarningSource::Pull,
                     created_at: chrono::Utc::now().to_rfc3339(),
                 });
             }

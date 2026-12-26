@@ -24,7 +24,7 @@ use self::auth::{
 };
 use self::engine::{
     run_sync_cycle, validate_target_directory_account, SyncConflictItem, SyncQuota,
-    SyncWarningItem, DIRECTORY_SWITCH_ABORTED_ERR,
+    SyncWarningItem, SyncWarningSource, DIRECTORY_SWITCH_ABORTED_ERR,
 };
 use self::errors::CloudGuard;
 use self::keyring_store::{delete_refresh_token, load_refresh_token, save_refresh_token};
@@ -155,6 +155,7 @@ struct RuntimeState {
     paused_for_dir_switch: bool,
     login_cancel_tx: Option<oneshot::Sender<()>>,
     sse_stop_tx: Option<oneshot::Sender<()>>,
+    sse_generation: u64,
     sync_in_flight: bool,
     pending_rerun: bool,
     sse_connected: bool,
@@ -245,6 +246,7 @@ impl SyncManager {
                 paused_for_dir_switch: false,
                 login_cancel_tx: None,
                 sse_stop_tx: None,
+                sse_generation: 0,
                 sync_in_flight: false,
                 pending_rerun: false,
                 sse_connected: false,
@@ -664,9 +666,7 @@ impl SyncManager {
                 if !enabled {
                     guard.status = SyncStatusKind::Paused;
                     guard.consecutive_error_count = 0;
-                    if let Some(tx) = guard.sse_stop_tx.take() {
-                        let _ = tx.send(());
-                    }
+                    stop_sse_locked(&mut guard);
                 } else {
                     guard.sse_replaced_paused = false;
                     if guard.status == SyncStatusKind::Paused {
@@ -697,6 +697,15 @@ impl SyncManager {
         {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             guard.conflicts.clear();
+        }
+        self.emit_changed(app);
+        Ok(self.snapshot(app))
+    }
+
+    pub fn dismiss_warnings(&self, app: &AppHandle) -> Result<SyncSnapshot, String> {
+        {
+            let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
+            guard.warnings.clear();
         }
         self.emit_changed(app);
         Ok(self.snapshot(app))
@@ -1152,7 +1161,8 @@ impl SyncManager {
                     if !outcome.new_conflicts.is_empty() {
                         guard.conflicts.extend(outcome.new_conflicts);
                     }
-                    guard.warnings = outcome.warnings;
+                    guard.warnings =
+                        merge_sync_warnings(&guard.warnings, outcome.warnings, skip_push);
                     guard.last_known_cursor = guard.last_known_cursor.max(outcome.latest_cursor);
                     if outcome.deferred_dirty_pull {
                         guard.pending_deferred_pull = true;
@@ -1265,7 +1275,7 @@ impl SyncManager {
     }
 
     fn ensure_sse_running(&self, app: AppHandle) {
-        let stop_rx = {
+        let (my_gen, stop_rx) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
@@ -1278,9 +1288,7 @@ impl SyncManager {
             ) {
                 return;
             }
-            let (tx, rx) = oneshot::channel();
-            guard.sse_stop_tx = Some(tx);
-            rx
+            start_sse_generation_locked(&mut guard)
         };
 
         let trigger = Arc::clone(&self.sync_trigger);
@@ -1405,20 +1413,28 @@ impl SyncManager {
 
                 // 连接成功：重置一次性 401 重试额度并标记 SSE 健康（退避仅在长稳连接后重置）。
                 retried_after_401 = false;
-                let should_reconnect_pull = {
+                let (still_current, should_reconnect_pull) = {
                     if let Ok(mut state) = inner.lock() {
-                        state.sse_connected = true;
-                        has_connected_once
-                            && last_disconnect_at.map_or(true, |disconnected_at| {
-                                // 仅当断流之后尚未有过成功 pull 时才补拉，覆盖断流窗口内的远端写入。
-                                state
-                                    .last_pull_at
-                                    .map_or(true, |pulled_at| pulled_at < disconnected_at)
-                            })
+                        if state.sse_generation != my_gen {
+                            (false, false)
+                        } else {
+                            state.sse_connected = true;
+                            let pull = has_connected_once
+                                && last_disconnect_at.map_or(true, |disconnected_at| {
+                                    // 仅当断流之后尚未有过成功 pull 时才补拉，覆盖断流窗口内的远端写入。
+                                    state
+                                        .last_pull_at
+                                        .map_or(true, |pulled_at| pulled_at < disconnected_at)
+                                });
+                            (true, pull)
+                        }
                     } else {
-                        false
+                        (false, false)
                     }
                 };
+                if !still_current {
+                    break;
+                }
                 has_connected_once = true;
                 if should_reconnect_pull {
                     trigger.notify_one();
@@ -1501,7 +1517,11 @@ impl SyncManager {
                 }
 
                 if let Ok(mut state) = inner.lock() {
-                    state.sse_connected = false;
+                    if state.sse_generation == my_gen {
+                        state.sse_connected = false;
+                    } else {
+                        break;
+                    }
                 }
                 last_disconnect_at = Some(Instant::now());
 
@@ -1515,11 +1535,7 @@ impl SyncManager {
             }
 
             if let Ok(mut guard) = inner.lock() {
-                guard.sse_stop_tx = None;
-                guard.sse_connected = false;
-                if replaced_by_server {
-                    guard.sse_replaced_paused = true;
-                }
+                finish_sse_generation_locked(&mut guard, my_gen, replaced_by_server);
             }
         });
     }
@@ -1606,9 +1622,7 @@ where
     let account_id = {
         let mut guard = inner.lock().map_err(|e| e.to_string())?;
         guard.paused_for_dir_switch = true;
-        if let Some(tx) = guard.sse_stop_tx.take() {
-            let _ = tx.send(());
-        }
+        stop_sse_locked(&mut guard);
         guard.config.account_id.clone()
     };
 
@@ -1822,10 +1836,92 @@ fn should_start_sse(
 /// 用于主动退出登录与会话被吊销（`SESSION_REVOKED`）两条路径。
 /// 绝不删除 `.daynote/sync-state.json`，以便重新登录后无缝恢复增量同步。
 /// 调用方负责删除 Keyring 中的 refresh token，并按需设置 `last_error`。
-fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<String> {
+fn stop_sse_locked(guard: &mut RuntimeState) {
+    guard.sse_generation = guard.sse_generation.wrapping_add(1);
     if let Some(tx) = guard.sse_stop_tx.take() {
         let _ = tx.send(());
     }
+    guard.sse_connected = false;
+}
+
+fn start_sse_generation_locked(guard: &mut RuntimeState) -> (u64, oneshot::Receiver<()>) {
+    let (tx, rx) = oneshot::channel();
+    guard.sse_generation = guard.sse_generation.wrapping_add(1);
+    let gen = guard.sse_generation;
+    guard.sse_stop_tx = Some(tx);
+    (gen, rx)
+}
+
+fn finish_sse_generation_locked(
+    guard: &mut RuntimeState,
+    my_gen: u64,
+    replaced_by_server: bool,
+) {
+    if guard.sse_generation == my_gen {
+        guard.sse_stop_tx = None;
+        guard.sse_connected = false;
+        if replaced_by_server {
+            guard.sse_replaced_paused = true;
+        }
+    }
+}
+
+/// Merges cycle warnings into persisted runtime warnings:
+/// - Pull warnings are deduplicated by `(note_id, title)` and retained across subsequent
+///   empty polls until dismissed by the user, directory switch, or logout.
+/// - Push warnings are preserved when `skip_push == true` (typing-period poll) and refreshed
+///   on full push cycles so fixed oversized notes clear automatically.
+fn merge_sync_warnings(
+    existing: &[SyncWarningItem],
+    incoming: Vec<SyncWarningItem>,
+    skip_push: bool,
+) -> Vec<SyncWarningItem> {
+    let mut merged_pull: Vec<SyncWarningItem> = existing
+        .iter()
+        .filter(|w| w.source == SyncWarningSource::Pull)
+        .cloned()
+        .collect();
+    let mut merged_push: Vec<SyncWarningItem> = if skip_push {
+        existing
+            .iter()
+            .filter(|w| w.source == SyncWarningSource::Push)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    for item in incoming {
+        match item.source {
+            SyncWarningSource::Pull => {
+                if let Some(slot) = merged_pull
+                    .iter_mut()
+                    .find(|w| w.note_id == item.note_id && w.title == item.title)
+                {
+                    *slot = item;
+                } else {
+                    merged_pull.push(item);
+                }
+            }
+            SyncWarningSource::Push => {
+                if let Some(slot) = merged_push
+                    .iter_mut()
+                    .find(|w| w.note_id == item.note_id && w.title == item.title)
+                {
+                    *slot = item;
+                } else {
+                    merged_push.push(item);
+                }
+            }
+        }
+    }
+
+    merged_pull.extend(merged_push);
+    merged_pull
+}
+
+fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<String> {
+    stop_sse_locked(guard);
     if let Some(tx) = guard.login_cancel_tx.take() {
         let _ = tx.send(());
     }
@@ -2359,6 +2455,7 @@ mod sse_v2_replaced_tests {
             paused_for_dir_switch: false,
             login_cancel_tx: None,
             sse_stop_tx: None,
+            sse_generation: 0,
             sync_in_flight: false,
             pending_rerun: false,
             sse_connected: false,
@@ -2425,6 +2522,7 @@ mod sse_v2_replaced_tests {
             paused_for_dir_switch: false,
             login_cancel_tx: None,
             sse_stop_tx: None,
+            sse_generation: 0,
             sync_in_flight: false,
             pending_rerun: false,
             sse_connected: false,
@@ -2516,5 +2614,99 @@ mod sse_v2_replaced_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_sse_generation_cleanup_does_not_drop_new_generation_handle() {
+        let mut runtime = make_test_runtime("acct-1");
+
+        // Start generation N
+        let (gen_n, mut rx_n) = start_sse_generation_locked(&mut runtime);
+        runtime.sse_connected = true;
+        assert!(runtime.sse_stop_tx.is_some());
+
+        // Stop generation N (e.g., prepare_directory_switch_core) and immediately start N+1
+        stop_sse_locked(&mut runtime);
+        assert!(rx_n.try_recv().is_ok(), "generation N must receive stop signal");
+        assert!(!runtime.sse_connected);
+
+        let (gen_next, mut rx_next) = start_sse_generation_locked(&mut runtime);
+        assert_ne!(gen_n, gen_next);
+        runtime.sse_connected = true;
+
+        // Delayed exit cleanup of old generation N must NOT touch generation N+1
+        finish_sse_generation_locked(&mut runtime, gen_n, true);
+        assert!(
+            runtime.sse_stop_tx.is_some(),
+            "stale generation N cleanup must not clear generation N+1 sse_stop_tx"
+        );
+        assert!(
+            runtime.sse_connected,
+            "stale generation N cleanup must not clear generation N+1 sse_connected"
+        );
+        assert!(
+            !runtime.sse_replaced_paused,
+            "stale generation N cleanup must not set sse_replaced_paused"
+        );
+        assert!(
+            matches!(rx_next.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)),
+            "generation N+1 stop receiver must remain open and unclosed"
+        );
+
+        // Current generation N+1 cleanup clears its own state properly
+        finish_sse_generation_locked(&mut runtime, gen_next, false);
+        assert!(runtime.sse_stop_tx.is_none());
+        assert!(!runtime.sse_connected);
+    }
+
+    #[test]
+    fn merge_sync_warnings_retains_pull_poison_and_typing_push_warnings() {
+        let pull_warn = SyncWarningItem {
+            id: "w-pull-1".to_string(),
+            note_id: Some("remote-env".to_string()),
+            title: ".env".to_string(),
+            reason: "invalid title".to_string(),
+            source: SyncWarningSource::Pull,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let push_warn = SyncWarningItem {
+            id: "w-push-1".to_string(),
+            note_id: Some("local-big".to_string()),
+            title: "Huge Note".to_string(),
+            reason: "exceeds 256 KiB".to_string(),
+            source: SyncWarningSource::Push,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+
+        // Initial cycle records both Pull and Push warnings
+        let state1 = merge_sync_warnings(&[], vec![pull_warn.clone(), push_warn.clone()], false);
+        assert_eq!(state1.len(), 2);
+
+        // Typing-period poll (skip_push = true, empty incoming) preserves BOTH Pull and Push warnings
+        let state2 = merge_sync_warnings(&state1, vec![], true);
+        assert_eq!(state2.len(), 2);
+        assert!(state2.iter().any(|w| w.title == ".env"));
+        assert!(state2.iter().any(|w| w.title == "Huge Note"));
+
+        // Subsequent empty full poll (skip_push = false, empty incoming):
+        // - Push warning clears (note was fixed or no longer oversized)
+        // - Pull poison warning is RETAINED until user dismisses / dir switch / logout
+        let state3 = merge_sync_warnings(&state2, vec![], false);
+        assert_eq!(state3.len(), 1);
+        assert_eq!(state3[0].title, ".env");
+        assert_eq!(state3[0].source, SyncWarningSource::Pull);
+
+        // Repeated Pull warning for the same note deduplicates rather than duplicating
+        let pull_warn_again = SyncWarningItem {
+            id: "w-pull-2".to_string(),
+            note_id: Some("remote-env".to_string()),
+            title: ".env".to_string(),
+            reason: "invalid title updated".to_string(),
+            source: SyncWarningSource::Pull,
+            created_at: "2026-01-01T00:01:00Z".to_string(),
+        };
+        let state4 = merge_sync_warnings(&state3, vec![pull_warn_again], false);
+        assert_eq!(state4.len(), 1);
+        assert_eq!(state4[0].reason, "invalid title updated");
     }
 }

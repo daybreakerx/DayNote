@@ -362,6 +362,33 @@ fn tab_summary_from_note(note: &Note) -> TabSummary {
     }
 }
 
+fn resolve_group_window_tabs(
+    store: &NoteStore,
+    group: &TabGroupMeta,
+) -> Result<(Note, Vec<TabSummary>), String> {
+    let notes = store.list_notes().map_err(|e| e.to_string())?;
+    let unreadable_ids = store.unreadable_note_ids();
+    let note_map: HashMap<String, Note> = notes
+        .into_iter()
+        .filter(|n| !unreadable_ids.contains(&n.meta.id))
+        .map(|n| (n.meta.id.clone(), n))
+        .collect();
+
+    let mut tabs = Vec::with_capacity(group.note_ids.len());
+    for id in &group.note_ids {
+        if let Some(note) = note_map.get(id) {
+            tabs.push(tab_summary_from_note(note));
+        }
+    }
+    let active_note = note_map
+        .get(&group.active_note_id)
+        .or_else(|| group.note_ids.iter().find_map(|id| note_map.get(id)))
+        .cloned()
+        .ok_or_else(|| format!("tab group {} has no resolvable notes", group.id))?;
+
+    Ok((active_note, tabs))
+}
+
 /// Builds a `WindowTabsPayload` from `NoteStore` and `WindowRegistry` for the given window label.
 pub fn build_window_tabs_payload(
     app: &AppHandle,
@@ -391,28 +418,7 @@ pub fn build_window_tabs_payload(
         }
         WindowHost::Group(group_id) => {
             let group = store.get_tab_group(&group_id).map_err(|e| e.to_string())?;
-            let notes = store.list_notes().map_err(|e| e.to_string())?;
-            let note_map: HashMap<String, Note> = notes
-                .into_iter()
-                .map(|n| (n.meta.id.clone(), n))
-                .collect();
-
-            let mut tabs = Vec::with_capacity(group.note_ids.len());
-            for id in &group.note_ids {
-                if let Some(note) = note_map.get(id) {
-                    tabs.push(tab_summary_from_note(note));
-                }
-            }
-            let active_note = note_map
-                .get(&group.active_note_id)
-                .or_else(|| {
-                    group
-                        .note_ids
-                        .first()
-                        .and_then(|first_id| note_map.get(first_id))
-                })
-                .cloned()
-                .ok_or_else(|| format!("tab group {group_id} has no resolvable notes"))?;
+            let (active_note, tabs) = resolve_group_window_tabs(&store, &group)?;
 
             registry.set_group_members(&group.id, group.note_ids.clone());
 
@@ -779,29 +785,11 @@ pub fn open_group_window(
         registry.remove(&existing_label);
     }
 
-    let (notes, unreadable_ids) = {
+    let (active_note, tabs) = {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        let notes = store.list_notes().map_err(|e| e.to_string())?;
-        let unreadable_ids = store.unreadable_note_ids();
-        (notes, unreadable_ids)
+        resolve_group_window_tabs(&store, group)?
     };
-    let note_map: HashMap<String, Note> = notes
-        .into_iter()
-        .filter(|n| !unreadable_ids.contains(&n.meta.id))
-        .map(|n| (n.meta.id.clone(), n))
-        .collect();
-
-    let mut tabs = Vec::with_capacity(group.note_ids.len());
-    for id in &group.note_ids {
-        if let Some(note) = note_map.get(id) {
-            tabs.push(tab_summary_from_note(note));
-        }
-    }
-    let active_note = note_map
-        .get(&group.active_note_id)
-        .or_else(|| group.note_ids.iter().find_map(|id| note_map.get(id)))
-        .ok_or_else(|| format!("tab group {} has no resolvable notes", group.id))?;
 
     let (host, group_id) = if tabs.len() == 1 && group.note_ids.len() == 1 {
         (WindowHost::Single(active_note.meta.id.clone()), None)
@@ -813,7 +801,7 @@ pub fn open_group_window(
         app,
         host,
         group_id,
-        active_note,
+        &active_note,
         tabs,
         group.x,
         group.y,
@@ -1200,5 +1188,48 @@ mod tests {
             serde_json::to_value(&tab).unwrap(),
             serde_json::json!({ "id": "n1", "title": "计划", "color": "mint" })
         );
+    }
+
+    #[test]
+    fn resolve_group_window_tabs_falls_back_when_first_active_note_is_non_utf8() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-group-gbk-fallback-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NoteStore::new(dir.clone()).unwrap();
+
+        let first = store
+            .create_note(Some(daynote_core::CreateNoteInput {
+                title: Some("first-tab".to_string()),
+                content: Some("first body".to_string()),
+                ..Default::default()
+            }))
+            .unwrap();
+        let second = store
+            .create_note(Some(daynote_core::CreateNoteInput {
+                title: Some("second-tab".to_string()),
+                content: Some("second body".to_string()),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let group = store
+            .merge_into_group(&first.meta.id, &[second.meta.id.clone()], Some(&first.meta.id))
+            .unwrap();
+        assert_eq!(group.note_ids[0], first.meta.id);
+        assert_eq!(group.active_note_id, first.meta.id);
+
+        // Overwrite the first/active tab on disk with invalid UTF-8 (GBK bytes).
+        std::fs::write(dir.join("first-tab.md"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
+        store.sync_directory().unwrap();
+        assert!(store.unreadable_note_ids().contains(&first.meta.id));
+
+        let (active_note, tabs) = resolve_group_window_tabs(&store, &group).unwrap();
+        assert_eq!(active_note.meta.id, second.meta.id);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, second.meta.id);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
