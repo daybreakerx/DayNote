@@ -22,7 +22,10 @@ use crate::platform;
 use self::auth::{
     fetch_feature_flags, fetch_me, logout_session, refresh_session, run_loopback_pkce_login, SubscriptionSummary,
 };
-use self::engine::{run_sync_cycle, validate_target_directory_account, SyncConflictItem, SyncQuota};
+use self::engine::{
+    run_sync_cycle, validate_target_directory_account, SyncConflictItem, SyncQuota,
+    SyncWarningItem, DIRECTORY_SWITCH_ABORTED_ERR,
+};
 use self::errors::CloudGuard;
 use self::keyring_store::{delete_refresh_token, load_refresh_token, save_refresh_token};
 use self::state::{
@@ -116,6 +119,7 @@ pub struct SyncSnapshot {
     pub preflight: SyncPreflightReport,
     pub preflight_dismissed: bool,
     pub conflicts: Vec<SyncConflictItem>,
+    pub warnings: Vec<SyncWarningItem>,
     pub feature_flags: HashMap<String, bool>,
 }
 
@@ -147,6 +151,7 @@ struct RuntimeState {
     last_synced_at: Option<String>,
     last_error: Option<String>,
     conflicts: Vec<SyncConflictItem>,
+    warnings: Vec<SyncWarningItem>,
     paused_for_dir_switch: bool,
     login_cancel_tx: Option<oneshot::Sender<()>>,
     sse_stop_tx: Option<oneshot::Sender<()>>,
@@ -170,6 +175,7 @@ pub struct SyncManager {
     http: reqwest::Client,
     inner: Arc<Mutex<RuntimeState>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    cycle_mutex: Arc<tokio::sync::Mutex<()>>,
     sync_trigger: Arc<Notify>,
     poll_reschedule: Arc<Notify>,
     local_change_notify: Arc<Notify>,
@@ -235,6 +241,7 @@ impl SyncManager {
                 last_synced_at: None,
                 last_error: initial_last_error,
                 conflicts: Vec::new(),
+                warnings: Vec::new(),
                 paused_for_dir_switch: false,
                 login_cancel_tx: None,
                 sse_stop_tx: None,
@@ -252,6 +259,7 @@ impl SyncManager {
                 consecutive_error_count: 0,
             })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            cycle_mutex: Arc::new(tokio::sync::Mutex::new(())),
             sync_trigger: Arc::new(Notify::new()),
             poll_reschedule: Arc::new(Notify::new()),
             local_change_notify: Arc::new(Notify::new()),
@@ -365,6 +373,13 @@ impl SyncManager {
             .lock()
             .map(|g| g.editing_dirty_notes.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn is_paused_for_dir_switch(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.paused_for_dir_switch)
+            .unwrap_or(false)
     }
 
     fn should_auto_sync(&self) -> bool {
@@ -595,6 +610,7 @@ impl SyncManager {
             preflight,
             preflight_dismissed,
             conflicts: guard.conflicts.clone(),
+            warnings: guard.warnings.clone(),
             feature_flags: guard.feature_flags.clone(),
         }
     }
@@ -857,24 +873,25 @@ impl SyncManager {
         Ok(self.snapshot(app))
     }
 
-    /// Pauses sync scheduling and validates that `target_dir` does not belong to another account.
-    pub fn prepare_directory_switch(&self, target_dir: &Path) -> Result<(), String> {
-        let account_id = {
-            let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
-            guard.paused_for_dir_switch = true;
-            if let Some(tx) = guard.sse_stop_tx.take() {
-                let _ = tx.send(());
-            }
-            guard.config.account_id.clone()
-        };
-
-        if let Err(err) = validate_target_directory_account(target_dir, account_id.as_deref()) {
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.paused_for_dir_switch = false;
-            }
-            return Err(err);
-        }
-        Ok(())
+    /// Pauses sync scheduling, validates that `target_dir` does not belong to another account,
+    /// and waits (bounded by 5s) for any in-flight sync cycle to finish before directory migration.
+    pub async fn prepare_directory_switch_async(
+        &self,
+        app: &AppHandle,
+        target_dir: &Path,
+    ) -> Result<(), String> {
+        prepare_directory_switch_core(
+            &self.inner,
+            &self.cycle_mutex,
+            target_dir,
+            Duration::from_secs(5),
+            || {
+                if self.should_auto_sync() {
+                    self.ensure_sse_running(app.clone());
+                }
+            },
+        )
+        .await
     }
 
     pub fn finish_directory_switch(&self, app: &AppHandle, succeeded: bool) {
@@ -884,14 +901,17 @@ impl SyncManager {
                 guard.sse_replaced_paused = false;
                 if succeeded {
                     guard.conflicts.clear();
+                    guard.warnings.clear();
                     guard.consecutive_error_count = 0;
                 }
             }
         }
         self.emit_changed(app);
-        if succeeded && self.should_auto_sync() {
+        if self.should_auto_sync() {
             self.ensure_sse_running(app.clone());
-            self.sync_trigger.notify_one();
+            if succeeded {
+                self.sync_trigger.notify_one();
+            }
         }
     }
 
@@ -993,6 +1013,10 @@ impl SyncManager {
         app: &AppHandle,
         skip_push: bool,
     ) -> Result<engine::SyncCycleOutcome, String> {
+        let _cycle_guard = self.cycle_mutex.lock().await;
+        if self.is_paused_for_dir_switch() {
+            return Err(DIRECTORY_SWITCH_ABORTED_ERR.to_string());
+        }
         let (origin, account_id, device_id, access_token) =
             self.ensure_valid_access_token().await?;
 
@@ -1096,6 +1120,28 @@ impl SyncManager {
             }
         }
 
+        // L0-2: Single-shot followup pull (skip_push = true) when push cursor advancement
+        // was blocked by concurrent writes or a legacy server omitting `prevCursor`.
+        if let Ok(ref mut outcome) = result {
+            if outcome.needs_followup_pull && !skip_push {
+                match self.run_sync_attempt(app, true).await {
+                    Ok(followup) => {
+                        outcome.quota = followup.quota;
+                        outcome.new_conflicts.extend(followup.new_conflicts);
+                        outcome.warnings.extend(followup.warnings);
+                        outcome.deferred_dirty_pull =
+                            outcome.deferred_dirty_pull || followup.deferred_dirty_pull;
+                        outcome.latest_cursor =
+                            outcome.latest_cursor.max(followup.latest_cursor);
+                        outcome.needs_followup_pull = false;
+                    }
+                    Err(err) => {
+                        result = Err(err);
+                    }
+                }
+            }
+        }
+
         let (err_to_return, should_rerun, should_reschedule_error_poll) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             guard.sync_in_flight = false;
@@ -1106,6 +1152,7 @@ impl SyncManager {
                     if !outcome.new_conflicts.is_empty() {
                         guard.conflicts.extend(outcome.new_conflicts);
                     }
+                    guard.warnings = outcome.warnings;
                     guard.last_known_cursor = guard.last_known_cursor.max(outcome.latest_cursor);
                     if outcome.deferred_dirty_pull {
                         guard.pending_deferred_pull = true;
@@ -1130,6 +1177,14 @@ impl SyncManager {
                         guard.config.dismissed_alert_key = None;
                         let _ = guard.config.save(&self.config_dir);
                     }
+                    None
+                }
+                Err(err) if err == DIRECTORY_SWITCH_ABORTED_ERR => {
+                    guard.status = if guard.config.sync_enabled {
+                        SyncStatusKind::Idle
+                    } else {
+                        SyncStatusKind::Paused
+                    };
                     None
                 }
                 Err(err) => {
@@ -1538,6 +1593,49 @@ fn current_notes_dir(app: &AppHandle) -> Option<PathBuf> {
     Some(store.notes_dir().to_path_buf())
 }
 
+async fn prepare_directory_switch_core<F>(
+    inner: &Mutex<RuntimeState>,
+    cycle_mutex: &tokio::sync::Mutex<()>,
+    target_dir: &Path,
+    wait_timeout: Duration,
+    on_restore_sse: F,
+) -> Result<(), String>
+where
+    F: FnOnce(),
+{
+    let account_id = {
+        let mut guard = inner.lock().map_err(|e| e.to_string())?;
+        guard.paused_for_dir_switch = true;
+        if let Some(tx) = guard.sse_stop_tx.take() {
+            let _ = tx.send(());
+        }
+        guard.config.account_id.clone()
+    };
+
+    if let Err(err) = validate_target_directory_account(target_dir, account_id.as_deref()) {
+        if let Ok(mut guard) = inner.lock() {
+            guard.paused_for_dir_switch = false;
+        }
+        on_restore_sse();
+        return Err(err);
+    }
+
+    match tokio::time::timeout(wait_timeout, cycle_mutex.lock()).await {
+        Ok(_cycle_guard) => Ok(()),
+        Err(_) => {
+            if let Ok(mut guard) = inner.lock() {
+                guard.paused_for_dir_switch = false;
+            }
+            on_restore_sse();
+            Err(crate::i18n::pick(
+                "等待云同步结束超时，请稍后重试切换目录",
+                "Timed out waiting for cloud sync to finish. Please try switching folders again.",
+            )
+            .to_string())
+        }
+    }
+}
+
 /// 手动触发同步 / 刷新权益的前置门槛：
 /// 只要已登录且未处于切目录暂停，即便本地缓存状态为 `ExpiredReadonly`、不可写或已暂停，
 /// 仍必须放行，确保无条件发起 `GET /v1/me`（触发云端支付宝即刻收惰性对账）并按最新权益恢复同步。
@@ -1750,6 +1848,7 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.created_at = None;
     guard.last_synced_at = None;
     guard.conflicts.clear();
+    guard.warnings.clear();
     guard.sse_connected = false;
     guard.sse_replaced_paused = false;
     guard.pending_rerun = false;
@@ -2256,6 +2355,7 @@ mod sse_v2_replaced_tests {
             last_synced_at: None,
             last_error: None,
             conflicts: Vec::new(),
+            warnings: Vec::new(),
             paused_for_dir_switch: false,
             login_cancel_tx: None,
             sse_stop_tx: None,
@@ -2297,6 +2397,122 @@ mod sse_v2_replaced_tests {
         assert_eq!(
             reloaded_after_dismiss.dismissed_alert_key.as_deref(),
             Some("auth_expired:test")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_test_runtime(account_id: &str) -> RuntimeState {
+        RuntimeState {
+            config: PersistedAccountConfig {
+                account_id: Some(account_id.to_string()),
+                sync_enabled: true,
+                ..Default::default()
+            },
+            status: SyncStatusKind::Synced,
+            access_token: None,
+            access_expires_at: None,
+            subscription: None,
+            quota: None,
+            mcp_enabled: false,
+            feature_flags: HashMap::new(),
+            avatar_url: None,
+            created_at: None,
+            last_synced_at: None,
+            last_error: None,
+            conflicts: Vec::new(),
+            warnings: Vec::new(),
+            paused_for_dir_switch: false,
+            login_cancel_tx: None,
+            sse_stop_tx: None,
+            sync_in_flight: false,
+            pending_rerun: false,
+            sse_connected: false,
+            sse_replaced_paused: false,
+            last_local_edit_at: None,
+            last_pull_at: None,
+            last_known_cursor: 0,
+            editing_dirty_notes: HashSet::new(),
+            window_dirty_notes: HashMap::new(),
+            pending_deferred_pull: false,
+            has_unsynced_local_changes: false,
+            consecutive_error_count: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_directory_switch_waits_for_inflight_cycle_and_recovers_sse_on_timeout() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-dir-switch-race-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let inner = Arc::new(Mutex::new(make_test_runtime("acct-1")));
+        let cycle_mutex = Arc::new(tokio::sync::Mutex::new(()));
+
+        // Case 1: Slow sync finishes within timeout -> switch waits cleanly and succeeds
+        let guard = cycle_mutex.clone().lock_owned().await;
+        let release_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            drop(guard);
+        });
+        let sse_restored = Arc::new(AtomicBool::new(false));
+        let sse_flag = Arc::clone(&sse_restored);
+        let res = prepare_directory_switch_core(
+            &inner,
+            &cycle_mutex,
+            &dir,
+            Duration::from_millis(500),
+            move || sse_flag.store(true, Ordering::SeqCst),
+        )
+        .await;
+        release_task.await.unwrap();
+        assert!(res.is_ok());
+        assert!(inner.lock().unwrap().paused_for_dir_switch);
+        assert!(!sse_restored.load(Ordering::SeqCst));
+
+        // Reset flag for Case 2
+        inner.lock().unwrap().paused_for_dir_switch = false;
+
+        // Case 2: Slow sync exceeds timeout -> returns Err, clears pause, restores SSE
+        let _stuck_guard = cycle_mutex.clone().lock_owned().await;
+        let sse_restored_timeout = Arc::new(AtomicBool::new(false));
+        let sse_flag2 = Arc::clone(&sse_restored_timeout);
+        let res_timeout = prepare_directory_switch_core(
+            &inner,
+            &cycle_mutex,
+            &dir,
+            Duration::from_millis(60),
+            move || sse_flag2.store(true, Ordering::SeqCst),
+        )
+        .await;
+        assert!(res_timeout.is_err());
+        assert!(!inner.lock().unwrap().paused_for_dir_switch);
+        assert!(
+            sse_restored_timeout.load(Ordering::SeqCst),
+            "SSE must be restored after directory-switch timeout"
+        );
+        drop(_stuck_guard);
+
+        // Case 3: Cross-account target directory -> returns Err, clears pause, restores SSE
+        let foreign_state = SyncStateFile::new("acct-other".to_string(), "dev-2".to_string());
+        foreign_state.save(&dir).unwrap();
+        let sse_restored_foreign = Arc::new(AtomicBool::new(false));
+        let sse_flag3 = Arc::clone(&sse_restored_foreign);
+        let res_foreign = prepare_directory_switch_core(
+            &inner,
+            &cycle_mutex,
+            &dir,
+            Duration::from_millis(200),
+            move || sse_flag3.store(true, Ordering::SeqCst),
+        )
+        .await;
+        assert!(res_foreign.is_err());
+        assert!(!inner.lock().unwrap().paused_for_dir_switch);
+        assert!(
+            sse_restored_foreign.load(Ordering::SeqCst),
+            "SSE must be restored after cross-account rejection"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -307,6 +307,7 @@ pub fn run() {
             commands::change_notes_directory,
             commands::reset_notes_directory,
             commands::open_notes_directory,
+            commands::get_unreadable_files,
             commands::set_autostart_enabled,
             commands::open_system_startup_settings,
             commands::get_markdown_file_assoc_status,

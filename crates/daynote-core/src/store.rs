@@ -2,10 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::CoreError;
@@ -35,6 +37,14 @@ Click any line to reveal raw **Obsidian-style** Markdown syntax; move the cursor
 - [ ] Right-click the system tray icon to open Settings, change the storage folder, or customize shortcuts\n\n\
 > Press `Ctrl+Alt+N` anytime to create a new note.\n";
 
+/// A Markdown file in the notes directory that could not be decoded as valid UTF-8.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadableFile {
+    pub file_name: String,
+    pub reason: String,
+}
+
 /// Result of reconciling `.daynote/meta.json` with the Markdown files on disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -46,6 +56,10 @@ pub struct SyncReport {
     pub removed: Vec<String>,
     /// Note ids whose Markdown content changed on disk.
     pub content_changed: Vec<String>,
+    /// Markdown files skipped during scan due to invalid UTF-8 encoding.
+    pub unreadable_files: Vec<UnreadableFile>,
+    /// Tracked note ids whose backing Markdown file is currently unreadable (non-UTF-8).
+    pub unreadable_note_ids: HashSet<String>,
 }
 
 impl SyncReport {
@@ -55,6 +69,12 @@ impl SyncReport {
             && self.removed.is_empty()
             && self.content_changed.is_empty()
     }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ScanDiagnostics {
+    unreadable_files: Vec<UnreadableFile>,
+    unreadable_note_ids: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,18 +90,36 @@ struct DiskFile {
 #[derive(Debug, Clone)]
 pub struct NoteStore {
     notes_dir: PathBuf,
+    diagnostics: Arc<Mutex<ScanDiagnostics>>,
 }
 
 impl NoteStore {
     pub fn new(notes_dir: PathBuf) -> Result<Self, CoreError> {
         fs::create_dir_all(&notes_dir)?;
-        let store = Self { notes_dir };
+        let store = Self {
+            notes_dir,
+            diagnostics: Arc::new(Mutex::new(ScanDiagnostics::default())),
+        };
         store.sync_directory()?;
         Ok(store)
     }
 
     pub fn notes_dir(&self) -> &Path {
         &self.notes_dir
+    }
+
+    pub fn unreadable_files(&self) -> Vec<UnreadableFile> {
+        self.diagnostics
+            .lock()
+            .map(|d| d.unreadable_files.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn unreadable_note_ids(&self) -> HashSet<String> {
+        self.diagnostics
+            .lock()
+            .map(|d| d.unreadable_note_ids.clone())
+            .unwrap_or_default()
     }
 
     fn meta_store(&self) -> MetaStore {
@@ -104,9 +142,10 @@ impl NoteStore {
         Ok(self.load_document()?.notes)
     }
 
-    fn scan_disk(&self) -> Result<Vec<DiskFile>, CoreError> {
+    fn scan_disk(&self) -> Result<(Vec<DiskFile>, Vec<UnreadableFile>), CoreError> {
         fs::create_dir_all(&self.notes_dir)?;
         let mut files = Vec::new();
+        let mut unreadable = Vec::new();
         for entry in fs::read_dir(&self.notes_dir)? {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -130,8 +169,16 @@ impl NoteStore {
             if !path.is_file() {
                 continue;
             }
-            let Some(raw_content) = read_string_for_scan(&path)? else {
-                continue;
+            let raw_content = match read_string_for_scan(&path)? {
+                ScanReadResult::Content(content) => content,
+                ScanReadResult::NotFound => continue,
+                ScanReadResult::InvalidUtf8(reason) => {
+                    unreadable.push(UnreadableFile {
+                        file_name: file_name.to_string(),
+                        reason,
+                    });
+                    continue;
+                }
             };
             let file_id = read_file_id(&path);
             let content_hash = content_hash(&raw_content);
@@ -145,7 +192,8 @@ impl NoteStore {
             });
         }
         files.sort_by(|a, b| a.file_name.cmp(&b.file_name));
-        Ok(files)
+        unreadable.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+        Ok((files, unreadable))
     }
 
     /// Scans top-level `*.md` files and reconciles them with `.daynote/meta.json`.
@@ -155,7 +203,7 @@ impl NoteStore {
     /// 2. remaining orphans vs untracked files by OS `file_id`;
     /// 3. remaining orphans vs untracked files by unique non-empty `content_hash`;
     /// 4. untracked files become legacy-migrated notes or brand-new plain notes;
-    /// 5. unmatched orphan records are removed.
+    /// 5. unmatched orphan records are removed (preserving tracked non-UTF-8 files).
     pub fn sync_directory(&self) -> Result<SyncReport, CoreError> {
         fs::create_dir_all(&self.notes_dir)?;
         let meta_store = self.meta_store();
@@ -170,13 +218,30 @@ impl NoteStore {
             }
         }
 
-        let disk_files = self.scan_disk()?;
-        let mut report = SyncReport::default();
+        let (disk_files, unreadable_files) = self.scan_disk()?;
+        let mut report = SyncReport {
+            unreadable_files,
+            ..Default::default()
+        };
         let mut disk_matched = vec![false; disk_files.len()];
         let mut record_matched = vec![false; records.len()];
 
+        // 0. Preserve tracked records whose backing file is currently unreadable (non-UTF-8).
+        for (rec_idx, record) in records.iter().enumerate() {
+            let is_unreadable = report.unreadable_files.iter().any(|u| {
+                u.file_name == record.file_name || name_conflicts(&u.file_name, &record.file_name)
+            });
+            if is_unreadable {
+                record_matched[rec_idx] = true;
+                report.unreadable_note_ids.insert(record.meta.id.clone());
+            }
+        }
+
         // 1. Exact file_name matches.
         for (rec_idx, record) in records.iter_mut().enumerate() {
+            if record_matched[rec_idx] {
+                continue;
+            }
             let mut found_disk = None;
             for (disk_idx, disk) in disk_files.iter().enumerate() {
                 if !disk_matched[disk_idx] && disk.file_name == record.file_name {
@@ -382,6 +447,10 @@ impl NoteStore {
                 groups,
             })?;
         }
+        if let Ok(mut diag) = self.diagnostics.lock() {
+            diag.unreadable_files = report.unreadable_files.clone();
+            diag.unreadable_note_ids = report.unreadable_note_ids.clone();
+        }
         Ok(report)
     }
 
@@ -488,6 +557,38 @@ impl NoteStore {
         }
         notes.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
         Ok(notes)
+    }
+
+    /// Strict variant of `list_notes` for cloud sync:
+    /// - Known non-UTF-8 files are skipped and reported in the returned `HashSet<String>`.
+    /// - Any other read failure (such as a Windows sharing lock) aborts with `Err` so sync
+    ///   never mistakes an unreadable file for a deleted note.
+    pub fn list_notes_strict(&self) -> Result<(Vec<Note>, HashSet<String>), CoreError> {
+        let report = self.sync_directory()?;
+        let mut unreadable_ids = report.unreadable_note_ids;
+        let records = self.load_document()?.notes;
+        let mut notes = Vec::with_capacity(records.len());
+        for record in records {
+            if unreadable_ids.contains(&record.meta.id) {
+                continue;
+            }
+            let path = self.notes_dir.join(&record.file_name);
+            match read_string_for_scan(&path)? {
+                ScanReadResult::Content(content) => {
+                    notes.push(Note {
+                        meta: record.meta,
+                        content,
+                    });
+                }
+                ScanReadResult::NotFound => continue,
+                ScanReadResult::InvalidUtf8(_) => {
+                    unreadable_ids.insert(record.meta.id);
+                    continue;
+                }
+            }
+        }
+        notes.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
+        Ok((notes, unreadable_ids))
     }
 
     pub fn get_note(&self, id: &str) -> Result<Note, CoreError> {
@@ -1931,19 +2032,30 @@ fn is_transient_lock_error(err: &std::io::Error) -> bool {
     false
 }
 
+enum ScanReadResult {
+    Content(String),
+    NotFound,
+    InvalidUtf8(String),
+}
+
 /// Reads a Markdown file during `scan_disk`.
 ///
-/// - `NotFound` returns `Ok(None)` so a concurrently deleted file is safely skipped.
+/// - `NotFound` returns `Ok(ScanReadResult::NotFound)` so a concurrently deleted file is safely skipped.
+/// - `InvalidData` (non-UTF-8) returns `Ok(ScanReadResult::InvalidUtf8(_))` so scanning continues
+///   while preserving any tracked record in `.daynote/meta.json`.
 /// - Transient sharing/permission locks are retried up to 3 times with short backoff.
 /// - Any persistent read error returns `Err` to abort `sync_directory` without dropping
 ///   records from `.daynote/meta.json`.
-fn read_string_for_scan(path: &Path) -> Result<Option<String>, CoreError> {
+fn read_string_for_scan(path: &Path) -> Result<ScanReadResult, CoreError> {
     const BACKOFF_MS: [u64; 3] = [30, 80, 150];
     let mut attempt = 0usize;
     loop {
         match fs::read_to_string(path) {
-            Ok(content) => return Ok(Some(content)),
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Ok(content) => return Ok(ScanReadResult::Content(content)),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(ScanReadResult::NotFound),
+            Err(err) if err.kind() == ErrorKind::InvalidData => {
+                return Ok(ScanReadResult::InvalidUtf8(err.to_string()));
+            }
             Err(err) if is_transient_lock_error(&err) && attempt < BACKOFF_MS.len() => {
                 thread::sleep(Duration::from_millis(BACKOFF_MS[attempt]));
                 attempt += 1;
@@ -1955,8 +2067,12 @@ fn read_string_for_scan(path: &Path) -> Result<Option<String>, CoreError> {
 
 fn read_note_file(path: &Path, id: &str) -> Result<String, CoreError> {
     match read_string_for_scan(path)? {
-        Some(content) => Ok(content),
-        None => Err(CoreError::NotFound(id.to_string())),
+        ScanReadResult::Content(content) => Ok(content),
+        ScanReadResult::NotFound => Err(CoreError::NotFound(id.to_string())),
+        ScanReadResult::InvalidUtf8(reason) => Err(CoreError::Io(std::io::Error::new(
+            ErrorKind::InvalidData,
+            reason,
+        ))),
     }
 }
 

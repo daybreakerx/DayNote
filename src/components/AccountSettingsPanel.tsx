@@ -934,6 +934,32 @@ export function AccountSettingsPanel({
             </div>
           )}
 
+          {sync.warnings && sync.warnings.length > 0 && (
+            <div
+              className="rounded-lg border px-2.5 py-2 text-[11.5px]"
+              style={{
+                backgroundColor: "rgba(232, 132, 78, 0.10)",
+                borderColor: "rgba(232, 132, 78, 0.30)",
+                color: "#8A4A24",
+              }}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {t("account.warningsSummary", { count: sync.warnings.length })}
+                </span>
+              </div>
+              <div className="mt-1 space-y-1 text-[11px]">
+                {sync.warnings.slice(0, 5).map((item) => (
+                  <div key={item.id} className="leading-snug">
+                    <span className="font-mono font-medium">{item.title}</span>
+                    <span className="opacity-85"> — {item.reason}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {(actionError || sync.lastError) && (
             <div
               className="rounded-lg border px-2.5 py-1.5 text-[11px]"

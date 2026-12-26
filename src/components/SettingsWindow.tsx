@@ -60,6 +60,7 @@ import {
   type SettingsSnapshot,
   type ShortcutAction,
   type ShortcutRegistrationStatus,
+  type UnreadableFile,
 } from "../types/settings";
 import { AppIcon } from "./AppIcon";
 import { Tooltip } from "./Tooltip";
@@ -354,6 +355,7 @@ export function SettingsWindow() {
     null
   );
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
+  const [unreadableFiles, setUnreadableFiles] = useState<UnreadableFile[]>([]);
 
   const mountedRef = useRef(true);
   const settingsRef = useRef<SettingsSnapshot | null>(null);
@@ -539,11 +541,40 @@ export function SettingsWindow() {
       )
     );
 
+    if (typeof settingsBridge.getUnreadableFiles === "function") {
+      fireAndForget(
+        Promise.resolve(settingsBridge.getUnreadableFiles()).then((files) => {
+          if (active && Array.isArray(files)) {
+            setUnreadableFiles(files);
+          }
+        })
+      );
+    }
+
     return () => {
       active = false;
       unlisten?.();
     };
   }, [updateSettings]);
+
+  // Refresh unreadable-file diagnostics whenever the notes directory changes.
+  const currentNotesDir = settings?.notesDir ?? null;
+  useEffect(() => {
+    if (!currentNotesDir || typeof settingsBridge.getUnreadableFiles !== "function") {
+      return;
+    }
+    let active = true;
+    fireAndForget(
+      Promise.resolve(settingsBridge.getUnreadableFiles()).then((files) => {
+        if (active && Array.isArray(files)) {
+          setUnreadableFiles(files);
+        }
+      })
+    );
+    return () => {
+      active = false;
+    };
+  }, [currentNotesDir]);
 
   // Escape closes the settings window only when not recording a shortcut.
   useEffect(() => {
@@ -1209,6 +1240,45 @@ export function SettingsWindow() {
                           {t("common.resetDefault")}
                         </button>
                       </div>
+
+                      {unreadableFiles.length > 0 && (
+                        <div
+                          className="rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed"
+                          style={{
+                            backgroundColor: "rgba(232, 132, 78, 0.10)",
+                            borderColor: "rgba(232, 132, 78, 0.30)",
+                            color: "#8A4A24",
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="flex items-center gap-1.5 font-semibold">
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                {t("settings.general.unreadableTitle", {
+                                  count: unreadableFiles.length,
+                                })}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              className={`${SECONDARY_BUTTON_CLASS} h-6 shrink-0 px-2 text-[11px]`}
+                              onClick={() => void handleOpenNotesDirectory()}
+                            >
+                              {t("settings.general.openFolder")}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-[11px]">
+                            {t("settings.general.unreadableDesc")}
+                          </p>
+                          <div className="mt-1 space-y-0.5 font-mono text-[11px]">
+                            {unreadableFiles.slice(0, 5).map((item) => (
+                              <div key={item.fileName} className="truncate">
+                                • {item.fileName}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {pendingDirChange && (
                         <div

@@ -48,6 +48,7 @@ let mockSyncState: SyncSnapshot = {
   },
   preflightDismissed: false,
   conflicts: [],
+  warnings: [],
   featureFlags: {},
 };
 
@@ -158,6 +159,7 @@ export const syncBridge = {
       lastSyncedAt: null,
       lastError: null,
       conflicts: [],
+      warnings: [],
     };
     emitMockSync();
     return { ...mockSyncState };

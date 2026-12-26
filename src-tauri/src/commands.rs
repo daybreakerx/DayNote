@@ -1237,13 +1237,14 @@ fn switch_notes_directory(
 ) -> Result<SettingsSnapshot, String> {
     let manager = app.state::<SettingsManager>();
     if manager.env_override_dir().is_some() {
-        return Err(
-            "当前受环境变量 DAYNOTE_DIR 覆盖，请取消环境变量后再切换存储目录".to_string(),
-        );
-    }
-
-    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
-        sync.prepare_directory_switch(&target)?;
+        if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+            sync.finish_directory_switch(app, false);
+        }
+        return Err(crate::i18n::pick(
+            "当前受环境变量 DAYNOTE_DIR 覆盖，请取消环境变量后再切换存储目录",
+            "The notes folder is currently overridden by the DAYNOTE_DIR environment variable. Unset it before switching folders.",
+        )
+        .to_string());
     }
 
     // Flush and fully close old windows BEFORE migrating files or swapping store so
@@ -1252,7 +1253,15 @@ fn switch_notes_directory(
 
     let new_store = {
         let state = app.state::<AppState>();
-        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let store = match state.store.lock() {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                    sync.finish_directory_switch(app, false);
+                }
+                return Err(e.to_string());
+            }
+        };
         match store.migrate_to_dir(target, mode) {
             Ok(s) => s,
             Err(e) => {
@@ -1268,12 +1277,25 @@ fn switch_notes_directory(
 
     {
         let state = app.state::<AppState>();
-        let mut store = state.store.lock().map_err(|e| e.to_string())?;
+        let mut store = match state.store.lock() {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                    sync.finish_directory_switch(app, false);
+                }
+                return Err(e.to_string());
+            }
+        };
         *store = new_store;
     }
 
     let persisted_setting = setting_value.map(|_| new_dir.to_string_lossy().to_string());
-    manager.set_notes_dir_setting(persisted_setting)?;
+    if let Err(e) = manager.set_notes_dir_setting(persisted_setting) {
+        if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+            sync.finish_directory_switch(app, true);
+        }
+        return Err(e);
+    }
 
     if let Some(watcher) = app.try_state::<NotesWatcher>() {
         watcher.rewatch(new_dir);
@@ -1282,10 +1304,25 @@ fn switch_notes_directory(
 
     {
         let state = app.state::<AppState>();
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        let _ = store.ensure_welcome_note_with_locale(crate::i18n::is_en()).map_err(|e| e.to_string())?;
+        let store = state.store.lock().map_err(|e| {
+            if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                sync.finish_directory_switch(app, true);
+            }
+            e.to_string()
+        })?;
+        if let Err(e) = store.ensure_welcome_note_with_locale(crate::i18n::is_en()) {
+            if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                sync.finish_directory_switch(app, true);
+            }
+            return Err(e.to_string());
+        }
     }
-    restore_visible_windows(app)?;
+    if let Err(e) = restore_visible_windows(app) {
+        if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+            sync.finish_directory_switch(app, true);
+        }
+        return Err(e);
+    }
     watcher::mark_internal_write(app);
 
     let snapshot = manager.snapshot(app);
@@ -1305,19 +1342,34 @@ pub async fn change_notes_directory(
 ) -> Result<SettingsSnapshot, String> {
     let trimmed = target_dir.trim().to_string();
     if trimmed.is_empty() {
-        return Err("目标目录不能为空".to_string());
+        return Err(crate::i18n::pick("目标目录不能为空", "Target folder cannot be empty").to_string());
+    }
+    if app.state::<SettingsManager>().env_override_dir().is_some() {
+        return Err(crate::i18n::pick(
+            "当前受环境变量 DAYNOTE_DIR 覆盖，请取消环境变量后再切换存储目录",
+            "The notes folder is currently overridden by the DAYNOTE_DIR environment variable. Unset it before switching folders.",
+        )
+        .to_string());
+    }
+    let target_path = PathBuf::from(&trimmed);
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.prepare_directory_switch_async(&app, &target_path)
+            .await?;
     }
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        switch_notes_directory(
-            &app_handle,
-            PathBuf::from(&trimmed),
-            Some(trimmed),
-            mode,
-        )
+    match tauri::async_runtime::spawn_blocking(move || {
+        switch_notes_directory(&app_handle, target_path, Some(trimmed), mode)
     })
     .await
-    .map_err(|e| e.to_string())?
+    {
+        Ok(res) => res,
+        Err(e) => {
+            if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                sync.finish_directory_switch(&app, false);
+            }
+            Err(e.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -1325,16 +1377,35 @@ pub async fn reset_notes_directory(
     app: AppHandle,
     mode: DirectorySwitchMode,
 ) -> Result<SettingsSnapshot, String> {
+    if app.state::<SettingsManager>().env_override_dir().is_some() {
+        return Err(crate::i18n::pick(
+            "当前受环境变量 DAYNOTE_DIR 覆盖，请取消环境变量后再切换存储目录",
+            "The notes folder is currently overridden by the DAYNOTE_DIR environment variable. Unset it before switching folders.",
+        )
+        .to_string());
+    }
+    let default_dir = app
+        .state::<SettingsManager>()
+        .default_notes_dir()
+        .to_path_buf();
+    if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+        sync.prepare_directory_switch_async(&app, &default_dir)
+            .await?;
+    }
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let default_dir = app_handle
-            .state::<SettingsManager>()
-            .default_notes_dir()
-            .to_path_buf();
+    match tauri::async_runtime::spawn_blocking(move || {
         switch_notes_directory(&app_handle, default_dir, None, mode)
     })
     .await
-    .map_err(|e| e.to_string())?
+    {
+        Ok(res) => res,
+        Err(e) => {
+            if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                sync.finish_directory_switch(&app, false);
+            }
+            Err(e.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -1345,6 +1416,15 @@ pub async fn open_notes_directory(app: AppHandle) -> Result<(), String> {
         store.notes_dir().to_path_buf()
     };
     platform::open_path(&path)
+}
+
+#[tauri::command]
+pub async fn get_unreadable_files(
+    app: AppHandle,
+) -> Result<Vec<daynote_core::UnreadableFile>, String> {
+    let state = app.state::<AppState>();
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(store.unreadable_files())
 }
 
 #[tauri::command]

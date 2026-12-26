@@ -2281,3 +2281,82 @@ fn ensure_welcome_note_with_english_locale_and_custom_default_prefix() {
         .unwrap();
     assert_eq!(created.meta.title, "New Note 1");
 }
+
+#[test]
+fn non_utf8_markdown_does_not_block_startup_and_preserves_tracked_record() {
+    let dir = tempdir().unwrap();
+
+    // 1. Untracked GBK file + valid UTF-8 file before first startup
+    fs::write(dir.path().join("gbk-untracked.md"), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
+    fs::write(dir.path().join("valid-note.md"), "# Hello UTF-8\n").unwrap();
+
+    let store = NoteStore::new(dir.path().to_path_buf()).unwrap();
+    let cloned = store.clone();
+
+    let notes = store.list_notes().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].meta.title, "valid-note");
+
+    let unreadable = cloned.unreadable_files();
+    assert_eq!(unreadable.len(), 1);
+    assert_eq!(unreadable[0].file_name, "gbk-untracked.md");
+    assert!(cloned.unreadable_note_ids().is_empty());
+
+    // 2. Previously tracked & visible note gets overwritten externally with GBK bytes
+    let tracked = store
+        .create_note(Some(CreateNoteInput {
+            title: Some("tracked-note".into()),
+            content: Some("initial utf8".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    assert!(tracked.meta.visible);
+    fs::write(dir.path().join("tracked-note.md"), [0xB1, 0xE0, 0xC2, 0xEB]).unwrap();
+
+    // Re-opening store (startup) must succeed without dropping the tracked record from meta.json
+    let reopened = NoteStore::new(dir.path().to_path_buf()).unwrap();
+    assert!(reopened.unreadable_note_ids().contains(&tracked.meta.id));
+    assert_eq!(reopened.unreadable_files().len(), 2);
+
+    let records = load_records(dir.path());
+    assert!(
+        records.iter().any(|r| r.meta.id == tracked.meta.id),
+        "tracked non-UTF-8 note record must be preserved in meta.json"
+    );
+
+    // list_notes_strict returns only readable notes and reports the tracked GBK note id
+    let (strict_notes, strict_unreadable_ids) = reopened.list_notes_strict().unwrap();
+    assert_eq!(strict_notes.len(), 1);
+    assert_eq!(strict_notes[0].meta.title, "valid-note");
+    assert!(strict_unreadable_ids.contains(&tracked.meta.id));
+}
+
+#[cfg(windows)]
+#[test]
+fn list_notes_strict_returns_err_on_windows_sharing_lock() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempdir().unwrap();
+    let store = NoteStore::new(dir.path().to_path_buf()).unwrap();
+    store
+        .create_note(Some(CreateNoteInput {
+            title: Some("locked-strict".into()),
+            content: Some("body".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+
+    let md_path = dir.path().join("locked-strict.md");
+    let _exclusive = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&md_path)
+        .unwrap();
+
+    let result = store.list_notes_strict();
+    assert!(
+        result.is_err(),
+        "list_notes_strict must abort with Err on sharing lock instead of skipping"
+    );
+}

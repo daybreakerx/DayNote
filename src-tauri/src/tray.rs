@@ -365,7 +365,16 @@ pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
         .store
         .lock()
         .ok()
-        .and_then(|store| store.list_notes().ok())
+        .and_then(|store| {
+            let notes = store.list_notes().ok()?;
+            let unreadable_ids = store.unreadable_note_ids();
+            Some(
+                notes
+                    .into_iter()
+                    .filter(|note| !unreadable_ids.contains(&note.meta.id))
+                    .collect::<Vec<_>>(),
+            )
+        })
         .unwrap_or_default();
     let shortcuts = app
         .try_state::<SettingsManager>()

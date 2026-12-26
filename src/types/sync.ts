@@ -47,6 +47,14 @@ export interface SyncConflictItem {
   createdAt: string;
 }
 
+export interface SyncWarningItem {
+  id: string;
+  noteId: string | null;
+  title: string;
+  reason: string;
+  createdAt: string;
+}
+
 export interface SyncSnapshot {
   status: SyncStatusKind;
   region: CloudRegion;
@@ -80,6 +88,7 @@ export interface SyncSnapshot {
   preflight: SyncPreflightReport;
   preflightDismissed: boolean;
   conflicts: SyncConflictItem[];
+  warnings?: SyncWarningItem[];
   featureFlags?: Record<string, boolean>;
 }
 

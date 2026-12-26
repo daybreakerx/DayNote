@@ -22,7 +22,7 @@ pub use model::{
     CreateNoteInput, DetachTabOutcome, DirectorySwitchMode, DockEdge, Note, NoteColor, NoteMeta,
     NotePatch, TabGroupMeta, TabGroupPatch,
 };
-pub use store::{validate_title, NoteStore, SyncReport};
+pub use store::{validate_title, NoteStore, SyncReport, UnreadableFile};
 
 #[cfg(test)]
 mod tests;

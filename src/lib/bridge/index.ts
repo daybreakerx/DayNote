@@ -41,6 +41,7 @@ import {
   type TrayNoteStatus,
   type TrayNoteSummary,
   type TraySnapshot,
+  type UnreadableFile,
   type UnreferencedAssetsScan,
 } from "../../types/settings";
 import type { UpdateStatusPayload } from "../../types/updater";
@@ -1170,6 +1171,13 @@ export const settingsBridge = {
     if (isTauriRuntime()) {
       await invoke<void>("open_notes_directory");
     }
+  },
+
+  async getUnreadableFiles(): Promise<UnreadableFile[]> {
+    if (isTauriRuntime()) {
+      return invoke<UnreadableFile[]>("get_unreadable_files");
+    }
+    return [];
   },
 
   async setAutostartEnabled(enabled: boolean): Promise<SettingsSnapshot> {

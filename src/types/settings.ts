@@ -54,6 +54,11 @@ export interface ShortcutCheckResult {
   conflictReason: string | null;
 }
 
+export interface UnreadableFile {
+  fileName: string;
+  reason: string;
+}
+
 export interface UnreferencedAsset {
   fileName: string;
   relPath: string;

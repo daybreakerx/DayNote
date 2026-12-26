@@ -779,13 +779,16 @@ pub fn open_group_window(
         registry.remove(&existing_label);
     }
 
-    let notes = {
+    let (notes, unreadable_ids) = {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
-        store.list_notes().map_err(|e| e.to_string())?
+        let notes = store.list_notes().map_err(|e| e.to_string())?;
+        let unreadable_ids = store.unreadable_note_ids();
+        (notes, unreadable_ids)
     };
     let note_map: HashMap<String, Note> = notes
         .into_iter()
+        .filter(|n| !unreadable_ids.contains(&n.meta.id))
         .map(|n| (n.meta.id.clone(), n))
         .collect();
 
@@ -797,22 +800,19 @@ pub fn open_group_window(
     }
     let active_note = note_map
         .get(&group.active_note_id)
-        .or_else(|| {
-            group
-                .note_ids
-                .first()
-                .and_then(|first_id| note_map.get(first_id))
-        })
+        .or_else(|| group.note_ids.iter().find_map(|id| note_map.get(id)))
         .ok_or_else(|| format!("tab group {} has no resolvable notes", group.id))?;
 
-    if tabs.len() == 1 {
-        return open_note_window(app, active_note, auto_focus_title);
-    }
+    let (host, group_id) = if tabs.len() == 1 && group.note_ids.len() == 1 {
+        (WindowHost::Single(active_note.meta.id.clone()), None)
+    } else {
+        (WindowHost::Group(group.id.clone()), Some(group.id.clone()))
+    };
 
     open_host_window(
         app,
-        WindowHost::Group(group.id.clone()),
-        Some(group.id.clone()),
+        host,
+        group_id,
         active_note,
         tabs,
         group.x,
@@ -828,12 +828,13 @@ pub fn open_group_window(
 
 /// Restores every visible `TabGroupMeta` once and every visible ungrouped `Note` once.
 pub fn restore_visible_windows(app: &AppHandle) -> Result<(), String> {
-    let (groups, notes) = {
+    let (groups, notes, unreadable_ids) = {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let groups = store.list_tab_groups().map_err(|e| e.to_string())?;
         let notes = store.list_notes().map_err(|e| e.to_string())?;
-        (groups, notes)
+        let unreadable_ids = store.unreadable_note_ids();
+        (groups, notes, unreadable_ids)
     };
 
     let mut grouped_note_ids: HashSet<String> = HashSet::new();
@@ -844,13 +845,16 @@ pub fn restore_visible_windows(app: &AppHandle) -> Result<(), String> {
     }
 
     for group in &groups {
-        if group.visible {
+        if group.visible && group.note_ids.iter().any(|id| !unreadable_ids.contains(id)) {
             let _ = open_group_window(app, group, false);
         }
     }
 
     for note in &notes {
-        if note.meta.visible && !grouped_note_ids.contains(&note.meta.id) {
+        if note.meta.visible
+            && !grouped_note_ids.contains(&note.meta.id)
+            && !unreadable_ids.contains(&note.meta.id)
+        {
             let _ = open_note_window(app, note, false);
         }
     }
@@ -1035,13 +1039,18 @@ pub fn close_note_window(app: &AppHandle, id_or_label: &str) {
     close_window_by_label(app, &label);
 }
 
+/// Returns `true` only for sticky note windows (`note-*`), excluding the shared `note-popup` overlay.
+pub(crate) fn is_sticky_note_window_label(label: &str) -> bool {
+    label.starts_with("note-") && label != crate::note_popup::NOTE_POPUP_LABEL
+}
+
 /// Requests graceful close on every note window and blocks the calling (blocking)
 /// thread until all WebViews are flushed and destroyed, before store replacement.
 pub fn close_all_note_windows_and_wait(app: &AppHandle, timeout: Duration) {
     let labels: Vec<String> = app
         .webview_windows()
         .keys()
-        .filter(|label| label.starts_with("note-"))
+        .filter(|label| is_sticky_note_window_label(label))
         .cloned()
         .collect();
     for label in &labels {
@@ -1087,7 +1096,7 @@ pub fn close_all_note_windows(app: &AppHandle) {
     let labels: Vec<String> = app
         .webview_windows()
         .keys()
-        .filter(|label| label.starts_with("note-"))
+        .filter(|label| is_sticky_note_window_label(label))
         .cloned()
         .collect();
     if let Some(registry) = app.try_state::<WindowRegistry>() {
@@ -1165,6 +1174,10 @@ mod tests {
         let label = new_window_label();
         assert!(label.starts_with("note-win-"));
         assert!(label.starts_with("note-"));
+        assert!(is_sticky_note_window_label(&label));
+        assert!(is_sticky_note_window_label("note-abc"));
+        assert!(!is_sticky_note_window_label(crate::note_popup::NOTE_POPUP_LABEL));
+        assert!(!is_sticky_note_window_label("settings"));
     }
 
     #[test]
