@@ -209,10 +209,11 @@ export function DocumentWindow() {
   useEffect(() => {
     if (!snapshot && !loadError) return;
     if (revealedRef.current) return;
-    revealedRef.current = true;
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
+        if (revealedRef.current) return;
+        revealedRef.current = true;
         void documentBridge.revealWindow().catch(() => {});
       });
     });

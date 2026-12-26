@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  MAX_BLOB_URL_CACHE_ENTRIES,
   adaptResolvedImageSrc,
+  clearBlobUrlCache,
   dataUrlToBlobUrl,
+  getBlobUrlCacheSize,
   needsBlobConversion,
 } from "./resolveImageSrc";
 
@@ -92,5 +95,22 @@ describe("adaptResolvedImageSrc", () => {
   it("falls back to the original URL when conversion fails", () => {
     const broken = "data:image/bmp;base64,!!!not-base64!!!";
     expect(adaptResolvedImageSrc(broken)).toBe(broken);
+  });
+
+  it("evicts oldest blob URLs past LRU cap and revokes them on eviction/clear", () => {
+    clearBlobUrlCache();
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL");
+    const total = MAX_BLOB_URL_CACHE_ENTRIES + 5;
+    for (let i = 0; i < total; i += 1) {
+      const url = dataUrlToBlobUrl(`data:image/bmp,%41${i.toString(16).padStart(2, "0")}`);
+      expect(url).toMatch(/^blob:/);
+    }
+    expect(getBlobUrlCacheSize()).toBe(MAX_BLOB_URL_CACHE_ENTRIES);
+    expect(revokeSpy).toHaveBeenCalledTimes(5);
+
+    clearBlobUrlCache();
+    expect(getBlobUrlCacheSize()).toBe(0);
+    expect(revokeSpy).toHaveBeenCalledTimes(total);
+    revokeSpy.mockRestore();
   });
 });

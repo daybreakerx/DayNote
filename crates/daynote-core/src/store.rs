@@ -819,13 +819,47 @@ impl NoteStore {
         }
     }
 
+    /// Loads `.daynote/meta.json` and locates `id` without triggering a full O(N)
+    /// directory scan. Falls back to `sync_directory()` only when the note is missing
+    /// from the index or (when `require_file` is true) its backing `.md` file moved.
+    fn load_document_for_record(
+        &self,
+        id: &str,
+        require_file: bool,
+    ) -> Result<(MetaDocument, usize), CoreError> {
+        let doc = self.load_document()?;
+        if let Ok(pos) = find_record_index(&doc.notes, id) {
+            if !require_file || self.notes_dir.join(&doc.notes[pos].file_name).exists() {
+                return Ok((doc, pos));
+            }
+        }
+        self.sync_directory()?;
+        let doc = self.load_document()?;
+        let pos = find_record_index(&doc.notes, id)?;
+        Ok((doc, pos))
+    }
+
+    /// Loads `.daynote/meta.json` and locates tab group `group_id` without a full
+    /// directory scan unless the group is missing from the index.
+    fn load_document_for_group(
+        &self,
+        group_id: &str,
+    ) -> Result<(MetaDocument, usize), CoreError> {
+        let doc = self.load_document()?;
+        if let Ok(pos) = find_group_index(&doc.groups, group_id) {
+            return Ok((doc, pos));
+        }
+        self.sync_directory()?;
+        let doc = self.load_document()?;
+        let pos = find_group_index(&doc.groups, group_id)?;
+        Ok((doc, pos))
+    }
+
     /// Updates content and/or UI metadata. UI-only changes touch `.daynote/meta.json`
     /// only; the Markdown file is rewritten solely when `patch.content` actually changes.
     pub fn patch_note(&self, id: &str, patch: NotePatch) -> Result<Note, CoreError> {
         validate_note_id(id)?;
-        self.sync_directory()?;
-        let mut doc = self.load_document()?;
-        let pos = find_record_index(&doc.notes, id)?;
+        let (mut doc, pos) = self.load_document_for_record(id, true)?;
         let file_name = doc.notes[pos].file_name.clone();
         let path = self.notes_dir.join(&file_name);
         let mut content = read_note_file(&path, id)?;
@@ -947,9 +981,7 @@ impl NoteStore {
         height: Option<f64>,
     ) -> Result<Note, CoreError> {
         validate_note_id(id)?;
-        self.sync_directory()?;
-        let mut doc = self.load_document()?;
-        let pos = find_record_index(&doc.notes, id)?;
+        let (mut doc, pos) = self.load_document_for_record(id, false)?;
         doc.notes[pos].meta.x = x;
         doc.notes[pos].meta.y = y;
         doc.notes[pos].meta.width = width;
@@ -982,9 +1014,7 @@ impl NoteStore {
         dock_edge: Option<DockEdge>,
     ) -> Result<Note, CoreError> {
         validate_note_id(id)?;
-        self.sync_directory()?;
-        let mut doc = self.load_document()?;
-        let pos = find_record_index(&doc.notes, id)?;
+        let (mut doc, pos) = self.load_document_for_record(id, false)?;
         doc.notes[pos].meta.dock_edge = dock_edge;
         let meta = doc.notes[pos].meta.clone();
         let file_name = doc.notes[pos].file_name.clone();
@@ -1083,16 +1113,22 @@ impl NoteStore {
                 let mut id_remap: HashMap<String, String> = HashMap::new();
                 let mut migrated_sources: Vec<PathBuf> = Vec::new();
                 let mut migrated_records: Vec<NoteRecord> = Vec::new();
+                let asset_renames =
+                    migrate_assets_dir(&self.notes_dir, target_store.notes_dir())?;
 
                 for source in &source_doc.notes {
                     let source_path = self.notes_dir.join(&source.file_name);
                     if !source_path.is_file() {
                         continue;
                     }
-                    let bytes = fs::read(&source_path)?;
-                    let content_text = String::from_utf8(bytes.clone()).map_err(|err| {
+                    let raw_bytes = fs::read(&source_path)?;
+                    let mut content_text = String::from_utf8(raw_bytes).map_err(|err| {
                         CoreError::Io(std::io::Error::new(ErrorKind::InvalidData, err))
                     })?;
+                    if !asset_renames.is_empty() {
+                        content_text = rewrite_migrated_asset_refs(&content_text, &asset_renames);
+                    }
+                    let bytes = content_text.as_bytes().to_vec();
 
                     let base_title = if source.meta.title.is_empty() {
                         title_from_file_name(&source.file_name)
@@ -1181,7 +1217,6 @@ impl NoteStore {
                         }
                     }
                 }
-                migrate_assets_dir(&self.notes_dir, target_store.notes_dir())?;
                 Ok(target_store)
             }
         }
@@ -1549,9 +1584,7 @@ impl NoteStore {
         patch: TabGroupPatch,
     ) -> Result<TabGroupMeta, CoreError> {
         validate_note_id(group_id)?;
-        self.sync_directory()?;
-        let mut doc = self.load_document()?;
-        let pos = find_group_index(&doc.groups, group_id)?;
+        let (mut doc, pos) = self.load_document_for_group(group_id)?;
 
         {
             let group = &mut doc.groups[pos];
@@ -2163,10 +2196,30 @@ fn sanitize_relative_asset_path(raw: &str) -> Option<String> {
     Some(clean_parts.join("/"))
 }
 
-fn migrate_assets_dir(source_root: &Path, target_root: &Path) -> Result<(), CoreError> {
+fn rewrite_migrated_asset_refs(
+    content: &str,
+    asset_renames: &HashMap<String, String>,
+) -> String {
+    let mut updated = content.to_string();
+    for (old_name, new_name) in asset_renames {
+        let old_rel = format!("assets/{old_name}");
+        let new_rel = format!("assets/{new_name}");
+        updated = updated.replace(&old_rel, &new_rel);
+        let old_wiki = format!("![[{old_name}");
+        let new_wiki = format!("![[{new_name}");
+        updated = updated.replace(&old_wiki, &new_wiki);
+    }
+    updated
+}
+
+fn migrate_assets_dir(
+    source_root: &Path,
+    target_root: &Path,
+) -> Result<HashMap<String, String>, CoreError> {
+    let mut renames = HashMap::new();
     let source_assets = source_root.join("assets");
     if !source_assets.is_dir() {
-        return Ok(());
+        return Ok(renames);
     }
     let target_assets = target_root.join("assets");
     fs::create_dir_all(&target_assets)?;
@@ -2178,13 +2231,48 @@ fn migrate_assets_dir(source_root: &Path, target_root: &Path) -> Result<(), Core
         if !src_path.is_file() {
             continue;
         }
-        let Some(name) = src_path.file_name() else {
+        let Some(name_os) = src_path.file_name() else {
             continue;
         };
-        let dst_path = target_assets.join(name);
+        let dst_path = target_assets.join(name_os);
         if !dst_path.exists() {
             fs::copy(&src_path, &dst_path)?;
+            continue;
+        }
+
+        let src_bytes = fs::read(&src_path)?;
+        let dst_bytes = fs::read(&dst_path)?;
+        if src_bytes == dst_bytes {
+            continue;
+        }
+
+        let old_name = name_os.to_string_lossy().to_string();
+        let short_hash = &sha256_hex(&src_bytes)[..8];
+        let stem = src_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| old_name.clone());
+        let ext = src_path
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+
+        let mut candidate = format!("{stem}-{short_hash}{ext}");
+        let mut suffix = 1u32;
+        loop {
+            let candidate_path = target_assets.join(&candidate);
+            if !candidate_path.exists() {
+                fs::write(&candidate_path, &src_bytes)?;
+                renames.insert(old_name, candidate);
+                break;
+            }
+            if fs::read(&candidate_path).ok().as_deref() == Some(src_bytes.as_slice()) {
+                renames.insert(old_name, candidate);
+                break;
+            }
+            candidate = format!("{stem}-{short_hash}-{suffix}{ext}");
+            suffix += 1;
         }
     }
-    Ok(())
+    Ok(renames)
 }

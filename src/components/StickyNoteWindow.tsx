@@ -51,7 +51,12 @@ import {
 } from "../lib/syncHelpers";
 import { NoteContentSaver } from "../lib/noteContentSaver";
 import { isWin10CssFrame } from "../lib/windowFrame";
-import { ImageTooLargeError, preparePastedImage } from "../lib/imagePaste";
+import {
+  ImageTooLargeError,
+  preparePastedImage,
+  SvgImageUnsupportedError,
+} from "../lib/imagePaste";
+import { clearBlobUrlCache } from "../lib/resolveImageSrc";
 import {
   NOTE_COLORS,
   NOTE_THEMES,
@@ -244,6 +249,7 @@ export function StickyNoteWindow({
   const [editingTitle, setEditingTitle] = useState(Boolean(autoFocusTitle));
   const [titleDraft, setTitleDraft] = useState(initialNote.meta.title);
   const [titleError, setTitleError] = useState<string | null>(null);
+  const [unsavedError, setUnsavedError] = useState<string | null>(null);
   const [noteTitles, setNoteTitles] = useState<string[]>([
     initialNote.meta.title,
   ]);
@@ -260,6 +266,9 @@ export function StickyNoteWindow({
   );
   const mountedRef = useRef(true);
   const noticeRef = useRef<(message: string) => void>(() => {});
+  const saveErrorStateRef = useRef<(noteId: string, message: string | null) => void>(
+    () => {}
+  );
   const contentSaverRef = useRef<NoteContentSaver | null>(null);
   if (!contentSaverRef.current) {
     contentSaverRef.current = new NoteContentSaver({
@@ -270,8 +279,15 @@ export function StickyNoteWindow({
       flushCloudSync: () => {
         void syncBridge.flushSyncNow().catch(() => {});
       },
-      onSaveError: (_noteId, error) => {
-        noticeRef.current(tGlobal("note.localSaveFailed", { error: getErrorMessage(error) }));
+      onSaveError: (noteId, error) => {
+        const msg = tGlobal("note.localSaveFailed", {
+          error: getErrorMessage(error),
+        });
+        saveErrorStateRef.current(noteId, msg);
+        noticeRef.current(msg);
+      },
+      onSaveSuccess: (noteId) => {
+        saveErrorStateRef.current(noteId, null);
       },
     });
   }
@@ -867,7 +883,7 @@ export function StickyNoteWindow({
     return () => window.cancelAnimationFrame(raf);
   }, [overflowOpen, overflowTabs.length, headerContentWidth, collapsed, topTabLayout]);
 
-  // Cleanup overflow timers, safe-triangle listeners and hover sampler on unmount.
+  // Cleanup overflow timers, safe-triangle listeners, hover sampler and blob URLs on unmount.
   useEffect(() => {
     return () => {
       clearOverflowCloseTimer();
@@ -875,6 +891,7 @@ export function StickyNoteWindow({
       clearCollapsedOverflowCloseTimer();
       hoverIntentRef.current?.cancel();
       hoverIntentRef.current = null;
+      clearBlobUrlCache();
     };
   }, [
     clearCollapsedOverflowCloseTimer,
@@ -895,6 +912,13 @@ export function StickyNoteWindow({
 
   noticeRef.current = (message: string) => {
     if (mountedRef.current) showTitleError(message);
+  };
+
+  saveErrorStateRef.current = (noteId: string, message: string | null) => {
+    if (!mountedRef.current) return;
+    if (currentNoteIdRef.current === noteId || message === null) {
+      setUnsavedError(message);
+    }
   };
 
   const flushContentSave = useCallback(
@@ -1071,6 +1095,7 @@ export function StickyNoteWindow({
         tabs: tabsRef.current,
         headerContentWidth: headerContentWidthRef.current,
         docked: dockEdgeRef.current !== null,
+        newTabTitle: `${tGlobal("note.defaultTitlePrefix")} 99`,
         newTabColor: note.meta.color,
       });
       const payload = await noteBridge.createTabInWindow(
@@ -2349,7 +2374,9 @@ export function StickyNoteWindow({
       );
       await refreshNoteTitles();
     } catch (error) {
-      setTitleDraft(originalTitle);
+      // Keep the user's draft title and remain in edit mode so they can fix it without retyping.
+      titleEditingRef.current = true;
+      setEditingTitle(true);
       showTitleError(getErrorMessage(error));
     }
   }, [
@@ -2376,15 +2403,19 @@ export function StickyNoteWindow({
   };
 
   const handleNewNote = async () => {
-    if (newNoteMode === "tab") {
-      await handleCreateTab();
-      return;
+    try {
+      if (newNoteMode === "tab") {
+        await handleCreateTab();
+        return;
+      }
+      await noteBridge.createNote({
+        color: note.meta.color,
+        anchorNoteId: note.meta.id,
+      });
+      await refreshNoteTitles();
+    } catch (error) {
+      showTitleError(getErrorMessage(error));
     }
-    await noteBridge.createNote({
-      color: note.meta.color,
-      anchorNoteId: note.meta.id,
-    });
-    await refreshNoteTitles();
   };
 
   const handleTogglePin = async () => {
@@ -2530,6 +2561,10 @@ export function StickyNoteWindow({
       } catch (error) {
         if (error instanceof ImageTooLargeError) {
           showTitleError(tGlobal("note.imageTooLargeLocalLimit"));
+          return null;
+        }
+        if (error instanceof SvgImageUnsupportedError) {
+          showTitleError(tGlobal("note.svgImageUnsupported"));
           return null;
         }
         showTitleError(tGlobal("note.pasteImageFailed", { error: getErrorMessage(error) }));
@@ -3904,15 +3939,21 @@ export function StickyNoteWindow({
         </div>
       )}
 
-      {titleError && (
+      {(titleError || unsavedError) && (
         <div
           role="alert"
-          className="pointer-events-none absolute left-2 right-2 top-10 z-40 truncate rounded-md border border-red-300 bg-red-50/95 px-2.5 py-1 text-[11px] font-medium text-red-600 shadow-md"
+          title={titleError ?? unsavedError ?? undefined}
+          className="absolute left-2 right-2 top-10 z-40 flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50/95 px-2.5 py-1 text-[11px] font-medium text-red-600 shadow-md"
           style={{
             animation: "daynote-title-error-in 140ms ease-out",
           }}
         >
-          {titleError}
+          {unsavedError && (
+            <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[10px] font-semibold leading-none text-white">
+              {t("note.unsavedBadge")}
+            </span>
+          )}
+          <span className="min-w-0 truncate">{titleError ?? unsavedError}</span>
         </div>
       )}
 

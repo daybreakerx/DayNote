@@ -110,13 +110,10 @@ impl TrayMenuState {
             .unwrap_or(true)
     }
 
-    fn can_hide_on_blur(&self) -> bool {
-        self.last_shown_at
-            .lock()
-            .ok()
-            .and_then(|guard| *guard)
-            .map(|shown_at| shown_at.elapsed() >= Duration::from_millis(TRAY_MENU_SHOW_GRACE_MS))
-            .unwrap_or(true)
+    fn remaining_blur_grace(&self) -> Option<Duration> {
+        let shown_at = self.last_shown_at.lock().ok().and_then(|guard| *guard)?;
+        let grace = Duration::from_millis(TRAY_MENU_SHOW_GRACE_MS);
+        grace.checked_sub(shown_at.elapsed())
     }
 }
 
@@ -512,12 +509,24 @@ pub fn handle_tray_menu_blur(app: &AppHandle) {
             hide_tray_preview(&app_handle);
             return;
         }
-        let should_check = app_handle
-            .try_state::<TrayMenuState>()
-            .map(|state| state.is_blur_gen_current(blur_gen) && state.can_hide_on_blur())
-            .unwrap_or(true);
-        if !should_check {
-            return;
+        if let Some(state) = app_handle.try_state::<TrayMenuState>() {
+            if !state.is_blur_gen_current(blur_gen) {
+                return;
+            }
+            if let Some(remaining) = state.remaining_blur_grace() {
+                std::thread::sleep(remaining + Duration::from_millis(20));
+                if !state.is_blur_gen_current(blur_gen) {
+                    return;
+                }
+                let still_visible = app_handle
+                    .get_webview_window(TRAY_MENU_LABEL)
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false);
+                if !still_visible {
+                    hide_tray_preview(&app_handle);
+                    return;
+                }
+            }
         }
         let menu_focused = app_handle
             .get_webview_window(TRAY_MENU_LABEL)

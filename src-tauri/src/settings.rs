@@ -230,6 +230,8 @@ pub struct SettingsSnapshot {
     pub new_note_mode: NewNoteMode,
     pub language: AppLanguage,
     pub resolved_language: ResolvedLanguage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrupt_settings_notice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,19 +343,47 @@ pub fn has_duplicate_shortcuts(config: &ShortcutConfig) -> bool {
     false
 }
 
-fn load_persisted_settings(path: &Path) -> PersistedSettings {
+fn load_persisted_settings(path: &Path) -> (PersistedSettings, Option<String>) {
     let Ok(raw) = fs::read_to_string(path) else {
-        return PersistedSettings::default();
+        return (PersistedSettings::default(), None);
     };
-    serde_json::from_str::<PersistedSettings>(&raw).unwrap_or_default()
+    match serde_json::from_str::<PersistedSettings>(&raw) {
+        Ok(parsed) => (parsed, None),
+        Err(err) => {
+            let ts = chrono::Utc::now().timestamp();
+            let backup_name = format!("settings.json.corrupt-{ts}");
+            let backup_path = path
+                .parent()
+                .map(|p| p.join(&backup_name))
+                .unwrap_or_else(|| PathBuf::from(&backup_name));
+            let backed_up = fs::rename(path, &backup_path).is_ok()
+                || fs::copy(path, &backup_path).is_ok();
+            eprintln!(
+                "[DayNote] warn: settings.json is corrupt ({err}); backed_up={backed_up}, backup={}",
+                backup_path.display()
+            );
+            let notice = if backed_up {
+                backup_name
+            } else {
+                "settings.json".to_string()
+            };
+            (PersistedSettings::default(), Some(notice))
+        }
+    }
 }
 
 fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, contents.as_bytes()).map_err(|e| e.to_string())?;
+    {
+        let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        file.write_all(contents.as_bytes())
+            .map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
     let mut last_error = None;
     for attempt in 0..3 {
         match fs::rename(&tmp_path, path) {
@@ -373,7 +403,10 @@ fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
     let _ = fs::remove_file(&tmp_path);
     Err(last_error
         .map(|err| err.to_string())
-        .unwrap_or_else(|| "failed to replace settings.json".to_string()))
+        .unwrap_or_else(|| {
+            crate::i18n::pick("替换 settings.json 失败", "Failed to replace settings.json")
+                .to_string()
+        }))
 }
 
 fn is_dev_isolated_mode() -> bool {
@@ -460,6 +493,7 @@ pub struct SettingsManager {
     default_notes_dir: PathBuf,
     env_override_dir: Option<PathBuf>,
     dev_isolated: bool,
+    corrupt_backup_file: Option<String>,
     config: Mutex<PersistedSettings>,
     registered: Mutex<HashMap<Shortcut, ShortcutAction>>,
     status: Mutex<ShortcutConflictState>,
@@ -473,7 +507,7 @@ impl SettingsManager {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        let config = load_persisted_settings(&settings_path);
+        let (config, corrupt_backup_file) = load_persisted_settings(&settings_path);
         let resolved_lang = crate::i18n::resolve_language(config.language.unwrap_or_default());
         crate::i18n::set_current_language(resolved_lang);
         Self {
@@ -481,6 +515,7 @@ impl SettingsManager {
             default_notes_dir,
             env_override_dir,
             dev_isolated,
+            corrupt_backup_file,
             config: Mutex::new(config),
             registered: Mutex::new(HashMap::new()),
             status: Mutex::new(ShortcutConflictState::default()),
@@ -566,13 +601,9 @@ impl SettingsManager {
         app: &AppHandle,
         mode: DockHideMode,
     ) -> Result<SettingsSnapshot, String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.dock_hide_mode = Some(mode);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.dock_hide_mode = Some(mode);
+        })?;
 
         if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
             dock.set_hide_mode(app, mode);
@@ -589,13 +620,9 @@ impl SettingsManager {
         width: u32,
     ) -> Result<SettingsSnapshot, String> {
         let clamped = clamp_dock_strip_width(width);
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.dock_strip_width = Some(clamped);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.dock_strip_width = Some(clamped);
+        })?;
 
         if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
             dock.set_strip_width_logical(app, clamped as f64);
@@ -612,13 +639,9 @@ impl SettingsManager {
         width: u32,
     ) -> Result<SettingsSnapshot, String> {
         let clamped = clamp_dock_peek_width(width);
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.dock_peek_width = Some(clamped);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.dock_peek_width = Some(clamped);
+        })?;
 
         if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
             dock.set_peek_strip_logical(app, clamped as f64);
@@ -635,13 +658,9 @@ impl SettingsManager {
         length: u32,
     ) -> Result<SettingsSnapshot, String> {
         let clamped = clamp_dock_handle_length(length);
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.dock_handle_length = Some(clamped);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.dock_handle_length = Some(clamped);
+        })?;
 
         if let Some(dock) = app.try_state::<crate::dock::DockManager>() {
             dock.set_handle_length(app, clamped as f64);
@@ -657,13 +676,9 @@ impl SettingsManager {
         app: &AppHandle,
         color: NoteColor,
     ) -> Result<SettingsSnapshot, String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.default_note_color = Some(color);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.default_note_color = Some(color);
+        })?;
 
         let snapshot = self.snapshot(app);
         let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
@@ -675,13 +690,9 @@ impl SettingsManager {
         app: &AppHandle,
         mode: NewNoteMode,
     ) -> Result<SettingsSnapshot, String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.new_note_mode = Some(mode);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.new_note_mode = Some(mode);
+        })?;
 
         let snapshot = self.snapshot(app);
         let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
@@ -693,13 +704,9 @@ impl SettingsManager {
         app: &AppHandle,
         language: AppLanguage,
     ) -> Result<SettingsSnapshot, String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.language = Some(language);
-        self.save_config(next)?;
+        self.mutate_config(|next| {
+            next.language = Some(language);
+        })?;
 
         let resolved = crate::i18n::resolve_language(language);
         crate::i18n::set_current_language(resolved);
@@ -740,10 +747,15 @@ impl SettingsManager {
         )
     }
 
-    fn save_config(&self, next: PersistedSettings) -> Result<(), String> {
+    fn mutate_config<F>(&self, mutate: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut PersistedSettings),
+    {
+        let mut guard = self.config.lock().map_err(|e| e.to_string())?;
+        let mut next = guard.clone();
+        mutate(&mut next);
         let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         atomic_write_text(&self.settings_path, &json)?;
-        let mut guard = self.config.lock().map_err(|e| e.to_string())?;
         *guard = next;
         Ok(())
     }
@@ -758,23 +770,15 @@ impl SettingsManager {
                 Some(trimmed.to_string())
             }
         });
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.notes_dir = normalized;
-        self.save_config(next)
+        self.mutate_config(|next| {
+            next.notes_dir = normalized;
+        })
     }
 
     fn save_shortcuts_setting(&self, shortcuts: ShortcutConfig) -> Result<(), String> {
-        let mut next = self
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone();
-        next.shortcuts = shortcuts;
-        self.save_config(next)
+        self.mutate_config(|next| {
+            next.shortcuts = shortcuts;
+        })
     }
 
     pub fn snapshot(&self, app: &AppHandle) -> SettingsSnapshot {
@@ -856,14 +860,25 @@ impl SettingsManager {
             new_note_mode: config.new_note_mode.unwrap_or_default(),
             language: config.language.unwrap_or_default(),
             resolved_language: crate::i18n::resolve_language(config.language.unwrap_or_default()),
+            corrupt_settings_notice: self.corrupt_backup_file.as_ref().map(|backup| {
+                if crate::i18n::is_en() {
+                    format!(
+                        "Settings file was corrupted and reset to defaults (backup saved as {backup})."
+                    )
+                } else {
+                    format!(
+                        "设置文件已损坏并恢复默认设置（原文件已备份为 {backup}）。"
+                    )
+                }
+            }),
         }
     }
 
     pub fn set_autostart_enabled(&self, app: &AppHandle, enabled: bool) -> Result<(), String> {
         if self.dev_isolated {
-            let mut next = self.config.lock().map_err(|e| e.to_string())?.clone();
-            next.dev_autostart_enabled = Some(enabled);
-            return self.save_config(next);
+            return self.mutate_config(|next| {
+                next.dev_autostart_enabled = Some(enabled);
+            });
         }
         if crate::platform::is_packaged_msix() {
             // MSIX packaged apps must not write the virtualized Run registry key.
@@ -873,9 +888,19 @@ impl SettingsManager {
         {
             let manager = app.autolaunch();
             if enabled {
-                manager.enable().map_err(|e| e.to_string())?;
+                manager.enable().map_err(|e| {
+                    format!(
+                        "{}: {e}",
+                        crate::i18n::pick("开启开机自启失败", "Failed to enable launch at startup")
+                    )
+                })?;
             } else {
-                manager.disable().map_err(|e| e.to_string())?;
+                manager.disable().map_err(|e| {
+                    format!(
+                        "{}: {e}",
+                        crate::i18n::pick("关闭开机自启失败", "Failed to disable launch at startup")
+                    )
+                })?;
             }
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1314,6 +1339,7 @@ mod tests {
             new_note_mode: NewNoteMode::Tab,
             language: AppLanguage::System,
             resolved_language: ResolvedLanguage::En,
+            corrupt_settings_notice: None,
         };
         let value = serde_json::to_value(&snapshot).expect("serialize settings snapshot");
         assert_eq!(value["notesDir"], "C:/notes");
@@ -1456,7 +1482,8 @@ mod tests {
         let json = serde_json::to_string_pretty(&persisted).unwrap();
         atomic_write_text(&path, &json).expect("atomic write settings");
         assert!(!path.with_extension("json.tmp").exists());
-        let loaded = load_persisted_settings(&path);
+        let (loaded, corrupt_notice) = load_persisted_settings(&path);
+        assert!(corrupt_notice.is_none());
         assert_eq!(loaded.notes_dir.as_deref(), Some("/custom/notes"));
         assert_eq!(loaded.shortcuts, persisted.shortcuts);
         assert_eq!(loaded.dock_hide_mode, Some(DockHideMode::Tag));
@@ -1472,6 +1499,24 @@ mod tests {
         assert_eq!(clamp_dock_peek_width(20), MAX_DOCK_PEEK_WIDTH);
         assert_eq!(clamp_dock_handle_length(10), MIN_DOCK_HANDLE_LENGTH);
         assert_eq!(clamp_dock_handle_length(999), MAX_DOCK_HANDLE_LENGTH);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_settings_json_is_backed_up_and_reported() {
+        let dir = std::env::temp_dir().join(format!(
+            "daynote-settings-corrupt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, "{ invalid json").unwrap();
+
+        let (loaded, notice) = load_persisted_settings(&path);
+        assert!(loaded.notes_dir.is_none());
+        let backup_name = notice.expect("should report corrupt backup file");
+        assert!(backup_name.starts_with("settings.json.corrupt-"));
+        assert!(dir.join(&backup_name).is_file());
         let _ = fs::remove_dir_all(&dir);
     }
 

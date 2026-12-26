@@ -1446,15 +1446,20 @@ pub fn ensure_window_topmost_no_activate(window: &WebviewWindow) -> bool {
 }
 
 pub fn ensure_dock_handle_topmost(app: &AppHandle, key: &str) {
-    let raw_hwnd = dock_handles_map()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(key).copied());
-    let Some(raw) = raw_hwnd else {
-        return;
-    };
-    let _ = app.run_on_main_thread(move || unsafe {
-        let _ = ensure_hwnd_topmost_no_activate(raw as Hwnd);
+    let key = key.to_string();
+    let _ = app.run_on_main_thread(move || {
+        let raw_hwnd = dock_handles_map()
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).copied());
+        if let Some(raw) = raw_hwnd {
+            unsafe {
+                let hwnd = raw as Hwnd;
+                if !hwnd.is_null() && IsWindow(hwnd) != 0 {
+                    let _ = ensure_hwnd_topmost_no_activate(hwnd);
+                }
+            }
+        }
     });
 }
 
@@ -1791,7 +1796,10 @@ pub fn set_default_markdown_handler() -> Result<SetDefaultMarkdownResult, String
     })
 }
 
-fn reg_set_hkcu_sz(sub_key: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+fn reg_set_hkcu_sz(sub_key: &str, value_name: Option<&str>, data: &str) -> Result<bool, String> {
+    if reg_read_hkcu_sz(sub_key, value_name).as_deref() == Some(data) {
+        return Ok(false);
+    }
     let sub_key_w = to_wide_null(sub_key);
     let mut hkey: isize = 0;
     let status = unsafe {
@@ -1830,7 +1838,7 @@ fn reg_set_hkcu_sz(sub_key: &str, value_name: Option<&str>, data: &str) -> Resul
     if set_status != ERROR_SUCCESS {
         return Err(format!("RegSetValueExW({sub_key}) failed with code {set_status}"));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Registers DayNote as a per-user candidate Markdown handler under `HKCU\Software\Classes`
@@ -1846,56 +1854,59 @@ pub fn register_markdown_file_association() -> Result<bool, String> {
     let exe_raw = exe_path.to_string_lossy();
     let exe = exe_raw.strip_prefix(r"\\?\").unwrap_or(&exe_raw);
     let prog_id = "DayNote.Markdown";
+    let mut changed = false;
 
-    reg_set_hkcu_sz(
+    changed |= reg_set_hkcu_sz(
         &format!(r"Software\Classes\{prog_id}"),
         None,
         "Markdown Document",
     )?;
-    reg_set_hkcu_sz(
+    changed |= reg_set_hkcu_sz(
         &format!(r"Software\Classes\{prog_id}\DefaultIcon"),
         None,
         &format!("\"{exe}\",0"),
     )?;
-    reg_set_hkcu_sz(
+    changed |= reg_set_hkcu_sz(
         &format!(r"Software\Classes\{prog_id}\shell\open\command"),
         None,
         &format!("\"{exe}\" \"%1\""),
     )?;
 
     for ext in [".md", ".markdown"] {
-        reg_set_hkcu_sz(
+        changed |= reg_set_hkcu_sz(
             &format!(r"Software\Classes\{ext}\OpenWithProgids"),
             Some(prog_id),
             "",
         )?;
     }
 
-    reg_set_hkcu_sz(
+    changed |= reg_set_hkcu_sz(
         r"Software\DayNote\Capabilities",
         Some("ApplicationName"),
         "DayNote",
     )?;
-    reg_set_hkcu_sz(
+    changed |= reg_set_hkcu_sz(
         r"Software\DayNote\Capabilities",
         Some("ApplicationDescription"),
         "DayNote Markdown Editor & Sticky Notes",
     )?;
     for ext in [".md", ".markdown"] {
-        reg_set_hkcu_sz(
+        changed |= reg_set_hkcu_sz(
             r"Software\DayNote\Capabilities\FileAssociations",
             Some(ext),
             prog_id,
         )?;
     }
-    reg_set_hkcu_sz(
+    changed |= reg_set_hkcu_sz(
         r"Software\RegisteredApplications",
         Some("DayNote"),
         r"Software\DayNote\Capabilities",
     )?;
 
-    unsafe {
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, ptr::null(), ptr::null());
+    if changed {
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, ptr::null(), ptr::null());
+        }
     }
     Ok(true)
 }

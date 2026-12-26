@@ -247,8 +247,11 @@ pub fn run() {
             app.manage(note_popup::NotePopupManager::new());
             app.manage(cheatsheet::LastFocusedNoteState::new());
 
-            // Ensure Windows per-user Markdown handler ProgID stays registered on NSIS installs.
-            let _ = platform::register_markdown_file_association();
+            // Ensure Windows per-user Markdown handler ProgID stays registered on NSIS installs
+            // without blocking the main setup thread.
+            std::thread::spawn(|| {
+                let _ = platform::register_markdown_file_association();
+            });
 
             let startup_files = document::extract_markdown_file_args(
                 std::env::args_os(),
@@ -282,7 +285,6 @@ pub fn run() {
             commands::confirm_window_close,
             commands::hide_note,
             commands::delete_note,
-            commands::get_notes_dir,
             commands::set_note_dock,
             commands::toggle_note_dock,
             commands::toggle_dock_auto_hide_pause,

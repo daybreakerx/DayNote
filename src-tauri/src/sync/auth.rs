@@ -205,17 +205,6 @@ pub async fn run_loopback_pkce_login(
             }
         }
 
-        if let Some(err) = error_msg {
-            let _ = write_html_response(
-                &mut stream,
-                400,
-                "Authorization Failed",
-                crate::i18n::pick("<h2>授权失败</h2><p>你可以关闭此页面并在 DayNote 中重试。</p>", "<h2>Authorization Failed</h2><p>You can close this page and try again in DayNote.</p>"),
-            )
-            .await;
-            return Err(format!("{}: {err}", crate::i18n::pick("云端拒绝授权", "Cloud authorization denied")));
-        }
-
         if state.as_deref() != Some(pkce.state.as_str()) {
             let _ = write_html_response(
                 &mut stream,
@@ -225,6 +214,17 @@ pub async fn run_loopback_pkce_login(
             )
             .await;
             continue;
+        }
+
+        if let Some(err) = error_msg {
+            let _ = write_html_response(
+                &mut stream,
+                400,
+                "Authorization Failed",
+                crate::i18n::pick("<h2>授权失败</h2><p>你可以关闭此页面并在 DayNote 中重试。</p>", "<h2>Authorization Failed</h2><p>You can close this page and try again in DayNote.</p>"),
+            )
+            .await;
+            return Err(format!("{}: {err}", crate::i18n::pick("云端拒绝授权", "Cloud authorization denied")));
         }
 
         let Some(raw_code) = code.filter(|c| !c.trim().is_empty()) else {

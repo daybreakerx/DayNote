@@ -51,11 +51,14 @@ export const zhCN = {
 
   // StickyNoteWindow
   "note.localSaveFailed": "本地保存失败：{{error}}",
+  "note.unsavedBadge": "未保存",
+  "note.defaultTitlePrefix": "便签",
   "note.unsavedRetry": "本地内容尚未保存完成，请稍后重试",
   "note.remoteConflictSaved": "检测到云端更新，未保存内容已另存为冲突副本",
   "note.remoteConflictSaveFailed": "冲突副本保存失败，已保留当前编辑内容",
   "note.imageTooLargeLocalOnly": "图片超过 5 MB，已仅本地保存，不参与云同步",
   "note.imageTooLargeLocalLimit": "图片超过 20 MB 本地大小上限，已取消插入",
+  "note.svgImageUnsupported": "暂不支持粘贴 SVG 图片，请改用 PNG/JPG/WebP/GIF 格式",
   "note.pasteImageFailed": "粘贴图片失败：{{error}}",
   "note.undockEdge": "取消{{edge}}贴边",
   "note.dockHint": "贴边隐藏（可拖至边缘吸附）",

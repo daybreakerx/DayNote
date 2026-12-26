@@ -44,6 +44,7 @@ const HIDE_LEAVE_DELAY_MS: u64 = 380;
 const HOVER_EXPAND_DEBOUNCE_MS: u64 = 90;
 const STRIP_HOVER_EXPAND_DEBOUNCE_MS: u64 = 60;
 const ACTIVE_POLL_MS: u64 = 30;
+const HIDDEN_POLL_MS: u64 = 60;
 const IDLE_POLL_MS: u64 = 200;
 const TYPING_GRACE_MS: u64 = 2000;
 const ANIM_STEPS: usize = 12;
@@ -2072,13 +2073,20 @@ impl DockManager {
                 if !rt.revealed || rt.animating {
                     return;
                 }
-                if let Some(until) = rt.ignore_moved_until {
-                    if now < until {
-                        return;
-                    }
-                }
                 if rt.visual_state == DockVisualState::Hidden {
                     return;
+                }
+                if let Some(until) = rt.ignore_moved_until {
+                    if now < until {
+                        // Record real user drags during post-animation/reveal ignore windows
+                        // and defer settlement evaluation until the ignore window expires.
+                        if platform::is_primary_mouse_down() {
+                            rt.latest_moved_pos = Some(pos);
+                            rt.last_move_event_at = Some(until);
+                            rt.last_user_move_at = Some(until);
+                        }
+                        return;
+                    }
                 }
                 rt.latest_moved_pos = Some(pos);
                 rt.last_move_event_at = Some(now);
@@ -2094,13 +2102,17 @@ impl DockManager {
                 if !rt.revealed || rt.animating {
                     return;
                 }
-                if let Some(until) = rt.ignore_moved_until {
-                    if now < until {
-                        return;
-                    }
-                }
                 if rt.visual_state == DockVisualState::Hidden {
                     return;
+                }
+                if let Some(until) = rt.ignore_moved_until {
+                    if now < until {
+                        if platform::is_primary_mouse_down() {
+                            rt.last_resize_event_at = Some(until);
+                            rt.last_user_move_at = Some(until);
+                        }
+                        return;
+                    }
                 }
                 rt.last_resize_event_at = Some(now);
                 rt.last_user_move_at = Some(now);
@@ -3498,6 +3510,13 @@ impl DockManager {
             }
 
             let cursor = app.cursor_position().ok();
+            let all_docked_hidden = !snapshot.is_empty()
+                && snapshot.iter().all(|(_, rt)| {
+                    rt.dock_edge.is_some()
+                        && rt.visual_state == DockVisualState::Hidden
+                        && !rt.animating
+                        && rt.last_user_move_at.is_none()
+                });
 
             for (window_label, rt) in snapshot {
                 if rt.animating || !rt.revealed {
@@ -3566,11 +3585,13 @@ impl DockManager {
                     let elapsed_ms = last_topmost_heal_at
                         .get(&window_label)
                         .map(|t| now.duration_since(*t).as_millis() as u64);
-                    if should_attempt_topmost_heal(
-                        true,
-                        platform::is_fullscreen_app_active(),
-                        elapsed_ms,
-                    ) {
+                    if elapsed_ms.map_or(true, |ms| ms >= TOPMOST_HEAL_INTERVAL_MS)
+                        && should_attempt_topmost_heal(
+                            true,
+                            platform::is_fullscreen_app_active(),
+                            elapsed_ms,
+                        )
+                    {
                         last_topmost_heal_at.insert(window_label.clone(), now);
                         platform::ensure_dock_handle_topmost(&app, &window_label);
                     }
@@ -3787,11 +3808,13 @@ impl DockManager {
                             let elapsed_ms = last_topmost_heal_at
                                 .get(&window_label)
                                 .map(|t| now.duration_since(*t).as_millis() as u64);
-                            if should_attempt_topmost_heal(
-                                true,
-                                platform::is_fullscreen_app_active(),
-                                elapsed_ms,
-                            ) {
+                            if elapsed_ms.map_or(true, |ms| ms >= TOPMOST_HEAL_INTERVAL_MS)
+                                && should_attempt_topmost_heal(
+                                    true,
+                                    platform::is_fullscreen_app_active(),
+                                    elapsed_ms,
+                                )
+                            {
                                 let still_hidden_strip = manager
                                     .inner
                                     .lock()
@@ -3934,7 +3957,12 @@ impl DockManager {
                 }
             }
 
-            thread::sleep(Duration::from_millis(ACTIVE_POLL_MS));
+            let poll_ms = if all_docked_hidden && !mouse_down {
+                HIDDEN_POLL_MS
+            } else {
+                ACTIVE_POLL_MS
+            };
+            thread::sleep(Duration::from_millis(poll_ms));
         });
     }
 
@@ -4149,7 +4177,17 @@ pub fn read_all_monitor_full_rects(app: &AppHandle) -> Vec<RectPx> {
 }
 
 pub fn read_all_monitor_work_areas(app: &AppHandle) -> Vec<RectPx> {
-    app.available_monitors()
+    let primary_rect = app.primary_monitor().ok().flatten().map(|m| {
+        let wa = m.work_area();
+        RectPx {
+            x: wa.position.x,
+            y: wa.position.y,
+            width: wa.size.width as i32,
+            height: wa.size.height as i32,
+        }
+    });
+    let mut rects: Vec<RectPx> = app
+        .available_monitors()
         .unwrap_or_default()
         .into_iter()
         .map(|m| {
@@ -4161,7 +4199,17 @@ pub fn read_all_monitor_work_areas(app: &AppHandle) -> Vec<RectPx> {
                 height: wa.size.height as i32,
             }
         })
-        .collect()
+        .collect();
+    if let Some(primary) = primary_rect {
+        if let Some(idx) = rects.iter().position(|r| *r == primary) {
+            if idx != 0 {
+                rects.swap(0, idx);
+            }
+        } else {
+            rects.insert(0, primary);
+        }
+    }
+    rects
 }
 
 fn persist_normal_geometry(

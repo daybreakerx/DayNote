@@ -191,17 +191,16 @@ impl NotePopupManager {
         self.blur_gen.load(Ordering::Acquire) == expected
     }
 
-    fn can_hide_on_blur(&self) -> bool {
-        self.inner
-            .lock()
-            .ok()
-            .map(|g| {
-                g.focus_mode
-                    && g.last_shown_at
-                        .map(|t| t.elapsed() >= Duration::from_millis(POPUP_SHOW_GRACE_MS))
-                        .unwrap_or(true)
-            })
-            .unwrap_or(false)
+    fn blur_grace_status(&self) -> Option<Option<Duration>> {
+        self.inner.lock().ok().and_then(|g| {
+            if !g.focus_mode {
+                return None;
+            }
+            let remaining = g.last_shown_at.and_then(|t| {
+                Duration::from_millis(POPUP_SHOW_GRACE_MS).checked_sub(t.elapsed())
+            });
+            Some(remaining)
+        })
     }
 }
 
@@ -345,8 +344,18 @@ fn handle_popup_blur(app: &AppHandle) {
         let Some(mgr) = app_handle.try_state::<NotePopupManager>() else {
             return;
         };
-        if !mgr.is_blur_gen_current(blur_gen) || !mgr.can_hide_on_blur() {
+        if !mgr.is_blur_gen_current(blur_gen) {
             return;
+        }
+        match mgr.blur_grace_status() {
+            None => return,
+            Some(Some(remaining)) => {
+                std::thread::sleep(remaining + Duration::from_millis(20));
+                if !mgr.is_blur_gen_current(blur_gen) || mgr.blur_grace_status().is_none() {
+                    return;
+                }
+            }
+            Some(None) => {}
         }
         let focused = app_handle
             .get_webview_window(NOTE_POPUP_LABEL)

@@ -431,4 +431,32 @@ describe("computeVisibleSlotsForNewTab", () => {
     });
     expect(slots).toBe(1);
   });
+
+  it("handles NaN/Infinity inputs and narrow left anchor without overlapping buttons (S-35)", async () => {
+    const {
+      allocateTabWidths,
+      computeCollapsedOverflowLayout,
+      computeOverflowBridge,
+      computeOverflowPopoverLeft,
+    } = await import("./tabLayout");
+
+    expect(
+      allocateTabWidths([{ naturalWidth: Number.NaN, minWidth: Number.POSITIVE_INFINITY }], Number.NaN)
+    ).toEqual([0]);
+    expect(
+      Number.isFinite(computeOverflowPopoverLeft(Number.NaN, Number.POSITIVE_INFINITY, 120))
+    ).toBe(true);
+    const bridge = computeOverflowBridge(Number.NaN, Number.POSITIVE_INFINITY, 10, 120);
+    expect(Number.isFinite(bridge.bridgeLeft)).toBe(true);
+    expect(Number.isFinite(bridge.bridgeWidth)).toBe(true);
+
+    // Anchor only 50px from left edge; right side has 70px (< 96px threshold) and left side has 40px.
+    // Must never force leftWidth=80 and overlap the anchor button.
+    const layout = computeCollapsedOverflowLayout(50, 28, 220, 62, 6);
+    if (layout.side === "left") {
+      expect(layout.left + layout.maxWidth).toBeLessThanOrEqual(50);
+    } else {
+      expect(layout.left).toBeGreaterThanOrEqual(50 + 28);
+    }
+  });
 });

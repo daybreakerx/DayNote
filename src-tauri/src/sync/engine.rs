@@ -583,6 +583,7 @@ pub async fn run_sync_cycle(
             .iter()
             .map(|(lid, entry)| (entry.remote_id.clone(), lid.clone()))
             .collect();
+        let mut records_snapshot = store.list_records().unwrap_or_default();
 
         for remote in pulled_map.values() {
             let mut remote_content = remote.content.clone();
@@ -599,6 +600,7 @@ pub async fn run_sync_cycle(
                 &remote_content,
                 is_first_merge,
                 editing_dirty_notes,
+                &mut records_snapshot,
                 &mut sync_state,
                 &mut remote_to_local,
                 &mut new_conflicts,
@@ -958,6 +960,7 @@ fn apply_single_pulled_note(
     remote_content: &str,
     is_first_merge: bool,
     editing_dirty_notes: &HashSet<String>,
+    records_snapshot: &mut Vec<NoteRecord>,
     sync_state: &mut SyncStateFile,
     remote_to_local: &mut HashMap<String, String>,
     new_conflicts: &mut Vec<SyncConflictItem>,
@@ -994,6 +997,7 @@ fn apply_single_pulled_note(
                 let label_before_del =
                     registry.and_then(|reg| reg.find_label_for_note(&lid, store));
                 let _ = store.delete_note(&lid);
+                records_snapshot.retain(|r| r.meta.id != lid);
                 if let Some(label) = label_before_del {
                     if let Some(WindowHost::Single(_)) =
                         registry.and_then(|reg| reg.host_for_label(&label))
@@ -1017,8 +1021,7 @@ fn apply_single_pulled_note(
     }
 
     // Active remote note
-    let records_now = store.list_records().unwrap_or_default();
-    let existing_lower: HashSet<String> = records_now
+    let existing_lower: HashSet<String> = records_snapshot
         .iter()
         .map(|r| r.meta.title.to_lowercase())
         .collect();
@@ -1051,7 +1054,7 @@ fn apply_single_pulled_note(
                     crate::i18n::pick("冲突", "Conflict"),
                     &existing_lower,
                 );
-                store
+                let conflict_created = store
                     .create_note(Some(CreateNoteInput {
                         title: Some(conflict_title.clone()),
                         content: Some(local_note.content.clone()),
@@ -1069,6 +1072,12 @@ fn apply_single_pulled_note(
                             )
                         )
                     })?;
+                records_snapshot.push(NoteRecord {
+                    file_name: format!("{}.md", conflict_created.meta.title),
+                    file_id: None,
+                    content_hash: content_hash(&conflict_created.content),
+                    meta: conflict_created.meta,
+                });
                 new_conflicts.push(SyncConflictItem {
                     id: uuid::Uuid::new_v4().to_string(),
                     title: remote.title.clone(),
@@ -1085,6 +1094,7 @@ fn apply_single_pulled_note(
             // Ensure target title doesn't collide with another unbound local file
             move_colliding_unbound_note(
                 store,
+                records_snapshot,
                 &remote.title,
                 Some(&lid),
                 is_first_merge,
@@ -1097,6 +1107,10 @@ fn apply_single_pulled_note(
                 store
                     .rename_note(&lid, &remote.title)
                     .map_err(|e| format!("{}: {e}", crate::i18n::pick("重命名远端便签失败", "Failed to rename remote note")))?;
+                if let Some(rec) = records_snapshot.iter_mut().find(|r| r.meta.id == lid) {
+                    rec.meta.title = remote.title.clone();
+                    rec.file_name = format!("{}.md", remote.title);
+                }
             }
             let updated = store
                 .patch_note(
@@ -1116,11 +1130,10 @@ fn apply_single_pulled_note(
                     )
                 })?;
 
-            let fid = store.list_records().ok().and_then(|recs| {
-                recs.into_iter()
-                    .find(|r| r.meta.id == lid)
-                    .and_then(|r| r.file_id)
-            });
+            let fid = records_snapshot
+                .iter()
+                .find(|r| r.meta.id == lid)
+                .and_then(|r| r.file_id.clone());
             let (synced_color, synced_local_color) =
                 resolved_synced_color(&remote.color, updated.meta.color);
             sync_state.notes.insert(
@@ -1152,7 +1165,7 @@ fn apply_single_pulled_note(
 
     // Unbound remote note: check if an unbound local note already has the same lower(title)
     let same_title_record =
-        find_unbound_same_title_record(&records_now, &remote.title, sync_state).cloned();
+        find_unbound_same_title_record(records_snapshot, &remote.title, sync_state).cloned();
 
     if let Some(existing_rec) = same_title_record {
         let existing_note = store.get_note(&existing_rec.meta.id).ok();
@@ -1225,6 +1238,7 @@ fn apply_single_pulled_note(
                 // Different non-empty content: move local file aside to conflict copy before writing remote
                 move_colliding_unbound_note(
                     store,
+                    records_snapshot,
                     &remote.title,
                     None,
                     is_first_merge,
@@ -1251,9 +1265,9 @@ fn apply_single_pulled_note(
             )
         })?;
     let fid = store.list_records().ok().and_then(|recs| {
-        recs.into_iter()
-            .find(|r| r.meta.id == created.meta.id)
-            .and_then(|r| r.file_id)
+        let found = recs.iter().find(|r| r.meta.id == created.meta.id).cloned();
+        *records_snapshot = recs;
+        found.and_then(|r| r.file_id)
     });
     let (synced_color, synced_local_color) =
         resolved_synced_color(&remote.color, created.meta.color);
@@ -1362,30 +1376,34 @@ fn rebind_recreated_local_notes(records: &[NoteRecord], sync_state: &mut SyncSta
 
 fn move_colliding_unbound_note(
     store: &NoteStore,
+    records_snapshot: &mut [NoteRecord],
     target_title: &str,
     allowed_local_id: Option<&str>,
     is_first_merge: bool,
     conflicts: &mut Vec<SyncConflictItem>,
 ) -> Result<(), String> {
-    let records = store.list_records().map_err(|e| e.to_string())?;
     let target_lower = target_title.to_lowercase();
-    let collider = records.iter().find(|r| {
+    let collider_idx = records_snapshot.iter().position(|r| {
         r.meta.title.to_lowercase() == target_lower
             && allowed_local_id.map_or(true, |id| r.meta.id != id)
     });
-    let Some(collider) = collider else {
+    let Some(collider_idx) = collider_idx else {
         return Ok(());
     };
+    let collider_id = records_snapshot[collider_idx].meta.id.clone();
+    let collider_title = records_snapshot[collider_idx].meta.title.clone();
 
-    let existing_lower: HashSet<String> = records
+    let existing_lower: HashSet<String> = records_snapshot
         .iter()
         .map(|r| r.meta.title.to_lowercase())
         .collect();
     let label = if is_first_merge { crate::i18n::pick("本机副本", "Local Copy") } else { crate::i18n::pick("冲突", "Conflict") };
-    let new_title = build_conflict_title(&collider.meta.title, label, &existing_lower);
+    let new_title = build_conflict_title(&collider_title, label, &existing_lower);
     store
-        .rename_note(&collider.meta.id, &new_title)
+        .rename_note(&collider_id, &new_title)
         .map_err(|e| format!("{}: {e}", crate::i18n::pick("重命名冲突副本失败", "Failed to rename conflict copy")))?;
+    records_snapshot[collider_idx].meta.title = new_title.clone();
+    records_snapshot[collider_idx].file_name = format!("{new_title}.md");
     conflicts.push(SyncConflictItem {
         id: uuid::Uuid::new_v4().to_string(),
         title: target_title.to_string(),
@@ -2034,6 +2052,7 @@ mod rev_conflict_dirty_guard_tests {
         let empty_dirty = HashSet::new();
         let mut warnings = Vec::new();
 
+        let mut records_snapshot = store.list_records().unwrap_or_default();
         for remote in [&poison, &valid] {
             if let Err(err) = apply_single_pulled_note(
                 &store,
@@ -2042,6 +2061,7 @@ mod rev_conflict_dirty_guard_tests {
                 &remote.content,
                 false,
                 &empty_dirty,
+                &mut records_snapshot,
                 &mut sync_state,
                 &mut remote_to_local,
                 &mut conflicts,
@@ -2221,6 +2241,7 @@ mod rev_conflict_dirty_guard_tests {
         let mut deferred = false;
         let empty = HashSet::new();
 
+        let mut records_snapshot = store.list_records().unwrap_or_default();
         let pull_res = apply_single_pulled_note(
             &store,
             None,
@@ -2228,6 +2249,7 @@ mod rev_conflict_dirty_guard_tests {
             &remote.content,
             false,
             &empty,
+            &mut records_snapshot,
             &mut sync_state,
             &mut remote_to_local,
             &mut pull_conflicts,
@@ -2340,6 +2362,7 @@ mod rev_conflict_dirty_guard_tests {
         let mut deferred = false;
         let empty = HashSet::new();
 
+        let mut records_snapshot = store.list_records().unwrap_or_default();
         apply_single_pulled_note(
             &store,
             None,
@@ -2347,6 +2370,7 @@ mod rev_conflict_dirty_guard_tests {
             &remote.content,
             false,
             &empty,
+            &mut records_snapshot,
             &mut sync_state,
             &mut remote_to_local,
             &mut conflicts,
@@ -2439,6 +2463,7 @@ mod rev_conflict_dirty_guard_tests {
         let mut deferred = false;
         let empty = HashSet::new();
 
+        let mut records_snapshot = store.list_records().unwrap_or_default();
         apply_single_pulled_note(
             &store,
             None,
@@ -2446,6 +2471,7 @@ mod rev_conflict_dirty_guard_tests {
             &remote.content,
             false,
             &empty,
+            &mut records_snapshot,
             &mut sync_state,
             &mut remote_to_local,
             &mut conflicts,

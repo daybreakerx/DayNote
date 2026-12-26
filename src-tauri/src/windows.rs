@@ -66,7 +66,11 @@ impl WindowRegistry {
     pub fn remove(&self, label: &str) -> Option<WindowHost> {
         let mut guard = self.inner.lock().ok()?;
         guard.pending_focus_on_reveal.remove(label);
-        guard.hosts.remove(label)
+        let removed = guard.hosts.remove(label);
+        if let Some(WindowHost::Group(ref group_id)) = removed {
+            guard.group_members.remove(group_id);
+        }
+        removed
     }
 
     pub fn mark_focus_on_reveal(&self, label: &str) {
@@ -204,15 +208,20 @@ struct WindowBootstrapPayload<'a> {
     dock_strip_width: u32,
     dock_peek_width: u32,
     dock_handle_length: u32,
+    resolved_language: crate::i18n::ResolvedLanguage,
 }
 
-/// Creates a webview window builder with profile WebView data-directory isolation applied.
+/// Creates a webview window builder with profile WebView data-directory isolation
+/// and synchronous initial resolved language applied.
 pub fn webview_window_builder<'a>(
     app: &'a AppHandle,
     label: &str,
     url: WebviewUrl,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let builder = WebviewWindowBuilder::new(app, label, url);
+    let lang_json = serde_json::to_string(&crate::i18n::current_language())
+        .unwrap_or_else(|_| "\"zh-CN\"".to_string());
+    let builder = WebviewWindowBuilder::new(app, label, url)
+        .initialization_script(&format!("window.__DAYNOTE_RESOLVED_LANG__ = {lang_json};"));
     match crate::settings::resolve_webview_data_dir(app) {
         Some(data_dir) => builder.data_directory(data_dir),
         None => builder,
@@ -337,6 +346,7 @@ fn build_bootstrap_script(
         dock_strip_width,
         dock_peek_width,
         dock_handle_length,
+        resolved_language: crate::i18n::current_language(),
     };
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     let safe_json = escape_js_json(&json);

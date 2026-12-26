@@ -2360,3 +2360,56 @@ fn list_notes_strict_returns_err_on_windows_sharing_lock() {
         "list_notes_strict must abort with Err on sharing lock instead of skipping"
     );
 }
+
+#[test]
+fn migrate_to_dir_renames_colliding_asset_with_different_content_by_short_hash() {
+    let src_dir = tempdir().unwrap();
+    let dst_dir = tempdir().unwrap();
+
+    fs::create_dir_all(src_dir.path().join("assets")).unwrap();
+    fs::write(src_dir.path().join("assets").join("photo.png"), b"source-image-bytes").unwrap();
+
+    fs::create_dir_all(dst_dir.path().join("assets")).unwrap();
+    fs::write(dst_dir.path().join("assets").join("photo.png"), b"target-existing-bytes").unwrap();
+
+    let src_store = NoteStore::new(src_dir.path().to_path_buf()).unwrap();
+    src_store
+        .create_note(Some(CreateNoteInput {
+            title: Some("WithImage".into()),
+            content: Some("Look: ![pic](assets/photo.png) and ![[photo.png]]".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+
+    let migrated = src_store
+        .migrate_to_dir(dst_dir.path().to_path_buf(), DirectorySwitchMode::Migrate)
+        .unwrap();
+
+    // Target's existing photo.png must remain untouched.
+    assert_eq!(
+        fs::read(dst_dir.path().join("assets").join("photo.png")).unwrap(),
+        b"target-existing-bytes"
+    );
+
+    // Migrated note should reference the renamed hash-suffixed asset, which contains source bytes.
+    let notes = migrated.list_notes().unwrap();
+    let note = notes.iter().find(|n| n.meta.title == "WithImage").unwrap();
+    assert!(!note.content.contains("assets/photo.png"));
+    assert!(note.content.contains("assets/photo-"));
+    assert!(note.content.contains("![[photo-"));
+
+    let asset_files: Vec<String> = fs::read_dir(dst_dir.path().join("assets"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(asset_files.len(), 2);
+    let renamed = asset_files
+        .iter()
+        .find(|n| n.starts_with("photo-") && n.ends_with(".png"))
+        .expect("hash-renamed asset should exist");
+    assert_eq!(
+        fs::read(dst_dir.path().join("assets").join(renamed)).unwrap(),
+        b"source-image-bytes"
+    );
+}

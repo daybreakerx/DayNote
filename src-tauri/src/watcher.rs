@@ -171,8 +171,12 @@ fn reconcile(app: &AppHandle) {
         let Ok(store) = state.store.lock() else {
             return;
         };
-        let Ok(report) = store.sync_directory() else {
-            return;
+        let report = match store.sync_directory() {
+            Ok(report) => report,
+            Err(err) => {
+                eprintln!("[DayNote] warn: watcher reconcile sync_directory failed: {err}");
+                return;
+            }
         };
         if report.is_empty() {
             return;

@@ -234,4 +234,40 @@ describe("NoteContentSaver (monotonic saveSeq + tracked backups)", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.disk.n1).toBe("content-v1");
   });
+
+  it("blocks writes to original note while runConflictBackup is in flight (DN-P3-28)", async () => {
+    const writes: Array<{ noteId: string; content: string }> = [];
+    let releaseBackup!: () => void;
+    const backupGate = new Promise<void>((resolve) => {
+      releaseBackup = resolve;
+    });
+    const saver = new NoteContentSaver({
+      writeContent: async (noteId, content) => {
+        writes.push({ noteId, content });
+      },
+      setEditingDirty: () => {},
+      flushCloudSync: () => {},
+      debounceMs: 300,
+    });
+
+    saver.schedule("n1", "draft-before-conflict");
+    const backupPromise = saver.runConflictBackup("n1", async () => {
+      await backupGate;
+    });
+
+    // User keeps typing while conflict copy creation is still in flight.
+    saver.schedule("n1", "typed-during-backup");
+    await vi.advanceTimersByTimeAsync(1000);
+    saver.flush("n1");
+    expect(writes).toHaveLength(0);
+
+    // Once backup settles, pending edits can flush cleanly.
+    releaseBackup();
+    const res = await backupPromise;
+    expect(res.backedUp).toBe(true);
+    expect(res.hasNewerPending).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(350);
+    expect(writes).toEqual([{ noteId: "n1", content: "typed-during-backup" }]);
+  });
 });

@@ -44,6 +44,7 @@ import {
   type UnreadableFile,
   type UnreferencedAssetsScan,
 } from "../../types/settings";
+import { clearBlobUrlCache } from "../resolveImageSrc";
 import type { UpdateStatusPayload } from "../../types/updater";
 
 export { isWin10CssFrame } from "../windowFrame";
@@ -79,8 +80,30 @@ const MOCK_STORAGE_KEY = "daynote.mock.notes";
 const MOCK_SETTINGS_KEY = "daynote.mock.settings";
 const BOOTSTRAP_CONSUMED_KEY = "daynote.bootstrap.consumed";
 
+const MAX_IMAGE_DATA_URL_CACHE_ENTRIES = 64;
 const imageDataUrlCache = new Map<string, string>();
 const mockImageStore = new Map<string, string>();
+
+function setImageDataUrlCache(key: string, dataUrl: string): void {
+  if (imageDataUrlCache.has(key)) {
+    imageDataUrlCache.delete(key);
+  }
+  imageDataUrlCache.set(key, dataUrl);
+  while (imageDataUrlCache.size > MAX_IMAGE_DATA_URL_CACHE_ENTRIES) {
+    const oldestKey = imageDataUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    imageDataUrlCache.delete(oldestKey);
+  }
+}
+
+function getImageDataUrlCache(key: string): string | undefined {
+  const value = imageDataUrlCache.get(key);
+  if (value !== undefined) {
+    imageDataUrlCache.delete(key);
+    imageDataUrlCache.set(key, value);
+  }
+  return value;
+}
 
 export interface InsertMarkdownPayload {
   prefix: string;
@@ -1124,7 +1147,7 @@ export const noteBridge = {
     }
     const dataUrl = `data:${mimeType || "image/png"};base64,${btoa(binary)}`;
     mockImageStore.set(relPath, dataUrl);
-    imageDataUrlCache.set(relPath, dataUrl);
+    setImageDataUrlCache(relPath, dataUrl);
     return { relPath, fileName };
   },
 
@@ -1134,7 +1157,7 @@ export const noteBridge = {
     if (/^(https?:|data:image\/)/i.test(normalized)) {
       return normalized;
     }
-    const cached = imageDataUrlCache.get(normalized);
+    const cached = getImageDataUrlCache(normalized);
     if (cached) return cached;
 
     if (isTauriRuntime()) {
@@ -1142,7 +1165,7 @@ export const noteBridge = {
         const dataUrl = await invoke<string>("read_note_image", {
           relPath: normalized,
         });
-        imageDataUrlCache.set(normalized, dataUrl);
+        setImageDataUrlCache(normalized, dataUrl);
         return dataUrl;
       } catch {
         return null;
@@ -1153,6 +1176,7 @@ export const noteBridge = {
 
   clearImageCache(): void {
     imageDataUrlCache.clear();
+    clearBlobUrlCache();
   },
 };
 

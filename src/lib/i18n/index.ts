@@ -32,7 +32,23 @@ export function resolveLocale(
   return systemLocale;
 }
 
-let currentLocale: ResolvedLocale = detectBrowserLocale();
+function detectBootstrapLocale(): ResolvedLocale | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    __DAYNOTE_RESOLVED_LANG__?: unknown;
+    __DAYNOTE_BOOTSTRAP__?: { resolvedLanguage?: unknown };
+  };
+  const candidate =
+    win.__DAYNOTE_RESOLVED_LANG__ ??
+    win.__DAYNOTE_BOOTSTRAP__?.resolvedLanguage;
+  if (candidate === "zh-CN" || candidate === "en") {
+    return candidate;
+  }
+  return null;
+}
+
+let currentLocale: ResolvedLocale =
+  detectBootstrapLocale() ?? detectBrowserLocale();
 let initialized = false;
 const listeners = new Set<() => void>();
 

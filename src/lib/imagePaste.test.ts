@@ -3,6 +3,7 @@ import {
   CLOUD_SYNC_MAX_ASSET_BYTES,
   ImageTooLargeError,
   MAX_LOCAL_IMAGE_BYTES,
+  SvgImageUnsupportedError,
   computeScaledDimensions,
   preparePastedImage,
   runWithImagePasteLimit,
@@ -32,14 +33,13 @@ describe("imagePaste", () => {
     });
   });
 
-  it("marks SVG as local-only and detects >5MB assets", async () => {
-    const svg = await preparePastedImage(
-      "image/svg+xml",
-      new TextEncoder().encode("<svg></svg>")
-    );
-    expect(svg.isLocalOnlyFormat).toBe(true);
-    expect(svg.mimeType).toBe("image/svg+xml");
-    expect(svg.exceedsCloudLimit).toBe(false);
+  it("rejects SVG paste with SvgImageUnsupportedError and detects >5MB assets", async () => {
+    await expect(
+      preparePastedImage(
+        "image/svg+xml",
+        new TextEncoder().encode("<svg></svg>")
+      )
+    ).rejects.toThrow(SvgImageUnsupportedError);
 
     const oversized = new Uint8Array(CLOUD_SYNC_MAX_ASSET_BYTES + 1);
     const gif = await preparePastedImage("image/gif", oversized);

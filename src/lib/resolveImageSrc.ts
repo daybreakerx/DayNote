@@ -23,7 +23,50 @@ const SVG_DATA_IMAGE_RE = /^data:image\/svg\+xml[;,]/i;
 
 const DATA_URL_RE = /^data:([^;,]+)(;base64)?,(.*)$/is;
 
+export const MAX_BLOB_URL_CACHE_ENTRIES = 64;
+
 const blobUrlCache = new Map<string, string>();
+
+function setBlobUrlCache(key: string, blobUrl: string): void {
+  const existing = blobUrlCache.get(key);
+  if (existing && existing !== blobUrl) {
+    try {
+      URL.revokeObjectURL(existing);
+    } catch {
+      // Ignore revoke errors in non-browser test environments
+    }
+    blobUrlCache.delete(key);
+  }
+  blobUrlCache.set(key, blobUrl);
+  while (blobUrlCache.size > MAX_BLOB_URL_CACHE_ENTRIES) {
+    const oldestKey = blobUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestUrl = blobUrlCache.get(oldestKey);
+    blobUrlCache.delete(oldestKey);
+    if (oldestUrl) {
+      try {
+        URL.revokeObjectURL(oldestUrl);
+      } catch {
+        // Ignore revoke errors in non-browser test environments
+      }
+    }
+  }
+}
+
+export function clearBlobUrlCache(): void {
+  for (const blobUrl of blobUrlCache.values()) {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      // Ignore revoke errors in non-browser test environments
+    }
+  }
+  blobUrlCache.clear();
+}
+
+export function getBlobUrlCacheSize(): number {
+  return blobUrlCache.size;
+}
 
 /**
  * 判断一个已解析的图片 URL 是否需要转换为 `blob:` 才能通过共享包白名单。
@@ -56,7 +99,12 @@ function decodeBase64ToBytes(base64: string): Uint8Array | null {
 export function dataUrlToBlobUrl(url: string): string | null {
   const trimmed = url.trim();
   const cached = blobUrlCache.get(trimmed);
-  if (cached) return cached;
+  if (cached) {
+    // Promote to most-recently-used in LRU order
+    blobUrlCache.delete(trimmed);
+    blobUrlCache.set(trimmed, cached);
+    return cached;
+  }
 
   const match = DATA_URL_RE.exec(trimmed);
   if (!match) return null;
@@ -79,7 +127,7 @@ export function dataUrlToBlobUrl(url: string): string | null {
   try {
     const blob = new Blob([bytes as unknown as BlobPart], { type: mime });
     const blobUrl = URL.createObjectURL(blob);
-    blobUrlCache.set(trimmed, blobUrl);
+    setBlobUrlCache(trimmed, blobUrl);
     return blobUrl;
   } catch {
     return null;

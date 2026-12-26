@@ -158,6 +158,10 @@ export function measureTabTitleWidth(title: string, isActive: boolean): number {
  * - Compact state: widest tabs are water-drained while respecting each minWidth.
  * - Extreme narrow: proportional compression with a 32px floor so the strip never overflows.
  */
+function safeFinite(value: number, fallback = 0): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
 export function allocateTabWidths(
   items: ReadonlyArray<{
     naturalWidth: number;
@@ -169,10 +173,16 @@ export function allocateTabWidths(
 ): number[] {
   const n = items.length;
   if (n === 0) return [];
-  const avail = Math.max(0, Math.floor(availForTabs));
-  const natural = items.map((item) => Math.max(0, Math.round(item.naturalWidth)));
-  const mins = items.map((item) => Math.max(0, Math.round(item.minWidth)));
-  const chromes = items.map((item) => Math.max(0, Math.round(item.chromePx ?? 0)));
+  const avail = Math.max(0, Math.floor(safeFinite(availForTabs, 0)));
+  const natural = items.map((item) =>
+    Math.max(0, Math.round(safeFinite(item.naturalWidth, 0)))
+  );
+  const mins = items.map((item) =>
+    Math.max(0, Math.round(safeFinite(item.minWidth, 0)))
+  );
+  const chromes = items.map((item) =>
+    Math.max(0, Math.round(safeFinite(item.chromePx ?? 0, 0)))
+  );
   const sumNatural = natural.reduce((sum, w) => sum + w, 0);
   const sumMin = mins.reduce((sum, w) => sum + w, 0);
   const maxNatural = Math.max(...natural);
@@ -439,11 +449,12 @@ export function computeOverflowPopoverLeft(
   popoverWidth: number,
   viewportPadding = 8
 ): number {
-  const maxLeft = Math.max(
-    viewportPadding,
-    headerWidth - popoverWidth - viewportPadding
-  );
-  return clamp(anchorLeftInHeader, viewportPadding, maxLeft);
+  const safeAnchor = safeFinite(anchorLeftInHeader, viewportPadding);
+  const safeHeader = Math.max(0, safeFinite(headerWidth, 0));
+  const safePopover = Math.max(0, safeFinite(popoverWidth, 0));
+  const safePad = Math.max(0, safeFinite(viewportPadding, 8));
+  const maxLeft = Math.max(safePad, safeHeader - safePopover - safePad);
+  return clamp(safeAnchor, safePad, maxLeft);
 }
 
 /**
@@ -457,14 +468,18 @@ export function computeOverflowBridge(
   popoverLeft: number,
   popoverWidth: number
 ): { bridgeLeft: number; bridgeWidth: number } {
-  let bridgeLeft = anchorLeftInHeader - popoverLeft - 3;
-  let bridgeWidth = anchorWidth + 6;
+  const safeAnchor = safeFinite(anchorLeftInHeader, 0);
+  const safeAnchorW = Math.max(0, safeFinite(anchorWidth, 0));
+  const safePopoverL = safeFinite(popoverLeft, 0);
+  const safePopoverW = Math.max(0, safeFinite(popoverWidth, 0));
+  let bridgeLeft = safeAnchor - safePopoverL - 3;
+  let bridgeWidth = safeAnchorW + 6;
   if (bridgeLeft < 0) {
     bridgeWidth += bridgeLeft;
     bridgeLeft = 0;
   }
-  if (bridgeLeft + bridgeWidth > popoverWidth) {
-    bridgeWidth = Math.max(0, popoverWidth - bridgeLeft);
+  if (bridgeLeft + bridgeWidth > safePopoverW) {
+    bridgeWidth = Math.max(0, safePopoverW - bridgeLeft);
   }
   return { bridgeLeft, bridgeWidth: Math.max(0, bridgeWidth) };
 }
@@ -477,7 +492,8 @@ export interface CollapsedOverflowLayout {
 
 /**
  * Computes the placement of the collapsed (44px) overflow popover relative to
- * the header, preferring the space right of `+N` and falling back to the left.
+ * the header, preferring the space right of `+N` and falling back to the left
+ * without overlapping the anchor button.
  */
 export function computeCollapsedOverflowLayout(
   anchorLeftInHeader: number,
@@ -486,11 +502,19 @@ export function computeCollapsedOverflowLayout(
   actionsWidth: number,
   padding = 6
 ): CollapsedOverflowLayout {
-  const rightStart = anchorLeftInHeader + anchorWidth + 4;
-  const rightAvail = headerWidth - actionsWidth - rightStart - padding;
+  const safeAnchor = Math.max(0, safeFinite(anchorLeftInHeader, 0));
+  const safeAnchorW = Math.max(0, safeFinite(anchorWidth, 0));
+  const safeHeader = Math.max(0, safeFinite(headerWidth, 0));
+  const safeActions = Math.max(0, safeFinite(actionsWidth, 0));
+  const safePad = Math.max(0, safeFinite(padding, 6));
+  const rightStart = safeAnchor + safeAnchorW + 4;
+  const rightAvail = Math.max(0, safeHeader - safeActions - rightStart - safePad);
   if (rightAvail >= 96) {
     return { left: rightStart, maxWidth: rightAvail, side: "right" };
   }
-  const leftWidth = Math.max(80, anchorLeftInHeader - padding - 4);
-  return { left: padding, maxWidth: leftWidth, side: "left" };
+  const leftAvail = Math.max(0, safeAnchor - safePad - 4);
+  if (leftAvail >= rightAvail) {
+    return { left: safePad, maxWidth: leftAvail, side: "left" };
+  }
+  return { left: rightStart, maxWidth: rightAvail, side: "right" };
 }

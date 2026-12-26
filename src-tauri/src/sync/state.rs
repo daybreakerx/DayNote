@@ -35,24 +35,51 @@ impl CloudRegion {
     }
 
     pub fn resolve_origin(self) -> String {
-        if let Ok(override_url) = std::env::var("DAYNOTE_CLOUD_URL") {
-            let trimmed = override_url.trim().trim_end_matches('/');
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
+        let allow_override = cfg!(debug_assertions)
+            || std::env::var("DAYNOTE_ALLOW_CLOUD_OVERRIDE")
+                .ok()
+                .is_some_and(|v| v.trim() == "1");
+        if allow_override {
+            if let Some(url) = read_validated_origin_env("DAYNOTE_CLOUD_URL") {
+                return url;
+            }
+            let region_var = match self {
+                Self::Cn => "DAYNOTE_CLOUD_CN_URL",
+                Self::Global => "DAYNOTE_CLOUD_GLOBAL_URL",
+            };
+            if let Some(url) = read_validated_origin_env(region_var) {
+                return url;
             }
         }
         match self {
-            Self::Cn => std::env::var("DAYNOTE_CLOUD_CN_URL")
-                .ok()
-                .map(|v| v.trim().trim_end_matches('/').to_string())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| DEFAULT_CN_CLOUD_ORIGIN.to_string()),
-            Self::Global => std::env::var("DAYNOTE_CLOUD_GLOBAL_URL")
-                .ok()
-                .map(|v| v.trim().trim_end_matches('/').to_string())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| DEFAULT_GLOBAL_CLOUD_ORIGIN.to_string()),
+            Self::Cn => DEFAULT_CN_CLOUD_ORIGIN.to_string(),
+            Self::Global => DEFAULT_GLOBAL_CLOUD_ORIGIN.to_string(),
         }
+    }
+}
+
+fn read_validated_origin_env(var_name: &str) -> Option<String> {
+    let raw = std::env::var(var_name).ok()?;
+    validate_cloud_origin_override(&raw)
+}
+
+fn validate_cloud_origin_override(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    match parsed.scheme() {
+        "https" => Some(trimmed.to_string()),
+        "http" => {
+            let host = parsed.host_str().unwrap_or("");
+            if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -571,5 +598,24 @@ mod tests {
         let parsed: PersistedAccountConfig = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.region, CloudRegion::Cn);
         assert!(!parsed.region_manually_selected);
+    }
+
+    #[test]
+    fn cloud_origin_override_enforces_https_except_loopback() {
+        assert_eq!(
+            validate_cloud_origin_override("https://staging.daynote.app/"),
+            Some("https://staging.daynote.app".to_string())
+        );
+        assert_eq!(
+            validate_cloud_origin_override("http://localhost:3000/"),
+            Some("http://localhost:3000".to_string())
+        );
+        assert_eq!(
+            validate_cloud_origin_override("http://127.0.0.1:8787"),
+            Some("http://127.0.0.1:8787".to_string())
+        );
+        assert_eq!(validate_cloud_origin_override("http://evil.example.com"), None);
+        assert_eq!(validate_cloud_origin_override("javascript:alert(1)"), None);
+        assert_eq!(validate_cloud_origin_override("   "), None);
     }
 }

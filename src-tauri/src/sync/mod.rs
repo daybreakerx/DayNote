@@ -137,11 +137,18 @@ pub struct McpOverviewResponse {
     pub endpoints: McpEndpoints,
 }
 
+const ME_FLAGS_CACHE_TTL: Duration = Duration::from_secs(600);
+const SSE_TCP_KEEPALIVE_SECS: u64 = 30;
+const SSE_READ_IDLE_TIMEOUT_SECS: u64 = 65;
+
 struct RuntimeState {
     config: PersistedAccountConfig,
     status: SyncStatusKind,
     access_token: Option<String>,
     access_expires_at: Option<Instant>,
+    pending_refresh_token: Option<(String, String)>,
+    me_flags_fetched_at: Option<Instant>,
+    preflight_cache: Option<(PathBuf, Option<std::time::SystemTime>, SyncPreflightReport)>,
     subscription: Option<SubscriptionSummary>,
     quota: Option<SyncQuota>,
     mcp_enabled: bool,
@@ -233,6 +240,9 @@ impl SyncManager {
                 status: initial_status,
                 access_token: None,
                 access_expires_at: None,
+                pending_refresh_token: None,
+                me_flags_fetched_at: None,
+                preflight_cache: None,
                 subscription: None,
                 quota: None,
                 mcp_enabled: false,
@@ -576,10 +586,29 @@ impl SyncManager {
 
     pub fn snapshot(&self, app: &AppHandle) -> SyncSnapshot {
         let notes_dir = current_notes_dir(app);
-        let preflight = notes_dir
+        let dir_mtime = notes_dir
             .as_deref()
-            .map(run_directory_preflight)
-            .unwrap_or_default();
+            .and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+        let cached_preflight = notes_dir.as_deref().and_then(|dir| {
+            let guard = self.inner.lock().ok()?;
+            let (cached_dir, cached_mtime, report) = guard.preflight_cache.as_ref()?;
+            if cached_dir == dir && *cached_mtime == dir_mtime {
+                Some(report.clone())
+            } else {
+                None
+            }
+        });
+        let preflight = match (notes_dir.as_deref(), cached_preflight) {
+            (_, Some(hit)) => hit,
+            (Some(dir), None) => {
+                let computed = run_directory_preflight(dir);
+                if let Ok(mut guard) = self.inner.lock() {
+                    guard.preflight_cache = Some((dir.to_path_buf(), dir_mtime, computed.clone()));
+                }
+                computed
+            }
+            (None, None) => SyncPreflightReport::default(),
+        };
         let notes_dir_str = notes_dir
             .as_deref()
             .map(|p| p.to_string_lossy().to_string());
@@ -788,6 +817,8 @@ impl SyncManager {
                             Instant::now()
                                 + Duration::from_secs(exchanged.expires_in.max(60) as u64),
                         );
+                        guard.pending_refresh_token = None;
+                        guard.me_flags_fetched_at = None;
                         guard.mcp_enabled = exchanged.user.mcp_enabled;
                         guard.avatar_url = exchanged.user.avatar_url.clone();
                         guard.created_at = exchanged.user.created_at.clone();
@@ -912,6 +943,8 @@ impl SyncManager {
                     guard.conflicts.clear();
                     guard.warnings.clear();
                     guard.consecutive_error_count = 0;
+                    guard.preflight_cache = None;
+                    guard.last_known_cursor = 0;
                 }
             }
         }
@@ -958,18 +991,34 @@ impl SyncManager {
             return Ok((origin, account_id, device_id, token));
         }
 
-        let refresh_token = match load_refresh_token(&account_id, &self.config_dir)? {
-            Some(token) => token,
-            None => {
-                let msg = crate::i18n::pick(
-                    REFRESH_INVALID_MESSAGE,
-                    "Credentials expired. Please sign in to your DayNote account again.",
-                )
-                .to_string();
+        let pending_in_mem = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.pending_refresh_token.clone())
+            .and_then(|(aid, tok)| if aid == account_id { Some(tok) } else { None });
+
+        let refresh_token = if let Some(tok) = pending_in_mem {
+            if save_refresh_token(&account_id, &self.config_dir, &tok).is_ok() {
                 if let Ok(mut guard) = self.inner.lock() {
-                    mark_session_auth_expired(&mut guard, &self.config_dir, msg.clone());
+                    guard.pending_refresh_token = None;
                 }
-                return Err(format!("{REAUTH_REQUIRED_PREFIX}{msg}"));
+            }
+            tok
+        } else {
+            match load_refresh_token(&account_id, &self.config_dir)? {
+                Some(token) => token,
+                None => {
+                    let msg = crate::i18n::pick(
+                        REFRESH_INVALID_MESSAGE,
+                        "Credentials expired. Please sign in to your DayNote account again.",
+                    )
+                    .to_string();
+                    if let Ok(mut guard) = self.inner.lock() {
+                        mark_session_auth_expired(&mut guard, &self.config_dir, msg.clone());
+                    }
+                    return Err(format!("{REAUTH_REQUIRED_PREFIX}{msg}"));
+                }
             }
         };
 
@@ -997,7 +1046,18 @@ impl SyncManager {
                 return Err(err);
             }
         };
-        save_refresh_token(&account_id, &self.config_dir, &refreshed.refresh_token)?;
+        if let Err(err) = save_refresh_token(&account_id, &self.config_dir, &refreshed.refresh_token)
+        {
+            eprintln!(
+                "[DayNote] warn: failed to persist rotated refresh token to keyring, retaining in memory for retry: {err}"
+            );
+            if let Ok(mut guard) = self.inner.lock() {
+                guard.pending_refresh_token =
+                    Some((account_id.clone(), refreshed.refresh_token.clone()));
+            }
+        } else if let Ok(mut guard) = self.inner.lock() {
+            guard.pending_refresh_token = None;
+        }
 
         let expires_at =
             Instant::now() + Duration::from_secs(refreshed.expires_in.max(60) as u64);
@@ -1011,6 +1071,7 @@ impl SyncManager {
     pub async fn sync_now(&self, app: &AppHandle) -> Result<SyncSnapshot, String> {
         if let Ok(mut guard) = self.inner.lock() {
             guard.sse_replaced_paused = false;
+            guard.me_flags_fetched_at = None;
         }
         self.sync_now_internal(app).await?;
         self.ensure_sse_running(app.clone());
@@ -1029,36 +1090,56 @@ impl SyncManager {
         let (origin, account_id, device_id, access_token) =
             self.ensure_valid_access_token().await?;
 
-        // Refresh user & subscription summary so expired state is accurately reflected
-        let me = fetch_me(&self.http, &origin, &access_token).await?;
-        let writable = me.subscription.as_ref().is_some_and(|s| s.writable);
-        let deletion_scheduled_at = me.deletion_scheduled_at.clone();
-        let deletion_pending = deletion_scheduled_at.is_some();
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.mcp_enabled = me.mcp_enabled;
-            guard.subscription = me.subscription.clone();
-            guard.config.email = Some(me.email.clone());
-            guard.config.display_name = me.display_name.clone();
-            guard.avatar_url = me.avatar_url.clone();
-            guard.created_at = me.created_at.clone();
-            // `/v1/me` 是权威来源：撤销注销后这里会把标记清掉，同步循环随之恢复。
-            if guard.config.deletion_scheduled_at != deletion_scheduled_at
-                || guard.config.deletion_pending != deletion_pending
-            {
-                guard.config.deletion_scheduled_at = deletion_scheduled_at.clone();
-                guard.config.deletion_pending = deletion_pending;
-                let _ = guard.config.save(&self.config_dir);
+        let cached_profile = self.inner.lock().ok().and_then(|guard| {
+            let fetched_at = guard.me_flags_fetched_at?;
+            if fetched_at.elapsed() < ME_FLAGS_CACHE_TTL && guard.subscription.is_some() {
+                Some((
+                    guard.subscription.as_ref().is_some_and(|s| s.writable),
+                    guard.config.deletion_pending,
+                    guard.config.deletion_scheduled_at.clone(),
+                ))
+            } else {
+                None
             }
-        }
+        });
 
-        // Best-effort feature flags evaluation (only when logged in; never fails sync).
-        if let Ok(flags) =
-            fetch_feature_flags(&self.http, &origin, &access_token, &self.app_version).await
-        {
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.feature_flags = flags;
-            }
-        }
+        let (writable, deletion_pending, deletion_scheduled_at) =
+            if let Some(cached) = cached_profile {
+                cached
+            } else {
+                // Refresh user & subscription summary (cached for 10 min; invalidated on login / manual sync / 403).
+                let me = fetch_me(&self.http, &origin, &access_token).await?;
+                let writable = me.subscription.as_ref().is_some_and(|s| s.writable);
+                let deletion_scheduled_at = me.deletion_scheduled_at.clone();
+                let deletion_pending = deletion_scheduled_at.is_some();
+                if let Ok(mut guard) = self.inner.lock() {
+                    guard.mcp_enabled = me.mcp_enabled;
+                    guard.subscription = me.subscription.clone();
+                    guard.config.email = Some(me.email.clone());
+                    guard.config.display_name = me.display_name.clone();
+                    guard.avatar_url = me.avatar_url.clone();
+                    guard.created_at = me.created_at.clone();
+                    guard.me_flags_fetched_at = Some(Instant::now());
+                    // `/v1/me` 是权威来源：撤销注销后这里会把标记清掉，同步循环随之恢复。
+                    if guard.config.deletion_scheduled_at != deletion_scheduled_at
+                        || guard.config.deletion_pending != deletion_pending
+                    {
+                        guard.config.deletion_scheduled_at = deletion_scheduled_at.clone();
+                        guard.config.deletion_pending = deletion_pending;
+                        let _ = guard.config.save(&self.config_dir);
+                    }
+                }
+
+                // Best-effort feature flags evaluation (only when logged in; never fails sync).
+                if let Ok(flags) =
+                    fetch_feature_flags(&self.http, &origin, &access_token, &self.app_version).await
+                {
+                    if let Ok(mut guard) = self.inner.lock() {
+                        guard.feature_flags = flags;
+                    }
+                }
+                (writable, deletion_pending, deletion_scheduled_at)
+            };
 
         // `/v1/me` 在冷静期仍放行（allowPendingDeletion），因此可以在发出任何
         // 同步请求之前就识别冷静期并直接返回，避免后台拿 403 死循环刷接口。
@@ -1202,6 +1283,9 @@ impl SyncManager {
                         guard.access_token = None;
                         guard.access_expires_at = None;
                     }
+                    if err.starts_with("HTTP_403:") {
+                        guard.me_flags_fetched_at = None;
+                    }
                     if is_reauth_required(&err) {
                         // 会话已在 `ensure_valid_access_token` 中清理并写入提示，
                         // 这里保持原样，不再覆盖成原始错误串，也不重试。
@@ -1297,6 +1381,7 @@ impl SyncManager {
         tauri::async_runtime::spawn(async move {
             let mut stop_rx = stop_rx;
             let sse_client = reqwest::Client::builder()
+                .tcp_keepalive(Duration::from_secs(SSE_TCP_KEEPALIVE_SECS))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new());
             // 普通 401（访问令牌过期）只允许清一次缓存令牌并刷新重试，
@@ -1440,6 +1525,17 @@ impl SyncManager {
                     trigger.notify_one();
                 }
 
+                // Seed in-memory cursor once on SSE connect so hot data events never hit disk.
+                let seed_cursor = current_notes_dir(&app)
+                    .and_then(|d| SyncStateFile::load(&d).ok().flatten())
+                    .map(|s| s.last_cursor)
+                    .unwrap_or(0);
+                if seed_cursor > 0 {
+                    if let Ok(mut state) = inner.lock() {
+                        state.last_known_cursor = state.last_known_cursor.max(seed_cursor);
+                    }
+                }
+
                 let connected_at = Instant::now();
                 let mut stream = resp.bytes_stream();
                 let mut buffer = String::new();
@@ -1447,7 +1543,13 @@ impl SyncManager {
                 let stopped_by_signal = 'sse_read: loop {
                     let next_chunk = tokio::select! {
                         _ = &mut stop_rx => break 'sse_read true,
-                        chunk = stream.next() => chunk,
+                        chunk = tokio::time::timeout(
+                            Duration::from_secs(SSE_READ_IDLE_TIMEOUT_SECS),
+                            stream.next(),
+                        ) => match chunk {
+                            Ok(item) => item,
+                            Err(_) => break 'sse_read false,
+                        },
                     };
                     let Some(Ok(bytes)) = next_chunk else {
                         break 'sse_read false;
@@ -1478,15 +1580,10 @@ impl SyncManager {
                                 if let Some(remote_cursor) = val.get("cursor").and_then(|v| v.as_i64()) {
                                     let prev_cursor = val.get("prevCursor").and_then(|v| v.as_i64());
                                     let origin_client_id = val.get("originClientId").and_then(|v| v.as_str());
-                                    let disk_cursor = current_notes_dir(&app)
-                                        .and_then(|d| SyncStateFile::load(&d).ok().flatten())
-                                        .map(|s| s.last_cursor)
-                                        .unwrap_or(0);
-                                    let (in_mem_cursor, self_device_id) = inner
+                                    let (local_cursor, self_device_id) = inner
                                         .lock()
                                         .map(|g| (g.last_known_cursor, g.config.device_id.clone()))
                                         .unwrap_or((0, None));
-                                    let local_cursor = disk_cursor.max(in_mem_cursor);
 
                                     match evaluate_sse_cursor_event(
                                         local_cursor,
@@ -1936,6 +2033,8 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
 
     guard.access_token = None;
     guard.access_expires_at = None;
+    guard.pending_refresh_token = None;
+    guard.me_flags_fetched_at = None;
     guard.subscription = None;
     guard.quota = None;
     guard.mcp_enabled = false;
@@ -2442,6 +2541,9 @@ mod sse_v2_replaced_tests {
             status: SyncStatusKind::Synced,
             access_token: Some("tok".to_string()),
             access_expires_at: None,
+            pending_refresh_token: None,
+            me_flags_fetched_at: None,
+            preflight_cache: None,
             subscription: None,
             quota: None,
             mcp_enabled: true,
@@ -2509,6 +2611,9 @@ mod sse_v2_replaced_tests {
             status: SyncStatusKind::Synced,
             access_token: None,
             access_expires_at: None,
+            pending_refresh_token: None,
+            me_flags_fetched_at: None,
+            preflight_cache: None,
             subscription: None,
             quota: None,
             mcp_enabled: false,

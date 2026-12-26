@@ -53,11 +53,14 @@ export const en: Record<TranslationKey, string> = {
 
   // StickyNoteWindow
   "note.localSaveFailed": "Local save failed: {{error}}",
+  "note.unsavedBadge": "Unsaved",
+  "note.defaultTitlePrefix": "Note",
   "note.unsavedRetry": "Local changes are still saving. Please try again.",
   "note.remoteConflictSaved": "Cloud update detected; unsaved edits saved as a conflict copy",
   "note.remoteConflictSaveFailed": "Failed to save conflict copy; kept current edits",
   "note.imageTooLargeLocalOnly": "Image exceeds 5 MB; saved locally only (not synced to cloud)",
   "note.imageTooLargeLocalLimit": "Image exceeds the 20 MB local size limit and was not inserted",
+  "note.svgImageUnsupported": "SVG images are not supported for inline paste. Use PNG, JPG, WebP, or GIF instead.",
   "note.pasteImageFailed": "Failed to paste image: {{error}}",
   "note.undockEdge": "Undock from {{edge}} edge",
   "note.dockHint": "Auto-hide at edge (drag to screen edge)",

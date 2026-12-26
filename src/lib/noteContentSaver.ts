@@ -7,6 +7,7 @@ export interface NoteContentSaverOptions {
   setEditingDirty: (noteId: string, dirty: boolean) => Promise<void> | void;
   flushCloudSync: () => void;
   onSaveError?: (noteId: string, error: unknown) => void;
+  onSaveSuccess?: (noteId: string) => void;
   debounceMs?: number;
   retryDelayMs?: number;
 }
@@ -75,13 +76,17 @@ export class NoteContentSaver {
       urgentCloud: prevUrgent || Boolean(opts?.urgentCloud),
     };
     state.pending = entry;
-    this.armTimer(noteId, state, entry);
+    // While a conflict backup is in flight for this note, hold new keystrokes in
+    // `state.pending` without writing them back to the original note until backup settles.
+    if (state.backups.size === 0) {
+      this.armTimer(noteId, state, entry);
+    }
     this.syncDirty(noteId, state);
   }
 
   flush(noteId: string, cloudAfter = false): void {
     const state = this.notes.get(noteId);
-    if (!state?.pending) return;
+    if (!state?.pending || state.backups.size > 0) return;
     const entry = state.pending;
     if (entry.timer) {
       clearTimeout(entry.timer);
@@ -183,8 +188,17 @@ export class NoteContentSaver {
           urgentCloud: true,
         };
         state.pending = restoredEntry;
-        this.armTimer(noteId, state, restoredEntry);
+        if (state.backups.size === 0) {
+          this.armTimer(noteId, state, restoredEntry);
+        }
         restored = true;
+      } else if (
+        state.backups.size === 0 &&
+        state.pending !== null &&
+        state.pending.timer === null
+      ) {
+        // Keystrokes arrived while backup was in flight; now safe to arm debounced write.
+        this.armTimer(noteId, state, state.pending);
       }
       this.syncDirty(noteId, state);
       return {
@@ -261,6 +275,11 @@ export class NoteContentSaver {
         () => {
           if (state.generation !== gen) return;
           if (entry !== null && state.pending === entry) state.pending = null;
+          try {
+            this.options.onSaveSuccess?.(noteId);
+          } catch {
+            // Ignore UI callback errors
+          }
           if (urgentCloud) {
             try {
               this.options.flushCloudSync();
@@ -305,6 +324,7 @@ export class NoteContentSaver {
     state: NoteState,
     entry: PendingEntry
   ): void {
+    if (state.backups.size > 0) return;
     if (entry.timer) {
       clearTimeout(entry.timer);
       entry.timer = null;

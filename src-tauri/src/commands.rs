@@ -38,6 +38,25 @@ pub struct AppState {
     pub buffer_save_seqs: Mutex<HashMap<String, HashMap<String, u64>>>,
 }
 
+fn is_privileged_window_label(label: &str) -> bool {
+    matches!(
+        label,
+        crate::settings::SETTINGS_WINDOW_LABEL | crate::tray::TRAY_MENU_LABEL | "tray"
+    )
+}
+
+fn ensure_privileged_window(window: &WebviewWindow) -> Result<(), String> {
+    if is_privileged_window_label(window.label()) {
+        Ok(())
+    } else {
+        Err(crate::i18n::pick(
+            "当前窗口无权执行此应用级操作",
+            "This window is not authorized to perform this application-level operation",
+        )
+        .to_string())
+    }
+}
+
 fn save_seq_is_stale(
     seqs: &HashMap<String, HashMap<String, u64>>,
     window_label: &str,
@@ -82,6 +101,19 @@ mod buffer_seq_tests {
         assert!(!save_seq_is_stale(&seqs, "win-2", "note-1", 1));
         seqs.remove("win-1");
         assert!(!save_seq_is_stale(&seqs, "win-1", "note-1", 1));
+    }
+
+    #[test]
+    fn privileged_window_label_allows_only_settings_and_tray() {
+        assert!(is_privileged_window_label("settings"));
+        assert!(is_privileged_window_label("tray-menu"));
+        assert!(is_privileged_window_label("tray"));
+        assert!(!is_privileged_window_label("note-win-1"));
+        assert!(!is_privileged_window_label("doc-1"));
+        assert!(!is_privileged_window_label("note-popup"));
+        assert!(!is_privileged_window_label("cheatsheet"));
+        assert!(!is_privileged_window_label("updater"));
+        assert!(!is_privileged_window_label("tray-preview"));
     }
 
     #[test]
@@ -293,27 +325,48 @@ pub fn create_note_and_open_with_options(
 }
 
 #[tauri::command]
-pub async fn list_notes(state: State<'_, AppState>) -> Result<Vec<Note>, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    store.list_notes().map_err(|e| e.to_string())
+pub async fn list_notes(app: AppHandle) -> Result<Vec<Note>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .list_notes()
+            .map_err(|e| crate::i18n::format_core_error(&e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Lightweight title list backed solely by `.daynote/meta.json` (zero `.md` disk reads).
 #[tauri::command]
-pub async fn list_note_titles(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    let records = store.list_records().map_err(|e| e.to_string())?;
-    Ok(records
-        .into_iter()
-        .map(|r| r.meta.title)
-        .filter(|t| !t.is_empty())
-        .collect())
+pub async fn list_note_titles(app: AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let records = store
+            .list_records()
+            .map_err(|e| crate::i18n::format_core_error(&e))?;
+        Ok(records
+            .into_iter()
+            .map(|r| r.meta.title)
+            .filter(|t| !t.is_empty())
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn get_note(state: State<'_, AppState>, id: String) -> Result<Note, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    store.get_note(&id).map_err(|e| e.to_string())
+pub async fn get_note(app: AppHandle, id: String) -> Result<Note, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .get_note(&id)
+            .map_err(|e| crate::i18n::format_core_error(&e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn create_local_note_only(
@@ -502,7 +555,7 @@ pub async fn rename_note(
 ) -> Result<Note, String> {
     let trimmed = title.trim();
     if trimmed.is_empty() {
-        return Err("便签名称不能为空".to_string());
+        return Err(crate::i18n::pick("便签名称不能为空", "Note title cannot be empty").to_string());
     }
     let note = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -673,12 +726,6 @@ pub async fn delete_note(
 
     tray::emit_tray_refresh(&app);
     Ok(())
-}
-
-#[tauri::command]
-pub async fn get_notes_dir(state: State<'_, AppState>) -> Result<String, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    Ok(store.notes_dir().to_string_lossy().to_string())
 }
 
 fn resolve_note_for_id_or_label(app: &AppHandle, id_or_label: &str) -> Result<Note, String> {
@@ -919,7 +966,11 @@ pub async fn detach_tab_to_window(
             .ok_or_else(|| format!("window not registered: {label}"))?;
 
         let WindowHost::Group(group_id) = host else {
-            return Err("cannot detach tab from a single-note window".to_string());
+            return Err(crate::i18n::pick(
+                "单便签窗口无法拆出标签页",
+                "Cannot detach a tab from a single-note window",
+            )
+            .to_string());
         };
 
         let outcome = {
@@ -1257,7 +1308,11 @@ pub async fn get_settings(
 }
 
 #[tauri::command]
-pub async fn pick_notes_directory(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_notes_directory(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<String>, String> {
+    ensure_privileged_window(&window)?;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let picked = app_handle.dialog().file().blocking_pick_folder();
@@ -1381,9 +1436,11 @@ fn switch_notes_directory(
 #[tauri::command]
 pub async fn change_notes_directory(
     app: AppHandle,
+    window: WebviewWindow,
     target_dir: String,
     mode: DirectorySwitchMode,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     let trimmed = target_dir.trim().to_string();
     if trimmed.is_empty() {
         return Err(crate::i18n::pick("目标目录不能为空", "Target folder cannot be empty").to_string());
@@ -1419,8 +1476,10 @@ pub async fn change_notes_directory(
 #[tauri::command]
 pub async fn reset_notes_directory(
     app: AppHandle,
+    window: WebviewWindow,
     mode: DirectorySwitchMode,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     if app.state::<SettingsManager>().env_override_dir().is_some() {
         return Err(crate::i18n::pick(
             "当前受环境变量 DAYNOTE_DIR 覆盖，请取消环境变量后再切换存储目录",
@@ -1474,9 +1533,11 @@ pub async fn get_unreadable_files(
 #[tauri::command]
 pub async fn set_autostart_enabled(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     enabled: bool,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.set_autostart_enabled(&app, enabled)?;
     let snapshot = manager.snapshot(&app);
     let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
@@ -1494,7 +1555,10 @@ pub async fn get_markdown_file_assoc_status() -> Result<platform::MarkdownFileAs
 }
 
 #[tauri::command]
-pub async fn set_default_markdown_handler() -> Result<platform::SetDefaultMarkdownResult, String> {
+pub async fn set_default_markdown_handler(
+    window: WebviewWindow,
+) -> Result<platform::SetDefaultMarkdownResult, String> {
+    ensure_privileged_window(&window)?;
     platform::set_default_markdown_handler()
 }
 
@@ -1555,8 +1619,10 @@ fn filter_live_unreferenced_targets(
 #[tauri::command]
 pub async fn trash_unreferenced_assets(
     app: AppHandle,
+    window: WebviewWindow,
     rel_paths: Vec<String>,
 ) -> Result<TrashAssetsResult, String> {
+    ensure_privileged_window(&window)?;
     let notes_dir = {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -1645,72 +1711,88 @@ pub async fn check_shortcut_availability(
 #[tauri::command]
 pub async fn update_shortcuts(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     shortcuts: ShortcutConfig,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_shortcuts(&app, shortcuts)
 }
 
 #[tauri::command]
 pub async fn update_dock_hide_mode(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     mode: DockHideMode,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_dock_hide_mode(&app, mode)
 }
 
 #[tauri::command]
 pub async fn update_dock_strip_width(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     width: u32,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_dock_strip_width(&app, width)
 }
 
 #[tauri::command]
 pub async fn update_dock_peek_width(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     width: u32,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_dock_peek_width(&app, width)
 }
 
 #[tauri::command]
 pub async fn update_dock_handle_length(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     length: u32,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_dock_handle_length(&app, length)
 }
 
 #[tauri::command]
 pub async fn update_default_note_color(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     color: NoteColor,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_default_note_color(&app, color)
 }
 
 #[tauri::command]
 pub async fn update_new_note_mode(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     mode: NewNoteMode,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_new_note_mode(&app, mode)
 }
 
 #[tauri::command]
 pub async fn set_app_language(
     app: AppHandle,
+    window: WebviewWindow,
     manager: State<'_, SettingsManager>,
     language: crate::i18n::AppLanguage,
 ) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
     manager.update_language(&app, language)
 }
 

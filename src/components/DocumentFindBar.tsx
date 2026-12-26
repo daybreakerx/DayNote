@@ -121,7 +121,7 @@ export function DocumentFindBar({
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 if (e.shiftKey) {
                   onPrev();

@@ -16,6 +16,13 @@ export class ImageTooLargeError extends Error {
   }
 }
 
+export class SvgImageUnsupportedError extends Error {
+  constructor() {
+    super("SVG images are not supported for inline preview");
+    this.name = "SvgImageUnsupportedError";
+  }
+}
+
 export function validateLocalImageFileSize(
   sizeBytes: number,
   limitBytes = MAX_LOCAL_IMAGE_BYTES
@@ -79,10 +86,22 @@ export function computeScaledDimensions(
 
 async function decodeImageSizeAndDraw(
   blob: Blob
-): Promise<{ width: number; height: number; draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void } | null> {
+): Promise<{
+  width: number;
+  height: number;
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  close?: () => void;
+} | null> {
   if (typeof createImageBitmap === "function") {
     try {
       const bitmap = await createImageBitmap(blob);
+      let closed = false;
+      const closeBitmap = () => {
+        if (!closed) {
+          closed = true;
+          bitmap.close();
+        }
+      };
       return {
         width: bitmap.width,
         height: bitmap.height,
@@ -90,9 +109,10 @@ async function decodeImageSizeAndDraw(
           try {
             ctx.drawImage(bitmap, 0, 0, w, h);
           } finally {
-            bitmap.close();
+            closeBitmap();
           }
         },
+        close: closeBitmap,
       };
     } catch {
       // Fall through to HTMLImageElement decoding
@@ -160,13 +180,15 @@ export async function preparePastedImage(
 ): Promise<PreparedPastedImage> {
   validateLocalImageFileSize(bytes.byteLength);
   const normalizedMime = mimeType.trim().toLowerCase();
-  const isSvg = normalizedMime === "image/svg+xml";
-  if (isSvg || normalizedMime === "image/gif") {
+  if (normalizedMime === "image/svg+xml") {
+    throw new SvgImageUnsupportedError();
+  }
+  if (normalizedMime === "image/gif") {
     return {
       mimeType: normalizedMime,
       bytes,
       exceedsCloudLimit: bytes.byteLength > CLOUD_SYNC_MAX_ASSET_BYTES,
-      isLocalOnlyFormat: isSvg,
+      isLocalOnlyFormat: false,
     };
   }
 
@@ -179,13 +201,18 @@ export async function preparePastedImage(
     };
   }
 
+  let decoded: Awaited<ReturnType<typeof decodeImageSizeAndDraw>> = null;
   try {
-    const rawCopy = new Uint8Array(bytes.byteLength);
-    rawCopy.set(bytes);
-    const sourceBlob = new Blob([rawCopy.buffer], {
+    const blobPart: BlobPart =
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength &&
+      bytes.buffer instanceof ArrayBuffer
+        ? bytes.buffer
+        : (new Uint8Array(bytes).buffer as ArrayBuffer);
+    const sourceBlob = new Blob([blobPart], {
       type: normalizedMime || "image/png",
     });
-    const decoded = await decodeImageSizeAndDraw(sourceBlob);
+    decoded = await decodeImageSizeAndDraw(sourceBlob);
     if (!decoded || decoded.width <= 0 || decoded.height <= 0) {
       return {
         mimeType: normalizedMime || "image/png",
@@ -227,6 +254,8 @@ export async function preparePastedImage(
     }
   } catch {
     // Fall back to original payload
+  } finally {
+    decoded?.close?.();
   }
 
   return {
