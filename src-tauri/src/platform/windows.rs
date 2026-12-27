@@ -1853,6 +1853,16 @@ pub fn register_markdown_file_association() -> Result<bool, String> {
     let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe_raw = exe_path.to_string_lossy();
     let exe = exe_raw.strip_prefix(r"\\?\").unwrap_or(&exe_raw);
+    let default_icon_value = exe_path
+        .parent()
+        .map(|dir| dir.join("icons").join("markdown-file.ico"))
+        .filter(|path| path.is_file())
+        .map(|path| {
+            let raw = path.to_string_lossy();
+            let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+            format!("\"{clean}\",0")
+        })
+        .unwrap_or_else(|| format!("\"{exe}\",0"));
     let prog_id = "DayNote.Markdown";
     let mut changed = false;
 
@@ -1864,7 +1874,7 @@ pub fn register_markdown_file_association() -> Result<bool, String> {
     changed |= reg_set_hkcu_sz(
         &format!(r"Software\Classes\{prog_id}\DefaultIcon"),
         None,
-        &format!("\"{exe}\",0"),
+        &default_icon_value,
     )?;
     changed |= reg_set_hkcu_sz(
         &format!(r"Software\Classes\{prog_id}\shell\open\command"),

@@ -6,7 +6,7 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   WriteRegStr HKCU "Software\Classes\DayNote.Markdown" "" "Markdown Document"
-  WriteRegStr HKCU "Software\Classes\DayNote.Markdown\DefaultIcon" "" '"$INSTDIR\daynote-desktop.exe",0'
+  WriteRegStr HKCU "Software\Classes\DayNote.Markdown\DefaultIcon" "" '"$INSTDIR\icons\markdown-file.ico",0'
   WriteRegStr HKCU "Software\Classes\DayNote.Markdown\shell\open\command" "" '"$INSTDIR\daynote-desktop.exe" "%1"'
   WriteRegStr HKCU "Software\Classes\.md\OpenWithProgids" "DayNote.Markdown" ""
   WriteRegStr HKCU "Software\Classes\.markdown\OpenWithProgids" "DayNote.Markdown" ""

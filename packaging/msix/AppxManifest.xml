@@ -56,6 +56,7 @@
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="daynote-markdown">
             <uap:DisplayName>Markdown Document</uap:DisplayName>
+            <uap:Logo>Assets\MarkdownFileLogo.png</uap:Logo>
             <uap:SupportedFileTypes>
               <uap:FileType>.md</uap:FileType>
               <uap:FileType>.markdown</uap:FileType>
