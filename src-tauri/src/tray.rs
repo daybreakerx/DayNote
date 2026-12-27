@@ -358,19 +358,18 @@ pub fn compute_tray_menu_position(
 
 pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
     let raw_notes = app
-        .state::<AppState>()
-        .store
-        .lock()
-        .ok()
-        .and_then(|store| {
-            let notes = store.list_notes().ok()?;
-            let unreadable_ids = store.unreadable_note_ids();
-            Some(
-                notes
-                    .into_iter()
-                    .filter(|note| !unreadable_ids.contains(&note.meta.id))
-                    .collect::<Vec<_>>(),
-            )
+        .try_state::<AppState>()
+        .and_then(|state| {
+            state.store.lock().ok().and_then(|store| {
+                let notes = store.list_notes().ok()?;
+                let unreadable_ids = store.unreadable_note_ids();
+                Some(
+                    notes
+                        .into_iter()
+                        .filter(|note| !unreadable_ids.contains(&note.meta.id))
+                        .collect::<Vec<_>>(),
+                )
+            })
         })
         .unwrap_or_default();
     let shortcuts = app
@@ -419,6 +418,9 @@ pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
 }
 
 pub fn emit_tray_refresh(app: &AppHandle) {
+    if app.try_state::<AppState>().is_none() {
+        return;
+    }
     let snapshot = build_tray_snapshot(app);
     // Avoid resizing while the tray menu is already visible so hovering rows never jitters.
     if let Some(window) = app.get_webview_window(TRAY_MENU_LABEL) {

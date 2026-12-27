@@ -813,6 +813,37 @@ pub fn is_primary_mouse_down() -> bool {
     false
 }
 
+/// Returns true if a Shift key is currently held down (used at startup to manually enter Safe Mode).
+pub fn is_shift_key_down() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::is_shift_key_down();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::is_shift_key_down();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::is_shift_key_down();
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Displays a native modal fatal error dialog (Windows MessageBoxW) or prints to stderr on
+/// non-Windows platforms when the app cannot initialize WebView2 / Tauri runtime.
+pub fn show_fatal_error_dialog(title: &str, message: &str) {
+    #[cfg(target_os = "windows")]
+    windows::show_fatal_error_dialog(title, message);
+
+    #[cfg(target_os = "macos")]
+    macos::show_fatal_error_dialog(title, message);
+
+    #[cfg(target_os = "linux")]
+    linux::show_fatal_error_dialog(title, message);
+}
+
 /// Opens an external HTTP/HTTPS URL in the user's default browser.
 /// Strictly validates the URL scheme (case-insensitive) to prevent arbitrary local protocol or file execution.
 pub fn open_external_url(url: &str) -> Result<(), String> {

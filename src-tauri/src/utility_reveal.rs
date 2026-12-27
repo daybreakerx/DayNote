@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 
 use crate::cheatsheet::CHEATSHEET_WINDOW_LABEL;
 use crate::platform;
+use crate::recovery::RECOVERY_WINDOW_LABEL;
 use crate::settings::SETTINGS_WINDOW_LABEL;
 use crate::updater::UPDATER_WINDOW_LABEL;
 
@@ -23,7 +24,10 @@ fn pending_map() -> &'static Mutex<HashMap<String, u64>> {
 pub fn is_utility_window_label(label: &str) -> bool {
     matches!(
         label,
-        SETTINGS_WINDOW_LABEL | CHEATSHEET_WINDOW_LABEL | UPDATER_WINDOW_LABEL
+        SETTINGS_WINDOW_LABEL
+            | CHEATSHEET_WINDOW_LABEL
+            | UPDATER_WINDOW_LABEL
+            | RECOVERY_WINDOW_LABEL
     )
 }
 
@@ -162,6 +166,7 @@ mod tests {
         assert!(is_utility_window_label(SETTINGS_WINDOW_LABEL));
         assert!(is_utility_window_label(CHEATSHEET_WINDOW_LABEL));
         assert!(is_utility_window_label(UPDATER_WINDOW_LABEL));
+        assert!(is_utility_window_label(RECOVERY_WINDOW_LABEL));
         assert!(!is_utility_window_label("note-win-1"));
         assert!(!is_utility_window_label("tray-menu"));
     }

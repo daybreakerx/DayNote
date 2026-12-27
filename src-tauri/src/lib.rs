@@ -5,6 +5,7 @@ mod document;
 mod i18n;
 mod note_popup;
 mod platform;
+mod recovery;
 mod settings;
 mod sync;
 mod tray;
@@ -156,6 +157,19 @@ fn handle_shortcut_action(app: &AppHandle, action: ShortcutAction) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let early_config_dir = recovery::resolve_early_config_dir();
+    recovery::install_panic_hook(early_config_dir.clone(), current_version.clone());
+
+    let cli_safe_mode = recovery::has_safe_mode_flag(std::env::args_os());
+    let shift_held = !cfg!(debug_assertions) && platform::is_shift_key_down();
+    let boot_decision = recovery::evaluate_startup_boot_guard(
+        &early_config_dir,
+        &current_version,
+        cli_safe_mode,
+        shift_held,
+    );
+
     let builder = tauri::Builder::default();
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -166,6 +180,13 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if !cfg!(debug_assertions) {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            if app
+                .try_state::<recovery::RecoveryState>()
+                .is_some_and(|r| r.is_active())
+            {
+                let _ = recovery::open_recovery_window(app);
+                return;
+            }
             let cwd_path = (!cwd.trim().is_empty()).then(|| Path::new(&cwd));
             let files = document::extract_markdown_file_args(argv.iter(), cwd_path);
             if app
@@ -216,18 +237,36 @@ pub fn run() {
         )
         .plugin(tauri_plugin_updater::Builder::new().build());
 
-    let app = builder
-        .setup(|app| {
+    let setup_boot_decision = boot_decision.clone();
+    let app = match builder
+        .setup(move |app| {
             let handle = app.handle().clone();
             let settings_manager = settings::SettingsManager::new(&handle);
+            let config_dir = settings_manager.config_dir();
             let notes_dir = settings_manager.resolve_notes_dir();
-            let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
+            let app_version = handle.package_info().version.to_string();
 
             let initial_hide_mode = settings_manager.dock_hide_mode();
             let initial_strip_width = settings_manager.dock_strip_width() as f64;
             let initial_peek_width = settings_manager.dock_peek_width() as f64;
             let initial_handle_length = settings_manager.dock_handle_length() as f64;
+
             app.manage(settings_manager);
+            app.manage(updater::UpdaterManager::new(&handle));
+            app.manage(recovery::RecoveryState::new(
+                &setup_boot_decision,
+                app_version.clone(),
+                config_dir.clone(),
+                notes_dir.clone(),
+                platform::is_packaged_msix(),
+            ));
+
+            if setup_boot_decision.safe_mode {
+                recovery::open_recovery_window(&handle)?;
+                return Ok(());
+            }
+
+            let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
             app.manage(AppState {
                 store: Mutex::new(store),
                 buffer_save_seqs: Mutex::new(std::collections::HashMap::new()),
@@ -243,11 +282,20 @@ pub fn run() {
                 initial_handle_length,
             );
             app.manage(dock_manager);
-            app.manage(updater::UpdaterManager::new(&handle));
             app.manage(sync::SyncManager::new(&handle));
             app.manage(tray::TrayMenuState::new());
             app.manage(note_popup::NotePopupManager::new());
             app.manage(cheatsheet::LastFocusedNoteState::new());
+
+            // Reset boot-guard crash counter once the app sustains 15s of healthy uptime.
+            let healthy_config_dir = config_dir;
+            let healthy_version = app_version;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(
+                    recovery::HEALTHY_UPTIME_SECS,
+                ));
+                recovery::mark_boot_healthy(&healthy_config_dir, &healthy_version);
+            });
 
             // Ensure Windows per-user Markdown handler ProgID stays registered on NSIS installs
             // without blocking the main setup thread.
@@ -386,16 +434,46 @@ pub fn run() {
             commands::reveal_document_in_folder,
             commands::reveal_document_window,
             commands::force_close_document_window,
+            commands::report_frontend_error,
+            commands::get_recovery_state,
+            commands::recovery_open_notes_dir,
+            commands::recovery_open_logs_dir,
+            commands::recovery_reset_layout,
+            commands::recovery_reset_settings,
+            commands::recovery_relaunch_normal,
+            commands::recovery_quit_app,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building DayNote");
+    {
+        Ok(app) => app,
+        Err(error) => {
+            let err_text = error.to_string();
+            let crash_log_path = recovery::record_fatal_error(
+                &early_config_dir,
+                &current_version,
+                "tauri_build",
+                &err_text,
+            );
+            let is_zh = platform::detect_system_language_is_chinese();
+            let (title, message) =
+                recovery::format_fatal_build_error_dialog(is_zh, &err_text, &crash_log_path);
+            platform::show_fatal_error_dialog(&title, &message);
+            return;
+        }
+    };
 
     // Keep DayNote resident in the system tray when the sticky-note subsystem is active.
-    // When cold-launched purely with `.md` file args (document-only mode), exit cleanly once
-    // the last standalone document window closes.
+    // When cold-launched purely with `.md` file args (document-only mode) or in Safe Mode,
+    // exit cleanly once the last window closes.
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() {
+                let in_safe_mode = app_handle
+                    .try_state::<recovery::RecoveryState>()
+                    .is_some_and(|r| r.is_active());
+                if in_safe_mode {
+                    return;
+                }
                 let sticky_started = app_handle
                     .try_state::<StickySubsystemState>()
                     .map(|s| s.is_started())
@@ -410,6 +488,17 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            if let Some(recovery_state) = app_handle.try_state::<recovery::RecoveryState>() {
+                let should_mark_clean = !recovery_state.is_active()
+                    || (recovery_state.reason() != Some(recovery::RecoveryReason::CrashLoop)
+                        && recovery_state.consecutive_crashes() == 0);
+                if should_mark_clean {
+                    recovery::mark_clean_exit(
+                        recovery_state.config_dir(),
+                        recovery_state.current_version(),
+                    );
+                }
+            }
             note_popup::hide_note_popup(app_handle);
             platform::destroy_native_tooltip();
             platform::clear_all_dock_handles(app_handle);

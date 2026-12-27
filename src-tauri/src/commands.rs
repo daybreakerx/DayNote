@@ -45,6 +45,10 @@ fn is_privileged_window_label(label: &str) -> bool {
     )
 }
 
+fn is_recovery_window_label(label: &str) -> bool {
+    label == crate::recovery::RECOVERY_WINDOW_LABEL
+}
+
 fn ensure_privileged_window(window: &WebviewWindow) -> Result<(), String> {
     if is_privileged_window_label(window.label()) {
         Ok(())
@@ -52,6 +56,18 @@ fn ensure_privileged_window(window: &WebviewWindow) -> Result<(), String> {
         Err(crate::i18n::pick(
             "当前窗口无权执行此应用级操作",
             "This window is not authorized to perform this application-level operation",
+        )
+        .to_string())
+    }
+}
+
+fn ensure_recovery_window(window: &WebviewWindow) -> Result<(), String> {
+    if is_recovery_window_label(window.label()) {
+        Ok(())
+    } else {
+        Err(crate::i18n::pick(
+            "当前窗口无权执行安全模式恢复操作",
+            "This window is not authorized to perform Safe Mode recovery actions",
         )
         .to_string())
     }
@@ -114,6 +130,10 @@ mod buffer_seq_tests {
         assert!(!is_privileged_window_label("cheatsheet"));
         assert!(!is_privileged_window_label("updater"));
         assert!(!is_privileged_window_label("tray-preview"));
+        assert!(!is_privileged_window_label("recovery"));
+        assert!(is_recovery_window_label("recovery"));
+        assert!(!is_recovery_window_label("settings"));
+        assert!(!is_recovery_window_label("note-win-1"));
     }
 
     #[test]
@@ -2451,4 +2471,112 @@ pub async fn force_close_document_window(
     window: WebviewWindow,
 ) -> Result<(), String> {
     crate::document::force_close_document_window(&app, &window)
+}
+
+#[tauri::command]
+pub async fn report_frontend_error(
+    app: AppHandle,
+    source: String,
+    message: String,
+    stack: Option<String>,
+) -> Result<(), String> {
+    let config_dir = app
+        .try_state::<crate::recovery::RecoveryState>()
+        .map(|s| s.config_dir().to_path_buf())
+        .or_else(|| {
+            app.try_state::<SettingsManager>()
+                .map(|m| m.config_dir())
+        })
+        .unwrap_or_else(crate::recovery::resolve_early_config_dir);
+    crate::recovery::append_frontend_crash_log(
+        &config_dir,
+        &source,
+        &message,
+        stack.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub async fn get_recovery_state(
+    state: State<'_, crate::recovery::RecoveryState>,
+) -> Result<crate::recovery::RecoverySnapshot, String> {
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub async fn recovery_open_notes_dir(
+    window: WebviewWindow,
+    state: State<'_, crate::recovery::RecoveryState>,
+) -> Result<(), String> {
+    ensure_recovery_window(&window)?;
+    let notes_dir = state.notes_dir();
+    if !notes_dir.exists() {
+        return Err(crate::i18n::pick(
+            "便签文件夹不存在",
+            "Notes folder does not exist",
+        )
+        .to_string());
+    }
+    platform::open_path(notes_dir)
+}
+
+#[tauri::command]
+pub async fn recovery_open_logs_dir(
+    window: WebviewWindow,
+    state: State<'_, crate::recovery::RecoveryState>,
+) -> Result<(), String> {
+    ensure_recovery_window(&window)?;
+    let logs_dir = state.logs_dir();
+    let _ = std::fs::create_dir_all(&logs_dir);
+    platform::open_path(&logs_dir)
+}
+
+#[tauri::command]
+pub async fn recovery_reset_layout(
+    window: WebviewWindow,
+    state: State<'_, crate::recovery::RecoveryState>,
+) -> Result<Option<String>, String> {
+    ensure_recovery_window(&window)?;
+    crate::recovery::reset_layout(state.notes_dir())
+}
+
+#[tauri::command]
+pub async fn recovery_reset_settings(
+    window: WebviewWindow,
+    state: State<'_, crate::recovery::RecoveryState>,
+) -> Result<Option<String>, String> {
+    ensure_recovery_window(&window)?;
+    crate::recovery::reset_settings(state.config_dir())
+}
+
+#[tauri::command]
+pub async fn recovery_relaunch_normal(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, crate::recovery::RecoveryState>,
+) -> Result<(), String> {
+    ensure_recovery_window(&window)?;
+    crate::recovery::mark_clean_exit(state.config_dir(), state.current_version());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if !cfg!(debug_assertions) {
+        tauri_plugin_single_instance::destroy(&app);
+    }
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn recovery_quit_app(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    ensure_recovery_window(&window)?;
+    app.exit(0);
+    Ok(())
 }

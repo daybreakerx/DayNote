@@ -368,7 +368,15 @@ impl UpdaterManager {
         crate::tray::remove_tray_icon(app);
 
         match update.install(bytes) {
-            Ok(()) => app.restart(),
+            Ok(()) => {
+                if let Some(recovery) = app.try_state::<crate::recovery::RecoveryState>() {
+                    crate::recovery::mark_clean_exit(
+                        recovery.config_dir(),
+                        recovery.current_version(),
+                    );
+                }
+                app.restart()
+            }
             Err(error) => {
                 let message = localize_updater_error(&error.to_string());
                 self.set_and_emit(

@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { noteBridge } from "../lib/bridge";
+import { noteBridge, recoveryBridge } from "../lib/bridge";
 
 interface RootErrorBoundaryProps {
   children: ReactNode;
@@ -21,6 +21,14 @@ export class RootErrorBoundary extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error("[DayNote] Unhandled UI error:", error, info.componentStack);
+    const stackParts = [error.stack, info.componentStack].filter(
+      (part): part is string => Boolean(part?.trim())
+    );
+    void recoveryBridge.reportFrontendError(
+      "RootErrorBoundary",
+      error.message || String(error),
+      stackParts.length > 0 ? stackParts.join("\n\nComponent Stack:\n") : null
+    );
   }
 
   private handleReload = () => {

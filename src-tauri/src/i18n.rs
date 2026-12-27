@@ -99,6 +99,13 @@ pub fn updater_window_title(lang: ResolvedLanguage) -> &'static str {
     }
 }
 
+pub fn recovery_window_title(lang: ResolvedLanguage) -> &'static str {
+    match lang {
+        ResolvedLanguage::ZhCn => "DayNote 安全模式",
+        ResolvedLanguage::En => "DayNote Safe Mode",
+    }
+}
+
 pub fn default_note_title_prefix() -> &'static str {
     pick("新便签", "New Note")
 }
@@ -206,6 +213,14 @@ mod tests {
             "DayNote Markdown & Shortcuts"
         );
         assert_eq!(updater_window_title(ResolvedLanguage::En), "DayNote Update");
+        assert_eq!(
+            recovery_window_title(ResolvedLanguage::ZhCn),
+            "DayNote 安全模式"
+        );
+        assert_eq!(
+            recovery_window_title(ResolvedLanguage::En),
+            "DayNote Safe Mode"
+        );
         assert!(tray_tooltip(ResolvedLanguage::En).starts_with("DayNote"));
     }
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CheatSheetWindow } from "./components/CheatSheetWindow";
 import { DocumentWindow } from "./components/DocumentWindow";
 import { NotePopupWindow } from "./components/NotePopupWindow";
+import { RecoveryWindow } from "./components/RecoveryWindow";
 import { SettingsWindow } from "./components/SettingsWindow";
 import { StickyNoteWindow } from "./components/StickyNoteWindow";
 import { TrayMenuWindow } from "./components/TrayMenuWindow";
@@ -240,6 +241,19 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
         <div className="h-[320px] w-[360px] overflow-hidden rounded-xl shadow-xl">
           <UpdaterWindow />
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "recovery") {
+    if (isTauriRuntime()) {
+      return <RecoveryWindow />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+        <div className="h-[560px] w-[480px] overflow-hidden rounded-xl shadow-xl">
+          <RecoveryWindow />
         </div>
       </div>
     );

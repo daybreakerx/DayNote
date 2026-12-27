@@ -27,6 +27,9 @@ type Hgdiobj = *mut core::ffi::c_void;
 type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
 const VK_LBUTTON: i32 = 0x01;
+const VK_SHIFT: i32 = 0x10;
+const MB_OK: u32 = 0x0000_0000;
+const MB_ICONERROR: u32 = 0x0000_0010;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNORMAL: i32 = 1;
 const SW_SHOWNOACTIVATE: i32 = 4;
@@ -180,6 +183,7 @@ struct OsVersionInfoW {
 #[link(name = "user32")]
 extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
+    fn MessageBoxW(hwnd: Hwnd, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
     fn ShowWindow(hwnd: Hwnd, n_cmd_show: i32) -> i32;
     fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
     fn CreateWindowExW(
@@ -1505,6 +1509,24 @@ pub fn hide_window(window: &WebviewWindow) {
 pub fn is_primary_mouse_down() -> bool {
     // High-order bit (0x8000) indicates the key/button is currently down.
     unsafe { ((GetAsyncKeyState(VK_LBUTTON) as u16) & 0x8000) != 0 }
+}
+
+pub fn is_shift_key_down() -> bool {
+    // High-order bit (0x8000) indicates the Shift key is currently held down.
+    unsafe { ((GetAsyncKeyState(VK_SHIFT) as u16) & 0x8000) != 0 }
+}
+
+pub fn show_fatal_error_dialog(title: &str, message: &str) {
+    let title_w = to_wide_null(title);
+    let msg_w = to_wide_null(message);
+    unsafe {
+        let _ = MessageBoxW(
+            ptr::null_mut(),
+            msg_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
 }
 
 fn shell_open(file_wide: &[u16]) -> Result<(), String> {

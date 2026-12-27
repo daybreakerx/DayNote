@@ -61,6 +61,14 @@ pub fn is_primary_mouse_down() -> bool {
     false
 }
 
+pub fn is_shift_key_down() -> bool {
+    false
+}
+
+pub fn show_fatal_error_dialog(title: &str, message: &str) {
+    eprintln!("{title}: {message}");
+}
+
 pub fn open_external_url(url: &str) -> Result<(), String> {
     Command::new("open")
         .arg(url)
