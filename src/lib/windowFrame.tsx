@@ -76,8 +76,9 @@ export function Win10FrameWrapper({
   win10Frame: boolean;
   children: ReactNode;
 }) {
-  if (!win10Frame) {
-    return children;
-  }
-  return <div className="h-screen w-screen p-2">{children}</div>;
+  return (
+    <div className={win10Frame ? "h-screen w-screen p-2" : "h-screen w-screen"}>
+      {children}
+    </div>
+  );
 }

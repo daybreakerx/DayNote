@@ -25,6 +25,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -649,7 +650,8 @@ export function DocumentWindow() {
     }
     const host = editorHostRef.current;
     if (!host) return;
-    const ranges = findReadingDomRanges(host, findQuery, caseSensitive);
+    const readingRoot = host.querySelector<HTMLElement>(".dme-reading") ?? host;
+    const ranges = findReadingDomRanges(readingRoot, findQuery, caseSensitive);
     readingRangesRef.current = ranges;
     setReadingMatchCount(ranges.length);
     const idx =
@@ -943,14 +945,16 @@ export function DocumentWindow() {
     persistContentWidth(DEFAULT_DOCUMENT_CONTENT_WIDTH);
   }, [persistContentWidth, showWidthBadge]);
 
-  // Re-measure CodeMirror height map whenever font size or content width changes.
-  useEffect(() => {
-    if (mode !== "live") return;
-    const raf = window.requestAnimationFrame(() => {
-      editorRef.current?.requestMeasure();
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [documentFontSize, contentWidth, mode]);
+  // Re-measure editor layout & preserve scroll anchor whenever font size or content width changes.
+  // useLayoutEffect arms the scroll guard synchronously before paint/clamp events fire.
+  const layoutMeasureReadyRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!layoutMeasureReadyRef.current) {
+      layoutMeasureReadyRef.current = true;
+      return;
+    }
+    editorRef.current?.requestMeasure({ preserveScroll: true });
+  }, [documentFontSize, contentWidth]);
 
   const effectiveWin10Frame = win10Css && !maximized;
 

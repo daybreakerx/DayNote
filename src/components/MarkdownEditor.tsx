@@ -40,7 +40,7 @@ const ALLOW_SVG_IMAGES = false;
 
 export interface MarkdownEditorHandle {
   insertMarkdown: (payload: InsertMarkdownPayload) => void;
-  requestMeasure: () => void;
+  requestMeasure: (options?: { preserveScroll?: boolean }) => void;
 }
 
 interface MarkdownEditorProps {
@@ -155,8 +155,8 @@ export const MarkdownEditor = forwardRef<
       insertMarkdown(payload: InsertMarkdownPayload) {
         innerRef.current?.insertMarkdown(toSharedInsertPayload(payload));
       },
-      requestMeasure() {
-        innerRef.current?.requestMeasure();
+      requestMeasure(options?: { preserveScroll?: boolean }) {
+        innerRef.current?.requestMeasure(options);
       },
     }),
     []

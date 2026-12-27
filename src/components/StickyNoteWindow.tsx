@@ -1762,11 +1762,13 @@ export function StickyNoteWindow({
     fireAndForget(settingsBridge.updateNoteFontSize(size));
   }, []);
 
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      editorRef.current?.requestMeasure();
-    });
-    return () => window.cancelAnimationFrame(raf);
+  const noteFontMeasureReadyRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!noteFontMeasureReadyRef.current) {
+      noteFontMeasureReadyRef.current = true;
+      return;
+    }
+    editorRef.current?.requestMeasure({ preserveScroll: true });
   }, [noteFontSize]);
 
   const { fontBadge: noteFontBadge, isSavePending: isNoteFontSavePending } =
