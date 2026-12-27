@@ -1762,6 +1762,13 @@ export function StickyNoteWindow({
     fireAndForget(settingsBridge.updateNoteFontSize(size));
   }, []);
 
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      editorRef.current?.requestMeasure();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [noteFontSize]);
+
   const { fontBadge: noteFontBadge, isSavePending: isNoteFontSavePending } =
     useEditorFontZoom({
       fontSize: noteFontSize,

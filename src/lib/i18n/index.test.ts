@@ -50,10 +50,17 @@ describe("i18n dictionaries", () => {
     expect(labels.tableEditHint).toBe("Click to edit table");
     expect(labels.mathError).toBe("Math render failed");
     expect(labels.calloutToggleAria).toBe("Toggle callout");
+    expect(labels.footnotesTitle).toBe("Footnotes");
+    expect(labels.footnoteBackAria).toBe("Back to reference");
 
     const zhLabels = getEditorLabels("zh-CN");
     expect(zhLabels.copyCode).toBe("复制代码");
     expect(zhLabels.tableEditHint).toBe("点击编辑表格");
+    expect(zhLabels.footnotesTitle).toBe("脚注");
+    expect(zhLabels.footnoteBackAria).toBe("返回引用位置");
+
+    expect(zhCN["account.notice.trialDesc"]).not.toContain("早鸟");
+    expect(en["account.notice.trialDesc"].toLowerCase()).not.toContain("early bird");
   });
 
   it("localizes all note color labels and uses English canonical labels in NOTE_THEMES", () => {

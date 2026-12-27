@@ -181,5 +181,7 @@ export function getEditorLabels(
     tableEditHint: translate(locale, "editor.tableEditHint"),
     mathError: translate(locale, "editor.mathError"),
     calloutToggleAria: translate(locale, "editor.calloutToggleAria"),
+    footnotesTitle: translate(locale, "editor.footnotesTitle"),
+    footnoteBackAria: translate(locale, "editor.footnoteBackAria"),
   };
 }

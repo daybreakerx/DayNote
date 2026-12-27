@@ -652,64 +652,40 @@ export function AccountSettingsPanel({
 
           {showSubscriptionNotice && subscriptionNotice && (
             <div
-              className="rounded-lg border px-3 py-2.5 text-[11.5px] leading-relaxed"
+              className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-[11.5px] leading-relaxed"
               style={{
                 backgroundColor: "#FFFDF2",
                 borderColor: THEME.border,
                 color: "#574C34",
               }}
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-semibold text-[#23201A]">
-                    {subscriptionNotice.kind === "trial_ending"
-                      ? t("account.notice.trialTitle", { days: subscriptionNotice.daysLeft })
-                      : subscriptionNotice.kind === "pass_ending"
-                        ? t("account.notice.passTitle", { days: subscriptionNotice.daysLeft })
-                        : subscriptionNotice.kind === "canceled"
-                          ? t("account.notice.canceledTitle")
-                          : t("account.notice.expiredTitle")}
-                  </div>
-                  <p className="mt-0.5 text-[11px] leading-relaxed" style={{ color: THEME.muted }}>
-                    {subscriptionNotice.kind === "trial_ending"
-                      ? t("account.notice.trialDesc")
-                      : subscriptionNotice.kind === "pass_ending"
-                        ? t("account.notice.passDesc")
-                        : subscriptionNotice.kind === "canceled"
-                          ? t("account.notice.canceledDesc", {
-                              date: subscriptionNotice.periodEndDate,
-                            })
-                          : t("account.notice.expiredDesc")}
-                  </p>
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-[#23201A]">
+                  {subscriptionNotice.kind === "trial_ending"
+                    ? t("account.notice.trialTitle", { days: subscriptionNotice.daysLeft })
+                    : subscriptionNotice.kind === "pass_ending"
+                      ? t("account.notice.passTitle", { days: subscriptionNotice.daysLeft })
+                      : subscriptionNotice.kind === "canceled"
+                        ? t("account.notice.canceledTitle")
+                        : t("account.notice.expiredTitle")}
                 </div>
-                <button
-                  type="button"
-                  aria-label={t("account.dismissNotice")}
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
-                  onClick={handleDismissSubscriptionNotice}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <p className="mt-0.5 text-[11px] leading-relaxed" style={{ color: THEME.muted }}>
+                  {subscriptionNotice.kind === "trial_ending"
+                    ? t("account.notice.trialDesc")
+                    : subscriptionNotice.kind === "pass_ending"
+                      ? t("account.notice.passDesc")
+                      : subscriptionNotice.kind === "canceled"
+                        ? t("account.notice.canceledDesc", {
+                            date: subscriptionNotice.periodEndDate,
+                          })
+                        : t("account.notice.expiredDesc")}
+                </p>
               </div>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className={`${SECONDARY_BUTTON_CLASS} h-6 px-2.5 text-[11px]`}
-                  onClick={() => handleOpenExternal("/?tab=billing")}
-                >
-                  <span>
-                    {subscriptionNotice.kind === "trial_ending"
-                      ? t("account.notice.viewPlans")
-                      : subscriptionNotice.kind === "pass_ending"
-                        ? t("account.notice.renewNow")
-                        : t("account.notice.viewBilling")}
-                  </span>
-                  <ExternalLink className="h-3 w-3" />
-                </button>
+              <div className="flex shrink-0 items-center gap-1.5">
                 {subscriptionNotice.kind === "expired" && (
                   <button
                     type="button"
-                    className={`${GHOST_BUTTON_CLASS} h-6 px-2 text-[11px]`}
+                    className={`${GHOST_BUTTON_CLASS} h-7 px-2 text-[11px]`}
                     disabled={busy || isSyncing}
                     onClick={() => void runAction(() => syncBridge.syncNow())}
                   >
@@ -723,6 +699,28 @@ export function AccountSettingsPanel({
                     </span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  className={`${SECONDARY_BUTTON_CLASS} h-7 px-2.5 text-[11px]`}
+                  onClick={() => handleOpenExternal("/?tab=billing")}
+                >
+                  <span>
+                    {subscriptionNotice.kind === "trial_ending"
+                      ? t("account.notice.viewPlans")
+                      : subscriptionNotice.kind === "pass_ending"
+                        ? t("account.notice.renewNow")
+                        : t("account.notice.viewBilling")}
+                  </span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("account.dismissNotice")}
+                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
+                  onClick={handleDismissSubscriptionNotice}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           )}

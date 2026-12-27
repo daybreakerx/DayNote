@@ -943,6 +943,15 @@ export function DocumentWindow() {
     persistContentWidth(DEFAULT_DOCUMENT_CONTENT_WIDTH);
   }, [persistContentWidth, showWidthBadge]);
 
+  // Re-measure CodeMirror height map whenever font size or content width changes.
+  useEffect(() => {
+    if (mode !== "live") return;
+    const raf = window.requestAnimationFrame(() => {
+      editorRef.current?.requestMeasure();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [documentFontSize, contentWidth, mode]);
+
   const effectiveWin10Frame = win10Css && !maximized;
 
   const editorStyle = useMemo(
@@ -1103,37 +1112,47 @@ export function DocumentWindow() {
             <div
               role="group"
               aria-label={t("doc.modeSwitchAria")}
-              className="inline-flex h-7 items-center rounded-lg border p-0.5"
+              className="inline-flex h-7 items-center gap-0.5 rounded-lg border p-0.5"
               style={{
-                backgroundColor: "rgba(255, 255, 255, 0.65)",
-                borderColor: DOC_THEME.border,
+                backgroundColor: "rgba(35, 32, 26, 0.075)",
+                borderColor: DOC_THEME.borderStrong,
               }}
             >
               <Tooltip content={t("doc.modeEdit")} shortcut={toggleModeShortcut}>
                 <button
                   type="button"
+                  aria-pressed={mode === "live"}
                   onClick={() => setMode("live")}
-                  className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition ${
+                  className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] transition ${
                     mode === "live"
-                      ? "bg-[#FDFCF8] text-[#23201A] shadow-xs"
-                      : "text-[#7A725A] hover:text-[#23201A]"
+                      ? "bg-[#FDFCF8] font-semibold text-[#23201A] ring-1 ring-[#D6CEB8]/90 shadow-[0_1px_2px_rgba(35,32,26,0.14)]"
+                      : "font-medium text-[#6B634E] hover:bg-white/40 hover:text-[#23201A]"
                   }`}
                 >
-                  <PencilLine className="h-3 w-3" />
+                  <PencilLine
+                    className={`h-3 w-3 ${
+                      mode === "live" ? "text-[#E8844E]" : ""
+                    }`}
+                  />
                   <span>{t("doc.modeEdit")}</span>
                 </button>
               </Tooltip>
               <Tooltip content={t("doc.modeReading")} shortcut={toggleModeShortcut}>
                 <button
                   type="button"
+                  aria-pressed={mode === "reading"}
                   onClick={() => setMode("reading")}
-                  className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition ${
+                  className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] transition ${
                     mode === "reading"
-                      ? "bg-[#FDFCF8] text-[#23201A] shadow-xs"
-                      : "text-[#7A725A] hover:text-[#23201A]"
+                      ? "bg-[#FDFCF8] font-semibold text-[#23201A] ring-1 ring-[#D6CEB8]/90 shadow-[0_1px_2px_rgba(35,32,26,0.14)]"
+                      : "font-medium text-[#6B634E] hover:bg-white/40 hover:text-[#23201A]"
                   }`}
                 >
-                  <BookOpen className="h-3 w-3" />
+                  <BookOpen
+                    className={`h-3 w-3 ${
+                      mode === "reading" ? "text-[#E8844E]" : ""
+                    }`}
+                  />
                   <span>{t("doc.modeReading")}</span>
                 </button>
               </Tooltip>

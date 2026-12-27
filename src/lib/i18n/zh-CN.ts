@@ -56,6 +56,8 @@ export const zhCN = {
   "editor.tableEditHint": "点击编辑表格",
   "editor.mathError": "公式渲染失败",
   "editor.calloutToggleAria": "切换折叠",
+  "editor.footnotesTitle": "脚注",
+  "editor.footnoteBackAria": "返回引用位置",
 
   // StickyNoteWindow
   "note.localSaveFailed": "本地保存失败：{{error}}",
@@ -286,7 +288,7 @@ export const zhCN = {
   "account.expiredBannerDesc": "本地 .md 文件与同步基线均完整保留；续费后将无缝恢复增量同步。",
   "account.renewWeb": "前往网页端续费",
   "account.notice.trialTitle": "7 天试用将在 {{days}} 天内结束",
-  "account.notice.trialDesc": "如需继续多端同步，可查看首月早鸟方案；到期后将自动转为只读模式，本地 .md 文件不受影响。",
+  "account.notice.trialDesc": "如需继续多端同步，可随时查看订阅方案；到期后将自动转为只读模式，本地 .md 文件不受影响。",
   "account.notice.viewPlans": "查看方案",
   "account.notice.passTitle": "当前时长包将在 {{days}} 天内到期",
   "account.notice.passDesc": "时长包不会自动扣费；如需继续使用云同步与 MCP，可按需续费，到期后本地文件不受影响。",

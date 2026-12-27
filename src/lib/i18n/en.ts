@@ -58,6 +58,8 @@ export const en: Record<TranslationKey, string> = {
   "editor.tableEditHint": "Click to edit table",
   "editor.mathError": "Math render failed",
   "editor.calloutToggleAria": "Toggle callout",
+  "editor.footnotesTitle": "Footnotes",
+  "editor.footnoteBackAria": "Back to reference",
 
   // StickyNoteWindow
   "note.localSaveFailed": "Local save failed: {{error}}",
@@ -288,7 +290,7 @@ export const en: Record<TranslationKey, string> = {
   "account.expiredBannerDesc": "Local .md files and sync baseline are safely preserved. Renew anytime to resume incremental sync seamlessly.",
   "account.renewWeb": "Renew on web",
   "account.notice.trialTitle": "7-day trial ends in {{days}} day(s)",
-  "account.notice.trialDesc": "View plans (first-month early bird available) to keep syncing across devices. After expiry, cloud sync switches to read-only and your local .md files remain untouched.",
+  "account.notice.trialDesc": "View subscription plans anytime to keep syncing across devices. After expiry, cloud sync switches to read-only and your local .md files remain untouched.",
   "account.notice.viewPlans": "View Plans",
   "account.notice.passTitle": "Your time pass expires in {{days}} day(s)",
   "account.notice.passDesc": "One-time passes do not auto-renew. Renew anytime to keep cloud sync and MCP active; your local files are always safe.",
