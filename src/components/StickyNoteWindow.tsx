@@ -4020,6 +4020,7 @@ export function StickyNoteWindow({
           key={note.meta.id}
           value={note.content}
           onChange={scheduleContentSave}
+          isDark={theme.isDark}
           onOpenLink={handleOpenLink}
           onOpenWikilink={handleOpenWikilink}
           noteTitles={noteTitles}

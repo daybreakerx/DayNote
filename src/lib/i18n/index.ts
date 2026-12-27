@@ -173,5 +173,13 @@ export function getEditorLabels(
     wikilinkListAria: translate(locale, "editor.wikilinkListAria"),
     wikilinkCreatePrefix: translate(locale, "editor.wikilinkCreatePrefix"),
     todoFabTooltip: translate(locale, "editor.todoFabTooltip"),
+    copyCode: translate(locale, "editor.copyCode"),
+    copiedCode: translate(locale, "editor.copiedCode"),
+    mermaidLoading: translate(locale, "editor.mermaidLoading"),
+    mermaidError: translate(locale, "editor.mermaidError"),
+    mermaidEditHint: translate(locale, "editor.mermaidEditHint"),
+    tableEditHint: translate(locale, "editor.tableEditHint"),
+    mathError: translate(locale, "editor.mathError"),
+    calloutToggleAria: translate(locale, "editor.calloutToggleAria"),
   };
 }

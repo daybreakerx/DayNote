@@ -45,6 +45,7 @@ export interface MarkdownEditorHandle {
 interface MarkdownEditorProps {
   value: string;
   onChange: (next: string) => void;
+  isDark?: boolean;
   onOpenLink?: (url: string) => void;
   onOpenWikilink?: (target: string) => void;
   noteTitles?: string[];
@@ -104,6 +105,7 @@ export const MarkdownEditor = forwardRef<
   {
     value,
     onChange,
+    isDark = false,
     onOpenLink,
     onOpenWikilink,
     noteTitles,
@@ -230,6 +232,7 @@ export const MarkdownEditor = forwardRef<
 
   return (
     <div
+      data-theme={isDark ? "dark" : "light"}
       className="dn-editor-host group relative h-full w-full overflow-hidden"
       onCopyCapture={handleClipboardConsume}
       onCutCapture={handleClipboardConsume}

@@ -100,16 +100,20 @@ body,
   --dme-code-bg: var(--dn-code-bg, rgba(0, 0, 0, 0.08));
   --dme-quote-border: var(--dn-quote-border, rgba(0, 0, 0, 0.22));
   --dme-highlight-bg: var(--dn-highlight-bg, rgba(250, 204, 21, 0.44));
+  --dme-font-size: var(--dn-font-size, 14px);
 }
 
 /* 便签正文区透明背景：窗口底色已由 themeVars 决定，编辑器不应再叠一层底色。 */
 .dn-editor-host .dme-root,
 .dn-editor-host .dme-editor .cm-editor {
   background: transparent;
-  font-size: var(--dn-font-size, 14px);
 }
 
 /* 独立文档窗口：全宽滚动容器将滚动条贴齐窗口右侧，正文列水平居中并支持拖拽调宽。 */
+.dn-doc-editor .dme-root {
+  --dme-content-max-width: var(--dn-doc-content-width, 768px);
+}
+
 .dn-doc-editor .dme-editor .cm-scroller,
 .dn-doc-editor .dme-reading {
   padding: 24px 32px 48px;
@@ -119,7 +123,7 @@ body,
   flex: 1 1 auto;
   min-width: 0;
   width: 100%;
-  max-width: var(--dn-doc-content-width, 768px);
+  max-width: min(100%, var(--dme-content-max-width));
   margin-left: auto;
   margin-right: auto;
 }
@@ -127,16 +131,122 @@ body,
 .dn-doc-editor .dme-reading .dme-reading-body,
 .dn-doc-editor .dme-reading .dme-frontmatter-card {
   width: 100%;
-  max-width: var(--dn-doc-content-width, 768px);
+  max-width: var(--dme-content-max-width);
   margin-left: auto;
   margin-right: auto;
 }
 
+/* 窄便签防溢出：宽表格、Mermaid 图表与块级公式在自身容器内横向滚动，不撑破正文列。 */
+.dn-editor-host:not(.dn-doc-editor) .dme-editor .cm-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
 /* 防御性兜底：避免 contenteditable 区域露出 WebView2 默认焦点框。 */
-.dn-editor-host .dme-editor .cm-content,
 .dn-editor-host .dme-editor .cm-content:focus,
 .dn-editor-host .dme-editor .cm-content:focus-visible {
   outline: none;
+}
+
+.dn-editor-host .dme-editor .cm-lp-table-wrap,
+.dn-editor-host .dme-reading .dme-table-wrap,
+.dn-editor-host .dme-root .dme-mermaid-block,
+.dn-editor-host .dme-root .dme-math-block {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.dn-editor-host .dme-root .dme-mermaid-body {
+  justify-content: safe center;
+}
+
+/* 暗色主题（graphite）富媒体高对比适配：语法高亮、Callout、Pele 图表与表格。 */
+.dn-editor-host[data-theme="dark"] .dme-root {
+  --pele-bg: var(--dn-bg, #26282c);
+  --pele-fg: var(--dn-text, #eceef2);
+  --pele-muted: var(--dn-muted, #9aa0ab);
+  --pele-line: #cbd5e1;
+  --pele-surface: #30333a;
+  --pele-surface-alt: #383c45;
+  --pele-border: #4d525e;
+  --pele-accent: var(--dn-accent, #60a5fa);
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-keyword {
+  color: #c084fc;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-string {
+  color: #86efac;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-number,
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-bool {
+  color: #fdba74;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-comment {
+  color: #9aa0ab;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-function {
+  color: #93c5fd;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-type {
+  color: #5eead4;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-property {
+  color: #7dd3fc;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-operator {
+  color: #60a5fa;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-regexp {
+  color: #fda4af;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-tok-meta {
+  color: #a5b4fc;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-note { --dme-callout-color: #60a5fa; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-info { --dme-callout-color: #38bdf8; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-tip { --dme-callout-color: #2dd4bf; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-warning { --dme-callout-color: #fbbf24; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-danger { --dme-callout-color: #f87171; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-success { --dme-callout-color: #4ade80; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-question { --dme-callout-color: #facc15; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-example { --dme-callout-color: #a78bfa; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-quote { --dme-callout-color: #9ca3af; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-abstract { --dme-callout-color: #22d3ee; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-todo { --dme-callout-color: #60a5fa; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-bug { --dme-callout-color: #fb7185; }
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout-failure { --dme-callout-color: #f87171; }
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-callout {
+  background-color: color-mix(in srgb, var(--dme-callout-color) 13%, transparent);
+  border-color: color-mix(in srgb, var(--dme-callout-color) 36%, transparent);
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-mermaid-block {
+  background-color: rgba(255, 255, 255, 0.035);
+  border-color: #454954;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-root .dme-mermaid-error-title,
+.dn-editor-host[data-theme="dark"] .dme-root .dme-math-error {
+  color: #fca5a5;
+}
+
+.dn-editor-host[data-theme="dark"] .dme-editor .cm-lp-table th,
+.dn-editor-host[data-theme="dark"] .dme-reading .dme-table th {
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 /* 桌面端保留的自定义「添加/切换待办」悬浮按钮（切换逻辑复用共享包）。 */

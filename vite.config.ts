@@ -9,21 +9,35 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("node_modules/react") || id.includes("node_modules/react-dom")) {
+          const normalized = id.replace(/\\/g, "/");
+          if (
+            normalized.includes("node_modules/react/") ||
+            normalized.includes("node_modules/react-dom/") ||
+            normalized.includes("node_modules/scheduler/")
+          ) {
             return "vendor-react";
           }
-          // CodeMirror / Lezer 拆成两块：合并成一个 chunk 会超过 Vite 默认的
-          // 500 KB 提示线（实测约 507 KB）。按 @lezer 与 @codemirror 分开即可各自落在阈值内。
-          if (id.includes("node_modules/@lezer")) {
+          // 仅合并首屏必用的核心 Lezer / CodeMirror 包，避免把 @codemirror/language-data
+          // 动态按需加载的各语言语法解析器（@codemirror/lang-* / @lezer/*）全部打入首屏包。
+          if (
+            normalized.includes("node_modules/@lezer/common/") ||
+            normalized.includes("node_modules/@lezer/lr/") ||
+            normalized.includes("node_modules/@lezer/highlight/") ||
+            normalized.includes("node_modules/@lezer/markdown/")
+          ) {
             return "vendor-lezer";
           }
           if (
-            id.includes("node_modules/@codemirror") ||
-            id.includes("node_modules/codemirror")
+            normalized.includes("node_modules/@codemirror/state/") ||
+            normalized.includes("node_modules/@codemirror/view/") ||
+            normalized.includes("node_modules/@codemirror/language/") ||
+            normalized.includes("node_modules/@codemirror/commands/") ||
+            normalized.includes("node_modules/@codemirror/lang-markdown/") ||
+            normalized.includes("node_modules/@codemirror/language-data/")
           ) {
             return "vendor-codemirror";
           }
-          if (id.includes("node_modules/lucide-react")) {
+          if (normalized.includes("node_modules/lucide-react/")) {
             return "vendor-icons";
           }
         },

@@ -42,6 +42,18 @@ describe("i18n dictionaries", () => {
     expect(labels.placeholder).toBe("Start writing…");
     expect(labels.foldHeadingAria).toBe("Fold section");
     expect(labels.todoFabTooltip).toBe("Add / toggle task");
+    expect(labels.copyCode).toBe("Copy code");
+    expect(labels.copiedCode).toBe("Copied");
+    expect(labels.mermaidLoading).toBe("Rendering diagram…");
+    expect(labels.mermaidError).toBe("Mermaid render failed");
+    expect(labels.mermaidEditHint).toBe("Click to edit");
+    expect(labels.tableEditHint).toBe("Click to edit table");
+    expect(labels.mathError).toBe("Math render failed");
+    expect(labels.calloutToggleAria).toBe("Toggle callout");
+
+    const zhLabels = getEditorLabels("zh-CN");
+    expect(zhLabels.copyCode).toBe("复制代码");
+    expect(zhLabels.tableEditHint).toBe("点击编辑表格");
   });
 
   it("localizes all note color labels and uses English canonical labels in NOTE_THEMES", () => {

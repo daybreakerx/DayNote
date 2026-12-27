@@ -12,7 +12,9 @@ import {
   Copy,
   FileText,
   FolderOpen,
+  ListTree,
   Minus,
+  PanelLeftClose,
   PencilLine,
   RefreshCw,
   Save,
@@ -41,6 +43,10 @@ import {
   MAX_LOCAL_IMAGE_BYTES,
   runWithImagePasteLimit,
 } from "../lib/imagePaste";
+import {
+  buildDocumentOutline,
+  findActiveOutlineIndex,
+} from "../lib/documentOutline";
 import {
   applyReadingDomHighlights,
   clearReadingDomHighlights,
@@ -174,6 +180,11 @@ export function DocumentWindow() {
   const [replaceExpanded, setReplaceExpanded] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(-1);
   const [readingMatchCount, setReadingMatchCount] = useState(0);
+
+  // Left outline / TOC sidebar (default collapsed)
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [visibleTopLine, setVisibleTopLine] = useState(1);
+  const outlineItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const mainRef = useRef<HTMLElement | null>(null);
   const mainWidthRef = useRef(mainWidth);
@@ -752,7 +763,26 @@ export function DocumentWindow() {
     }
   }, [mode]);
 
-  // Global document keyboard shortcuts (Ctrl+S, Ctrl+F, Ctrl+H, Ctrl+E).
+  const outlineItems = useMemo(() => buildDocumentOutline(content), [content]);
+  const activeOutlineIdx = useMemo(
+    () => findActiveOutlineIndex(outlineItems, visibleTopLine),
+    [outlineItems, visibleTopLine]
+  );
+
+  useEffect(() => {
+    if (!outlineOpen || activeOutlineIdx < 0) return;
+    const el = outlineItemRefs.current.get(activeOutlineIdx);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [outlineOpen, activeOutlineIdx]);
+
+  const handleSelectOutlineItem = useCallback((lineNumber: number) => {
+    setVisibleTopLine(lineNumber);
+    editorRef.current?.scrollToLine(lineNumber);
+  }, []);
+
+  // Global document keyboard shortcuts (Ctrl+S, Ctrl+F, Ctrl+H, Ctrl+E, Ctrl+Shift+O).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (confirmCloseOpen) {
@@ -765,6 +795,13 @@ export function DocumentWindow() {
       const mod = event.ctrlKey || event.metaKey;
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
+      if (event.shiftKey) {
+        if (key === "o") {
+          event.preventDefault();
+          setOutlineOpen((prev) => !prev);
+        }
+        return;
+      }
       if (key === "s") {
         event.preventDefault();
         void handleSave();
@@ -935,6 +972,7 @@ export function DocumentWindow() {
   );
   const floatingBadge = widthBadge ?? fontBadge;
 
+  const outlineShortcut = formatShortcutLabel("CommandOrControl+Shift+O");
   const toggleModeShortcut = formatShortcutLabel("CommandOrControl+E");
   const findShortcut = formatShortcutLabel("CommandOrControl+F");
   const saveShortcut = formatShortcutLabel("CommandOrControl+S");
@@ -965,11 +1003,35 @@ export function DocumentWindow() {
             borderColor: DOC_THEME.border,
           }}
         >
-          {/* Left: File identity */}
+          {/* Left: Outline toggle + File identity */}
           <div
             data-tauri-drag-region
             className="flex min-w-0 flex-1 items-center gap-2"
           >
+            <Tooltip
+              content={
+                outlineOpen ? t("doc.outline.hide") : t("doc.outline.show")
+              }
+              shortcut={outlineShortcut}
+              align="start"
+            >
+              <button
+                type="button"
+                aria-label={
+                  outlineOpen ? t("doc.outline.hide") : t("doc.outline.show")
+                }
+                aria-pressed={outlineOpen}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={() => setOutlineOpen((prev) => !prev)}
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
+                  outlineOpen
+                    ? "bg-[#E8844E]/15 text-[#C86430]"
+                    : "text-[#7A725A] hover:bg-black/5 hover:text-[#23201A]"
+                }`}
+              >
+                <ListTree className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
             <FileText
               className="h-4 w-4 shrink-0"
               style={{ color: DOC_THEME.accent }}
@@ -1214,11 +1276,118 @@ export function DocumentWindow() {
           </div>
         )}
 
-        {/* Main document canvas */}
-        <main
-          ref={mainRef}
-          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
-        >
+        {/* Body: collapsible left outline sidebar + main document canvas */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {outlineOpen && (
+            <aside
+              aria-label={t("doc.outline.title")}
+              className="flex w-[228px] shrink-0 flex-col border-r select-none"
+              style={{
+                backgroundColor: "#F8F5EC",
+                borderColor: DOC_THEME.border,
+              }}
+            >
+              <div
+                className="flex h-9 shrink-0 items-center justify-between border-b px-3"
+                style={{ borderColor: DOC_THEME.border }}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <ListTree
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: DOC_THEME.muted }}
+                  />
+                  <span
+                    className="truncate text-[11.5px] font-semibold tracking-wide"
+                    style={{ color: DOC_THEME.muted }}
+                  >
+                    {t("doc.outline.title")}
+                  </span>
+                  {outlineItems.length > 0 && (
+                    <span
+                      className="rounded-full px-1.5 font-mono text-[10px] font-medium"
+                      style={{
+                        backgroundColor: "rgba(122, 114, 90, 0.12)",
+                        color: DOC_THEME.muted,
+                      }}
+                    >
+                      {outlineItems.length}
+                    </span>
+                  )}
+                </div>
+                <Tooltip
+                  content={t("doc.outline.hide")}
+                  shortcut={outlineShortcut}
+                >
+                  <button
+                    type="button"
+                    aria-label={t("doc.outline.hide")}
+                    onClick={() => setOutlineOpen(false)}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
+                  >
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+              </div>
+
+              <nav
+                aria-label={t("doc.outline.title")}
+                className="min-h-0 flex-1 overflow-y-auto px-2 py-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-black/[0.12] hover:[&::-webkit-scrollbar-thumb]:bg-black/[0.22]"
+              >
+                {outlineItems.length === 0 ? (
+                  <div
+                    className="flex h-full min-h-[120px] items-center justify-center px-3 text-center text-[12px]"
+                    style={{ color: DOC_THEME.faint }}
+                  >
+                    {t("doc.outline.empty")}
+                  </div>
+                ) : (
+                  <ul className="space-y-0.5">
+                    {outlineItems.map((item, idx) => {
+                      const isActive = idx === activeOutlineIdx;
+                      const indentPx = 10 + Math.min(item.depth, 5) * 12;
+                      return (
+                        <li key={item.fingerprint}>
+                          <button
+                            type="button"
+                            ref={(el) => {
+                              if (el) outlineItemRefs.current.set(idx, el);
+                              else outlineItemRefs.current.delete(idx);
+                            }}
+                            title={item.text}
+                            aria-current={isActive ? "location" : undefined}
+                            onClick={() =>
+                              handleSelectOutlineItem(item.lineNumber)
+                            }
+                            className={`relative flex w-full items-center rounded-md py-1.5 pr-2 text-left text-[12.5px] leading-snug transition ${
+                              isActive
+                                ? "bg-[#E8844E]/12 font-semibold text-[#23201A]"
+                                : "text-[#5C5543] hover:bg-black/[0.045] hover:text-[#23201A]"
+                            }`}
+                            style={{ paddingLeft: `${indentPx}px` }}
+                          >
+                            {isActive && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute bottom-1.5 left-1 top-1.5 w-[2.5px] rounded-full"
+                                style={{ backgroundColor: DOC_THEME.accent }}
+                              />
+                            )}
+                            <span className="truncate">{item.text}</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </nav>
+            </aside>
+          )}
+
+          {/* Main document canvas */}
+          <main
+            ref={mainRef}
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          >
           {findOpen && (
             <DocumentFindBar
               query={findQuery}
@@ -1255,6 +1424,7 @@ export function DocumentWindow() {
           ) : (
             <div
               ref={editorHostRef}
+              data-theme="light"
               className="dn-editor-host dn-doc-editor flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
               style={editorStyle}
             >
@@ -1270,6 +1440,7 @@ export function DocumentWindow() {
                 onOpenLink={handleOpenLink}
                 resolveImageSrc={handleResolveImageSrc}
                 onUploadImage={snapshot.readOnly ? undefined : handleUploadImage}
+                onVisibleLineChange={setVisibleTopLine}
                 extraExtensions={extraExtensions}
               />
             </div>
@@ -1331,7 +1502,8 @@ export function DocumentWindow() {
               {floatingBadge}
             </div>
           )}
-        </main>
+          </main>
+        </div>
 
         {/* Unsaved changes close confirmation dialog */}
         {confirmCloseOpen && (
