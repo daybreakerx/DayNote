@@ -27,13 +27,16 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   documentBridge,
   isTauriRuntime,
   noteBridge,
+  settingsBridge,
   syncBridge,
 } from "../lib/bridge";
+import { useEditorFontZoom } from "../lib/fontZoom";
 import {
   MAX_LOCAL_IMAGE_BYTES,
   runWithImagePasteLimit,
@@ -56,7 +59,17 @@ import {
   Win10FrameWrapper,
 } from "../lib/windowFrame";
 import type { DocumentSnapshot } from "../types/document";
-import { formatShortcutLabel } from "../types/settings";
+import {
+  clampDocumentContentWidth,
+  clampDocumentFontSize,
+  DEFAULT_DOCUMENT_CONTENT_WIDTH,
+  DEFAULT_DOCUMENT_FONT_SIZE,
+  formatShortcutLabel,
+  MAX_DOCUMENT_CONTENT_WIDTH,
+  MAX_DOCUMENT_FONT_SIZE,
+  MIN_DOCUMENT_CONTENT_WIDTH,
+  MIN_DOCUMENT_FONT_SIZE,
+} from "../types/settings";
 import { DocumentFindBar } from "./DocumentFindBar";
 import { Tooltip } from "./Tooltip";
 
@@ -117,6 +130,7 @@ export function DocumentWindow() {
   const { locale, t } = useI18n();
   const editorLabels = useMemo(() => getEditorLabels(locale), [locale]);
   const initialLabelRef = useRef<string | null>(readQueryDocWindowLabel());
+  const initialPrefsRef = useRef(documentBridge.consumePrefsBootstrap());
 
   const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(() =>
     documentBridge.consumeBootstrap(initialLabelRef.current)
@@ -136,6 +150,21 @@ export function DocumentWindow() {
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
 
+  // Adjustable centered content width & font size
+  const [contentWidth, setContentWidth] = useState<number>(() =>
+    initialPrefsRef.current?.contentWidth
+      ? clampDocumentContentWidth(initialPrefsRef.current.contentWidth)
+      : DEFAULT_DOCUMENT_CONTENT_WIDTH
+  );
+  const [documentFontSize, setDocumentFontSize] = useState<number>(() =>
+    initialPrefsRef.current?.fontSize
+      ? clampDocumentFontSize(initialPrefsRef.current.fontSize)
+      : DEFAULT_DOCUMENT_FONT_SIZE
+  );
+  const [mainWidth, setMainWidth] = useState<number>(0);
+  const [widthDragging, setWidthDragging] = useState<"left" | "right" | null>(null);
+  const [widthBadge, setWidthBadge] = useState<string | null>(null);
+
   // Find & Replace state
   const [findOpen, setFindOpen] = useState(false);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
@@ -146,12 +175,62 @@ export function DocumentWindow() {
   const [activeMatchIdx, setActiveMatchIdx] = useState(-1);
   const [readingMatchCount, setReadingMatchCount] = useState(0);
 
+  const mainRef = useRef<HTMLElement | null>(null);
+  const mainWidthRef = useRef(mainWidth);
+  mainWidthRef.current = mainWidth;
+  const contentWidthRef = useRef(contentWidth);
+  contentWidthRef.current = contentWidth;
+  const widthDraggingRef = useRef(widthDragging);
+  widthDraggingRef.current = widthDragging;
+  const widthSaveTimerRef = useRef<number | null>(null);
+  const widthBadgeTimerRef = useRef<number | null>(null);
+  const widthDragCleanupRef = useRef<(() => void) | null>(null);
+
   const editorRef = useRef<ObsidianMarkdownEditorHandle | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const readingRangesRef = useRef<Range[]>([]);
   const revealedRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+
+  const commitDocumentFontSize = useCallback((size: number) => {
+    void settingsBridge.updateDocumentFontSize(size).catch(() => {});
+  }, []);
+
+  const { fontBadge, isSavePending: isFontSavePending } = useEditorFontZoom({
+    fontSize: documentFontSize,
+    min: MIN_DOCUMENT_FONT_SIZE,
+    max: MAX_DOCUMENT_FONT_SIZE,
+    defaultSize: DEFAULT_DOCUMENT_FONT_SIZE,
+    disabled: confirmCloseOpen,
+    onChange: setDocumentFontSize,
+    onCommit: commitDocumentFontSize,
+  });
+
+  const showWidthBadge = useCallback((width: number, autoHide = true) => {
+    setWidthBadge(`${width}px`);
+    if (widthBadgeTimerRef.current !== null) {
+      window.clearTimeout(widthBadgeTimerRef.current);
+      widthBadgeTimerRef.current = null;
+    }
+    if (autoHide) {
+      widthBadgeTimerRef.current = window.setTimeout(() => {
+        widthBadgeTimerRef.current = null;
+        setWidthBadge(null);
+      }, 950);
+    }
+  }, []);
+
+  const persistContentWidth = useCallback((width: number) => {
+    const clamped = clampDocumentContentWidth(width);
+    if (widthSaveTimerRef.current !== null) {
+      window.clearTimeout(widthSaveTimerRef.current);
+    }
+    widthSaveTimerRef.current = window.setTimeout(() => {
+      widthSaveTimerRef.current = null;
+      void settingsBridge.updateDocumentContentWidth(clamped).catch(() => {});
+    }, 180);
+  }, []);
 
   const isDirty = content !== savedContent;
   const isDirtyRef = useRef(isDirty);
@@ -179,10 +258,98 @@ export function DocumentWindow() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      if (widthSaveTimerRef.current !== null) {
+        window.clearTimeout(widthSaveTimerRef.current);
+      }
+      if (widthBadgeTimerRef.current !== null) {
+        window.clearTimeout(widthBadgeTimerRef.current);
+      }
+      widthDragCleanupRef.current?.();
       clearReadingDomHighlights();
       clearBlobUrlCache();
     };
   }, []);
+
+  // Measure `<main>` width for symmetric content-column resize handles.
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = el.clientWidth;
+      if (next > 0) setMainWidth(next);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (typeof width === "number" && Number.isFinite(width) && width > 0) {
+        setMainWidth(width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Sync persisted document content width & font size across windows.
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | undefined;
+    let updatedByEvent = false;
+
+    void Promise.resolve(
+      settingsBridge.subscribeSettingsChanged((next) => {
+        if (!active || !next) return;
+        updatedByEvent = true;
+        if (
+          typeof next.documentContentWidth === "number" &&
+          widthDraggingRef.current === null &&
+          widthSaveTimerRef.current === null
+        ) {
+          setContentWidth(clampDocumentContentWidth(next.documentContentWidth));
+        }
+        if (
+          typeof next.documentFontSize === "number" &&
+          !isFontSavePending()
+        ) {
+          setDocumentFontSize(clampDocumentFontSize(next.documentFontSize));
+        }
+      })
+    )
+      .then((fn) => {
+        if (active) unsub = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    void Promise.resolve(settingsBridge.getSettings())
+      .then((next) => {
+        if (!active || !next || updatedByEvent) return;
+        if (
+          !initialPrefsRef.current &&
+          typeof next.documentContentWidth === "number" &&
+          widthDraggingRef.current === null &&
+          widthSaveTimerRef.current === null
+        ) {
+          setContentWidth(clampDocumentContentWidth(next.documentContentWidth));
+        }
+        if (
+          !initialPrefsRef.current &&
+          typeof next.documentFontSize === "number" &&
+          !isFontSavePending()
+        ) {
+          setDocumentFontSize(clampDocumentFontSize(next.documentFontSize));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [isFontSavePending]);
 
   // Fallback load if bootstrap was not injected (e.g. F5 reload or browser preview).
   useEffect(() => {
@@ -672,20 +839,116 @@ export function DocumentWindow() {
     }
   }, []);
 
+  const handleWidthResizePointerDown = useCallback(
+    (side: "left" | "right", event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      widthDragCleanupRef.current?.();
+
+      const startX = event.clientX;
+      const horizontalPadding = 64;
+      const maxAtStart = Math.min(
+        MAX_DOCUMENT_CONTENT_WIDTH,
+        Math.max(
+          MIN_DOCUMENT_CONTENT_WIDTH,
+          Math.floor(mainWidthRef.current - horizontalPadding)
+        )
+      );
+      const startWidth = Math.min(contentWidthRef.current, maxAtStart);
+      let latestWidth = startWidth;
+      setWidthDragging(side);
+      showWidthBadge(startWidth, false);
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const outwardDelta =
+          side === "right"
+            ? moveEvent.clientX - startX
+            : startX - moveEvent.clientX;
+        const maxNow = Math.min(
+          MAX_DOCUMENT_CONTENT_WIDTH,
+          Math.max(
+            MIN_DOCUMENT_CONTENT_WIDTH,
+            Math.floor(mainWidthRef.current - horizontalPadding)
+          )
+        );
+        const nextWidth = Math.round(
+          Math.min(
+            maxNow,
+            Math.max(MIN_DOCUMENT_CONTENT_WIDTH, startWidth + 2 * outwardDelta)
+          )
+        );
+        latestWidth = nextWidth;
+        setContentWidth(nextWidth);
+        showWidthBadge(nextWidth, false);
+      };
+
+      const finish = () => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        widthDragCleanupRef.current = null;
+        setWidthDragging(null);
+        showWidthBadge(latestWidth, true);
+        persistContentWidth(latestWidth);
+      };
+
+      widthDragCleanupRef.current = finish;
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+    },
+    [persistContentWidth, showWidthBadge]
+  );
+
+  const handleWidthResizeReset = useCallback(() => {
+    setContentWidth(DEFAULT_DOCUMENT_CONTENT_WIDTH);
+    showWidthBadge(DEFAULT_DOCUMENT_CONTENT_WIDTH, true);
+    persistContentWidth(DEFAULT_DOCUMENT_CONTENT_WIDTH);
+  }, [persistContentWidth, showWidthBadge]);
+
+  const effectiveWin10Frame = win10Css && !maximized;
+
+  const editorStyle = useMemo(
+    () =>
+      ({
+        ...DOC_EDITOR_VARS,
+        "--dn-doc-content-width": `${contentWidth}px`,
+        "--dn-font-size": `${documentFontSize}px`,
+      }) as CSSProperties,
+    [contentWidth, documentFontSize]
+  );
+
+  const horizontalPad = 64;
+  const maxViewportContentWidth = Math.max(0, mainWidth - horizontalPad);
+  const showResizeHandles =
+    Boolean(snapshot) && maxViewportContentWidth >= MIN_DOCUMENT_CONTENT_WIDTH;
+  const effectiveColumnWidth = showResizeHandles
+    ? Math.min(contentWidth, maxViewportContentWidth)
+    : maxViewportContentWidth;
+  const leftHandleCenter = Math.max(
+    10,
+    (mainWidth - effectiveColumnWidth) / 2 - 12
+  );
+  const rightHandleCenter = Math.min(
+    mainWidth - 16,
+    (mainWidth + effectiveColumnWidth) / 2 + 12
+  );
+  const floatingBadge = widthBadge ?? fontBadge;
+
   const toggleModeShortcut = formatShortcutLabel("CommandOrControl+E");
   const findShortcut = formatShortcutLabel("CommandOrControl+F");
   const saveShortcut = formatShortcutLabel("CommandOrControl+S");
 
   return (
-    <Win10FrameWrapper win10Frame={win10Css}>
+    <Win10FrameWrapper win10Frame={effectiveWin10Frame}>
       <div
         className={`relative flex h-full w-full flex-col overflow-hidden ${
-          win10Css ? WIN10_FRAME_CARD_CLASSES : ""
+          effectiveWin10Frame ? WIN10_FRAME_CARD_CLASSES : ""
         }`}
         style={{
           backgroundColor: DOC_THEME.bg,
           color: DOC_THEME.text,
-          borderColor: win10Css ? DOC_THEME.borderStrong : undefined,
+          borderColor: effectiveWin10Frame ? DOC_THEME.borderStrong : undefined,
         }}
       >
         {/* Frameless document title bar */}
@@ -952,7 +1215,10 @@ export function DocumentWindow() {
         )}
 
         {/* Main document canvas */}
-        <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <main
+          ref={mainRef}
+          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
           {findOpen && (
             <DocumentFindBar
               query={findQuery}
@@ -975,6 +1241,7 @@ export function DocumentWindow() {
               onReplaceAll={handleReplaceAll}
               onClose={closeFindBar}
               focusNonce={findFocusNonce}
+              containerRef={mainRef}
             />
           )}
 
@@ -988,25 +1255,80 @@ export function DocumentWindow() {
           ) : (
             <div
               ref={editorHostRef}
-              className="dn-editor-host dn-doc-editor flex min-h-0 flex-1 flex-col overflow-hidden"
-              style={DOC_EDITOR_VARS}
+              className="dn-editor-host dn-doc-editor flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
+              style={editorStyle}
             >
-              <div className="mx-auto flex h-full w-full max-w-3xl flex-col overflow-hidden px-7 py-5 sm:px-10 sm:py-7">
-                <ObsidianMarkdownEditor
-                  ref={editorRef}
-                  value={content}
-                  onChange={setContent}
-                  mode={mode}
-                  readOnly={snapshot.readOnly}
-                  allowSvgImages={true}
-                  showTodoFab={false}
-                  labels={editorLabels}
-                  onOpenLink={handleOpenLink}
-                  resolveImageSrc={handleResolveImageSrc}
-                  onUploadImage={snapshot.readOnly ? undefined : handleUploadImage}
-                  extraExtensions={extraExtensions}
+              <ObsidianMarkdownEditor
+                ref={editorRef}
+                value={content}
+                onChange={setContent}
+                mode={mode}
+                readOnly={snapshot.readOnly}
+                allowSvgImages={true}
+                showTodoFab={false}
+                labels={editorLabels}
+                onOpenLink={handleOpenLink}
+                resolveImageSrc={handleResolveImageSrc}
+                onUploadImage={snapshot.readOnly ? undefined : handleUploadImage}
+                extraExtensions={extraExtensions}
+              />
+            </div>
+          )}
+
+          {/* Symmetric left/right content-width drag handles */}
+          {showResizeHandles && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t("doc.resizeWidthHint")}
+                title={t("doc.resizeWidthHint")}
+                onPointerDown={(e) => handleWidthResizePointerDown("left", e)}
+                onDoubleClick={handleWidthResizeReset}
+                className="group absolute bottom-6 top-6 z-20 flex w-3.5 -translate-x-1/2 cursor-ew-resize items-center justify-center select-none"
+                style={{ left: `${leftHandleCenter}px` }}
+              >
+                <div
+                  className={`h-14 w-[3px] rounded-full transition-all duration-150 ${
+                    widthDragging
+                      ? "bg-[#E8844E] opacity-90"
+                      : "bg-[#B5AC94] opacity-0 group-hover:opacity-75"
+                  }`}
                 />
               </div>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t("doc.resizeWidthHint")}
+                title={t("doc.resizeWidthHint")}
+                onPointerDown={(e) => handleWidthResizePointerDown("right", e)}
+                onDoubleClick={handleWidthResizeReset}
+                className="group absolute bottom-6 top-6 z-20 flex w-3.5 -translate-x-1/2 cursor-ew-resize items-center justify-center select-none"
+                style={{ left: `${rightHandleCenter}px` }}
+              >
+                <div
+                  className={`h-14 w-[3px] rounded-full transition-all duration-150 ${
+                    widthDragging
+                      ? "bg-[#E8844E] opacity-90"
+                      : "bg-[#B5AC94] opacity-0 group-hover:opacity-75"
+                  }`}
+                />
+              </div>
+            </>
+          )}
+
+          {/* Transient width / font-size pill */}
+          {floatingBadge && (
+            <div
+              aria-live="polite"
+              className="pointer-events-none absolute bottom-4 right-5 z-30 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium shadow-sm backdrop-blur-xs"
+              style={{
+                backgroundColor: "rgba(253, 252, 248, 0.92)",
+                borderColor: DOC_THEME.borderStrong,
+                color: DOC_THEME.text,
+              }}
+            >
+              {floatingBadge}
             </div>
           )}
         </main>

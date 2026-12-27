@@ -13,13 +13,20 @@ export const DOCUMENT_EXTERNAL_CHANGED_EVENT = "daynote://document-external-chan
 export const DOCUMENT_CLOSE_REQUESTED_EVENT = "daynote://document-close-requested";
 export const DOCUMENT_FLUSH_AND_CLOSE_EVENT = "daynote://document-flush-and-close";
 
+export interface DocumentPrefsBootstrap {
+  contentWidth: number;
+  fontSize: number;
+}
+
 declare global {
   interface Window {
     __DAYNOTE_DOC_BOOTSTRAP__?: DocumentSnapshot | null;
+    __DAYNOTE_DOC_PREFS__?: DocumentPrefsBootstrap | null;
   }
 }
 
 let cachedDocBootstrap: DocumentSnapshot | null | undefined;
+let cachedDocPrefsBootstrap: DocumentPrefsBootstrap | null | undefined;
 const docImageCache = new Map<string, string>();
 
 const MOCK_DOC_STORAGE_KEY = "daynote.mock.document";
@@ -79,6 +86,17 @@ export const documentBridge = {
     if (expectedWindowLabel && raw.windowLabel !== expectedWindowLabel) {
       return null;
     }
+    return raw;
+  },
+
+  consumePrefsBootstrap(): DocumentPrefsBootstrap | null {
+    if (typeof window === "undefined") return null;
+    if (cachedDocPrefsBootstrap !== undefined) {
+      return cachedDocPrefsBootstrap;
+    }
+    const raw = window.__DAYNOTE_DOC_PREFS__ ?? null;
+    window.__DAYNOTE_DOC_PREFS__ = null;
+    cachedDocPrefsBootstrap = raw;
     return raw;
   },
 

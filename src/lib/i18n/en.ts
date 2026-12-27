@@ -180,6 +180,13 @@ export const en: Record<TranslationKey, string> = {
   "settings.note.tabsGroup": "Multi-Tab",
   "settings.note.tabsTitle": "Title bar tabs & overflow menu",
   "settings.note.tabsDesc": "Top tabs adapt automatically to window width, tucking overflow notes into the \"+N\" menu. Drag to reorder, drop onto a title bar to merge, or drag out to detach.",
+  "settings.note.fontGroup": "Font Size",
+  "settings.note.noteFontSize": "Sticky note font size",
+  "settings.note.noteFontSizeDesc": "Default body font size for sticky notes ({{min}}–{{max}}px). Also adjustable live with Ctrl + Scroll or Ctrl + = / - / 0.",
+  "settings.note.resetNoteFontSize": "Reset default note font size",
+  "settings.note.documentFontSize": "Document editor font size",
+  "settings.note.documentFontSizeDesc": "Body font size for standalone Markdown documents ({{min}}–{{max}}px). Also supports Ctrl + Scroll and shortcuts.",
+  "settings.note.resetDocumentFontSize": "Reset default document font size",
 
   // Settings - Dock
   "settings.dock.styleGroup": "Edge Auto-Hide Style",
@@ -464,6 +471,8 @@ export const en: Record<TranslationKey, string> = {
   "doc.find.replaceOne": "Replace",
   "doc.find.replaceAll": "Replace all",
   "doc.find.replacedAllToast": "Replaced {{count}} match(es)",
+  "doc.find.dragTooltip": "Drag to move Find bar (double-click to reset)",
+  "doc.resizeWidthHint": "Drag to adjust content width (double-click to reset)",
   "note.syncTooltip.syncing": "Syncing…",
   "note.syncTooltip.synced": "Cloud sync active",
   "note.syncTooltip.syncedAt": "Cloud sync active · {{time}}",

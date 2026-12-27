@@ -43,6 +43,9 @@ export interface SettingsSnapshot {
   dockHandleLength: number;
   defaultNoteColor: import("./note").NoteColor;
   newNoteMode: NewNoteMode;
+  documentContentWidth: number;
+  noteFontSize: number;
+  documentFontSize: number;
   language: AppLanguage;
   resolvedLanguage: ResolvedLocale;
   corruptSettingsNotice?: string | null;
@@ -141,6 +144,36 @@ export const MAX_DOCK_PEEK_WIDTH = 14;
 export const DEFAULT_DOCK_HANDLE_LENGTH = 52;
 export const MIN_DOCK_HANDLE_LENGTH = 24;
 export const MAX_DOCK_HANDLE_LENGTH = 160;
+
+export const DEFAULT_DOCUMENT_CONTENT_WIDTH = 768;
+export const MIN_DOCUMENT_CONTENT_WIDTH = 480;
+export const MAX_DOCUMENT_CONTENT_WIDTH = 1400;
+
+export const DEFAULT_NOTE_FONT_SIZE = 14;
+export const MIN_NOTE_FONT_SIZE = 11;
+export const MAX_NOTE_FONT_SIZE = 24;
+
+export const DEFAULT_DOCUMENT_FONT_SIZE = 14;
+export const MIN_DOCUMENT_FONT_SIZE = 11;
+export const MAX_DOCUMENT_FONT_SIZE = 28;
+
+export function clampDocumentContentWidth(width: number): number {
+  return Math.min(
+    MAX_DOCUMENT_CONTENT_WIDTH,
+    Math.max(MIN_DOCUMENT_CONTENT_WIDTH, Math.round(width))
+  );
+}
+
+export function clampNoteFontSize(size: number): number {
+  return Math.min(MAX_NOTE_FONT_SIZE, Math.max(MIN_NOTE_FONT_SIZE, Math.round(size)));
+}
+
+export function clampDocumentFontSize(size: number): number {
+  return Math.min(
+    MAX_DOCUMENT_FONT_SIZE,
+    Math.max(MIN_DOCUMENT_FONT_SIZE, Math.round(size))
+  );
+}
 
 const PUNCTUATION_SHORTCUT_LABELS: Record<string, string> = {
   Slash: "/",

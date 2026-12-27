@@ -28,6 +28,18 @@ pub const DEFAULT_DOCK_HANDLE_LENGTH: u32 = 52;
 pub const MIN_DOCK_HANDLE_LENGTH: u32 = 24;
 pub const MAX_DOCK_HANDLE_LENGTH: u32 = 160;
 
+pub const DEFAULT_DOCUMENT_CONTENT_WIDTH: u32 = 768;
+pub const MIN_DOCUMENT_CONTENT_WIDTH: u32 = 480;
+pub const MAX_DOCUMENT_CONTENT_WIDTH: u32 = 1400;
+
+pub const DEFAULT_NOTE_FONT_SIZE: u32 = 14;
+pub const MIN_NOTE_FONT_SIZE: u32 = 11;
+pub const MAX_NOTE_FONT_SIZE: u32 = 24;
+
+pub const DEFAULT_DOCUMENT_FONT_SIZE: u32 = 14;
+pub const MIN_DOCUMENT_FONT_SIZE: u32 = 11;
+pub const MAX_DOCUMENT_FONT_SIZE: u32 = 28;
+
 pub fn clamp_dock_strip_width(width: u32) -> u32 {
     width.clamp(MIN_DOCK_STRIP_WIDTH, MAX_DOCK_STRIP_WIDTH)
 }
@@ -38,6 +50,18 @@ pub fn clamp_dock_peek_width(width: u32) -> u32 {
 
 pub fn clamp_dock_handle_length(length: u32) -> u32 {
     length.clamp(MIN_DOCK_HANDLE_LENGTH, MAX_DOCK_HANDLE_LENGTH)
+}
+
+pub fn clamp_document_content_width(width: u32) -> u32 {
+    width.clamp(MIN_DOCUMENT_CONTENT_WIDTH, MAX_DOCUMENT_CONTENT_WIDTH)
+}
+
+pub fn clamp_note_font_size(size: u32) -> u32 {
+    size.clamp(MIN_NOTE_FONT_SIZE, MAX_NOTE_FONT_SIZE)
+}
+
+pub fn clamp_document_font_size(size: u32) -> u32 {
+    size.clamp(MIN_DOCUMENT_FONT_SIZE, MAX_DOCUMENT_FONT_SIZE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -228,6 +252,9 @@ pub struct SettingsSnapshot {
     pub dock_handle_length: u32,
     pub default_note_color: NoteColor,
     pub new_note_mode: NewNoteMode,
+    pub document_content_width: u32,
+    pub note_font_size: u32,
+    pub document_font_size: u32,
     pub language: AppLanguage,
     pub resolved_language: ResolvedLanguage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,6 +291,8 @@ struct PersistedSettings {
     shortcuts: ShortcutConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     dev_autostart_enabled: Option<bool>,
+    #[serde(default)]
+    autostart_initialized: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     dock_hide_mode: Option<DockHideMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,6 +305,12 @@ struct PersistedSettings {
     default_note_color: Option<NoteColor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_note_mode: Option<NewNoteMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_content_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note_font_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_font_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<AppLanguage>,
 }
@@ -608,6 +643,33 @@ impl SettingsManager {
             .unwrap_or_default()
     }
 
+    pub fn document_content_width(&self) -> u32 {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.document_content_width)
+            .map(clamp_document_content_width)
+            .unwrap_or(DEFAULT_DOCUMENT_CONTENT_WIDTH)
+    }
+
+    pub fn note_font_size(&self) -> u32 {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.note_font_size)
+            .map(clamp_note_font_size)
+            .unwrap_or(DEFAULT_NOTE_FONT_SIZE)
+    }
+
+    pub fn document_font_size(&self) -> u32 {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.document_font_size)
+            .map(clamp_document_font_size)
+            .unwrap_or(DEFAULT_DOCUMENT_FONT_SIZE)
+    }
+
     pub fn update_dock_hide_mode(
         &self,
         app: &AppHandle,
@@ -704,6 +766,51 @@ impl SettingsManager {
     ) -> Result<SettingsSnapshot, String> {
         self.mutate_config(|next| {
             next.new_note_mode = Some(mode);
+        })?;
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn update_document_content_width(
+        &self,
+        app: &AppHandle,
+        width: u32,
+    ) -> Result<SettingsSnapshot, String> {
+        let clamped = clamp_document_content_width(width);
+        self.mutate_config(|next| {
+            next.document_content_width = Some(clamped);
+        })?;
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn update_note_font_size(
+        &self,
+        app: &AppHandle,
+        size: u32,
+    ) -> Result<SettingsSnapshot, String> {
+        let clamped = clamp_note_font_size(size);
+        self.mutate_config(|next| {
+            next.note_font_size = Some(clamped);
+        })?;
+
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn update_document_font_size(
+        &self,
+        app: &AppHandle,
+        size: u32,
+    ) -> Result<SettingsSnapshot, String> {
+        let clamped = clamp_document_font_size(size);
+        self.mutate_config(|next| {
+            next.document_font_size = Some(clamped);
         })?;
 
         let snapshot = self.snapshot(app);
@@ -870,6 +977,18 @@ impl SettingsManager {
                 .unwrap_or(DEFAULT_DOCK_HANDLE_LENGTH),
             default_note_color: config.default_note_color.unwrap_or(NoteColor::Yellow),
             new_note_mode: config.new_note_mode.unwrap_or_default(),
+            document_content_width: config
+                .document_content_width
+                .map(clamp_document_content_width)
+                .unwrap_or(DEFAULT_DOCUMENT_CONTENT_WIDTH),
+            note_font_size: config
+                .note_font_size
+                .map(clamp_note_font_size)
+                .unwrap_or(DEFAULT_NOTE_FONT_SIZE),
+            document_font_size: config
+                .document_font_size
+                .map(clamp_document_font_size)
+                .unwrap_or(DEFAULT_DOCUMENT_FONT_SIZE),
             language: config.language.unwrap_or_default(),
             resolved_language: crate::i18n::resolve_language(config.language.unwrap_or_default()),
             corrupt_settings_notice: self.corrupt_backup_file.as_ref().map(|backup| {
@@ -886,10 +1005,47 @@ impl SettingsManager {
         }
     }
 
+    /// Enables launch-at-startup once on first non-MSIX resident launch so new installs
+    /// default to autostart ON, while respecting any subsequent manual disable by the user.
+    pub fn ensure_default_autostart(&self, app: &AppHandle) {
+        if self.dev_isolated || crate::platform::is_packaged_msix() {
+            return;
+        }
+        let already_initialized = self
+            .config
+            .lock()
+            .map(|guard| guard.autostart_initialized)
+            .unwrap_or(true);
+        if already_initialized {
+            return;
+        }
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let manager = app.autolaunch();
+            if !manager.is_enabled().unwrap_or(false) {
+                if let Err(err) = manager.enable() {
+                    eprintln!("[DayNote] warn: failed to enable default launch at startup: {err}");
+                }
+            }
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = app;
+        }
+
+        if let Err(err) = self.mutate_config(|next| {
+            next.autostart_initialized = true;
+        }) {
+            eprintln!("[DayNote] warn: failed to persist autostart_initialized: {err}");
+        }
+    }
+
     pub fn set_autostart_enabled(&self, app: &AppHandle, enabled: bool) -> Result<(), String> {
         if self.dev_isolated {
             return self.mutate_config(|next| {
                 next.dev_autostart_enabled = Some(enabled);
+                next.autostart_initialized = true;
             });
         }
         if crate::platform::is_packaged_msix() {
@@ -919,6 +1075,9 @@ impl SettingsManager {
         {
             let _ = (app, enabled);
         }
+        let _ = self.mutate_config(|next| {
+            next.autostart_initialized = true;
+        });
         Ok(())
     }
 
@@ -1203,6 +1362,24 @@ pub fn current_dock_handle_length(app: &AppHandle) -> u32 {
         .unwrap_or(DEFAULT_DOCK_HANDLE_LENGTH)
 }
 
+pub fn current_document_content_width(app: &AppHandle) -> u32 {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.document_content_width())
+        .unwrap_or(DEFAULT_DOCUMENT_CONTENT_WIDTH)
+}
+
+pub fn current_note_font_size(app: &AppHandle) -> u32 {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.note_font_size())
+        .unwrap_or(DEFAULT_NOTE_FONT_SIZE)
+}
+
+pub fn current_document_font_size(app: &AppHandle) -> u32 {
+    app.try_state::<SettingsManager>()
+        .map(|manager| manager.document_font_size())
+        .unwrap_or(DEFAULT_DOCUMENT_FONT_SIZE)
+}
+
 fn sanitize_settings_section(section: Option<&str>) -> Option<&'static str> {
     match section.map(str::trim) {
         Some("account") => Some("account"),
@@ -1349,6 +1526,9 @@ mod tests {
             dock_handle_length: DEFAULT_DOCK_HANDLE_LENGTH,
             default_note_color: NoteColor::Mint,
             new_note_mode: NewNoteMode::Tab,
+            document_content_width: DEFAULT_DOCUMENT_CONTENT_WIDTH,
+            note_font_size: DEFAULT_NOTE_FONT_SIZE,
+            document_font_size: DEFAULT_DOCUMENT_FONT_SIZE,
             language: AppLanguage::System,
             resolved_language: ResolvedLanguage::En,
             corrupt_settings_notice: None,
@@ -1372,6 +1552,9 @@ mod tests {
         assert_eq!(value["dockHandleLength"], DEFAULT_DOCK_HANDLE_LENGTH);
         assert_eq!(value["defaultNoteColor"], "mint");
         assert_eq!(value["newNoteMode"], "tab");
+        assert_eq!(value["documentContentWidth"], DEFAULT_DOCUMENT_CONTENT_WIDTH);
+        assert_eq!(value["noteFontSize"], DEFAULT_NOTE_FONT_SIZE);
+        assert_eq!(value["documentFontSize"], DEFAULT_DOCUMENT_FONT_SIZE);
         assert_eq!(value["language"], "system");
         assert_eq!(value["resolvedLanguage"], "en");
     }
@@ -1483,12 +1666,16 @@ mod tests {
                 cheat_sheet: Some("Ctrl+Alt+Slash".to_string()),
             },
             dev_autostart_enabled: None,
+            autostart_initialized: true,
             dock_hide_mode: Some(DockHideMode::Tag),
             dock_strip_width: Some(14),
             dock_peek_width: Some(12),
             dock_handle_length: Some(80),
             default_note_color: Some(NoteColor::Sky),
             new_note_mode: Some(NewNoteMode::Tab),
+            document_content_width: Some(920),
+            note_font_size: Some(16),
+            document_font_size: Some(18),
             language: Some(AppLanguage::En),
         };
         let json = serde_json::to_string_pretty(&persisted).unwrap();
@@ -1498,12 +1685,16 @@ mod tests {
         assert!(corrupt_notice.is_none());
         assert_eq!(loaded.notes_dir.as_deref(), Some("/custom/notes"));
         assert_eq!(loaded.shortcuts, persisted.shortcuts);
+        assert!(loaded.autostart_initialized);
         assert_eq!(loaded.dock_hide_mode, Some(DockHideMode::Tag));
         assert_eq!(loaded.dock_strip_width, Some(14));
         assert_eq!(loaded.dock_peek_width, Some(12));
         assert_eq!(loaded.dock_handle_length, Some(80));
         assert_eq!(loaded.default_note_color, Some(NoteColor::Sky));
         assert_eq!(loaded.new_note_mode, Some(NewNoteMode::Tab));
+        assert_eq!(loaded.document_content_width, Some(920));
+        assert_eq!(loaded.note_font_size, Some(16));
+        assert_eq!(loaded.document_font_size, Some(18));
         assert_eq!(loaded.language, Some(AppLanguage::En));
         assert_eq!(clamp_dock_strip_width(0), MIN_DOCK_STRIP_WIDTH);
         assert_eq!(clamp_dock_strip_width(99), MAX_DOCK_STRIP_WIDTH);
@@ -1511,6 +1702,18 @@ mod tests {
         assert_eq!(clamp_dock_peek_width(20), MAX_DOCK_PEEK_WIDTH);
         assert_eq!(clamp_dock_handle_length(10), MIN_DOCK_HANDLE_LENGTH);
         assert_eq!(clamp_dock_handle_length(999), MAX_DOCK_HANDLE_LENGTH);
+        assert_eq!(
+            clamp_document_content_width(100),
+            MIN_DOCUMENT_CONTENT_WIDTH
+        );
+        assert_eq!(
+            clamp_document_content_width(9999),
+            MAX_DOCUMENT_CONTENT_WIDTH
+        );
+        assert_eq!(clamp_note_font_size(4), MIN_NOTE_FONT_SIZE);
+        assert_eq!(clamp_note_font_size(99), MAX_NOTE_FONT_SIZE);
+        assert_eq!(clamp_document_font_size(4), MIN_DOCUMENT_FONT_SIZE);
+        assert_eq!(clamp_document_font_size(99), MAX_DOCUMENT_FONT_SIZE);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1566,7 +1769,23 @@ mod tests {
         assert_eq!(loaded.dock_handle_length, None);
         assert_eq!(loaded.default_note_color, None);
         assert_eq!(loaded.new_note_mode, None);
+        assert!(!loaded.autostart_initialized);
+        assert_eq!(loaded.document_content_width, None);
+        assert_eq!(loaded.note_font_size, None);
+        assert_eq!(loaded.document_font_size, None);
         assert_eq!(NewNoteMode::default(), NewNoteMode::Window);
+    }
+
+    #[test]
+    fn autostart_initialized_defaults_false_for_legacy_and_persists_true() {
+        let legacy: PersistedSettings = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.autostart_initialized);
+
+        let initialized: PersistedSettings =
+            serde_json::from_str(r#"{"autostartInitialized": true}"#).unwrap();
+        assert!(initialized.autostart_initialized);
+        let serialized = serde_json::to_value(&initialized).unwrap();
+        assert_eq!(serialized["autostartInitialized"], true);
     }
 
     #[test]

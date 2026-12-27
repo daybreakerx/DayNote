@@ -202,6 +202,7 @@ function NoteApp() {
             initialDockStripWidth={bootstrap?.dockStripWidth}
             initialDockPeekWidth={bootstrap?.dockPeekWidth}
             initialDockHandleLength={bootstrap?.dockHandleLength}
+            initialNoteFontSize={bootstrap?.noteFontSize}
           />
         </div>
       </div>
@@ -223,6 +224,7 @@ function NoteApp() {
       initialDockStripWidth={bootstrap?.dockStripWidth}
       initialDockPeekWidth={bootstrap?.dockPeekWidth}
       initialDockHandleLength={bootstrap?.dockHandleLength}
+      initialNoteFontSize={bootstrap?.noteFontSize}
     />
   );
 }

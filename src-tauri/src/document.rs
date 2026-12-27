@@ -14,7 +14,7 @@ use daynote_core::{content_hash, is_supported_image_extension};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use tauri::window::Color;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WindowEvent};
 use uuid::Uuid;
 
 use crate::platform;
@@ -390,18 +390,30 @@ pub fn open_document_window(app: &AppHandle, raw_path: PathBuf) -> Result<String
         idx
     };
 
+    let win10_frame = platform::uses_css_rounded_frame();
     let bootstrap_json = serde_json::to_string(&snapshot)
         .map_err(|e| e.to_string())?
         .replace('<', "\\u003c");
-    let lang_json = serde_json::to_string(&crate::i18n::current_language())
-        .unwrap_or_else(|_| "\"zh-CN\"".to_string());
-    let init_script = format!(
-        "window.__DAYNOTE_RESOLVED_LANG__ = {lang_json}; window.__DAYNOTE_DOC_BOOTSTRAP__ = {bootstrap_json};"
+    let doc_content_width = crate::settings::current_document_content_width(app);
+    let doc_font_size = crate::settings::current_document_font_size(app);
+    let bootstrap_bg = if win10_frame { "transparent" } else { "#FDFCF8" };
+    let doc_bootstrap_script = format!(
+        "window.__DAYNOTE_DOC_BOOTSTRAP__ = {bootstrap_json};\
+         window.__DAYNOTE_DOC_PREFS__ = {{\"contentWidth\":{doc_content_width},\"fontSize\":{doc_font_size}}};\
+         (function(){{\
+           var applyBg = function(){{ if (document.documentElement) {{ document.documentElement.style.backgroundColor = '{bootstrap_bg}'; }} }};\
+           applyBg();\
+           document.addEventListener('DOMContentLoaded', applyBg, {{ once: true }});\
+         }})();"
     );
-    let url = format!("index.html?view=document&docWindowLabel={label}");
+    let url = if win10_frame {
+        format!("index.html?view=document&docWindowLabel={label}&frame=win10")
+    } else {
+        format!("index.html?view=document&docWindowLabel={label}")
+    };
     let title = format!("{} — DayNote", snapshot.file_name);
 
-    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+    let mut builder = crate::windows::webview_window_builder(app, &label, WebviewUrl::App(url.into()))
         .title(&title)
         .inner_size(DOC_DEFAULT_WIDTH, DOC_DEFAULT_HEIGHT)
         .min_inner_size(DOC_MIN_WIDTH, DOC_MIN_HEIGHT)
@@ -412,10 +424,13 @@ pub fn open_document_window(app: &AppHandle, raw_path: PathBuf) -> Result<String
         .visible(false)
         .focused(true)
         .skip_taskbar(false)
-        .initialization_script(&init_script);
+        .initialization_script(&doc_bootstrap_script);
 
-    if platform::uses_css_rounded_frame() {
-        builder = builder.transparent(true).shadow(false);
+    if win10_frame {
+        builder = builder
+            .transparent(true)
+            .shadow(false)
+            .background_color(Color(0, 0, 0, 0));
     } else {
         builder = builder
             .transparent(false)
@@ -438,7 +453,9 @@ pub fn open_document_window(app: &AppHandle, raw_path: PathBuf) -> Result<String
         }
     };
 
-    platform::apply_rounded_window_corners(&window);
+    if !win10_frame {
+        platform::apply_rounded_window_corners(&window);
+    }
 
     let app_for_event = app.clone();
     let label_for_event = label.clone();

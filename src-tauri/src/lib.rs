@@ -112,6 +112,8 @@ pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
     if let Err(error) = tray::setup_tray(app) {
         eprintln!("DayNote failed to initialize tray icon: {error}");
     }
+    app.state::<settings::SettingsManager>()
+        .ensure_default_autostart(app);
     settings::register_configured_shortcuts(app);
 
     let dock_manager = app.state::<DockManager>().inner().clone();
@@ -328,6 +330,9 @@ pub fn run() {
             commands::update_dock_handle_length,
             commands::update_default_note_color,
             commands::update_new_note_mode,
+            commands::update_document_content_width,
+            commands::update_note_font_size,
+            commands::update_document_font_size,
             commands::set_app_language,
             commands::open_settings_window,
             commands::close_settings_window,

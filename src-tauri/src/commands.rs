@@ -1786,6 +1786,57 @@ pub async fn update_new_note_mode(
 }
 
 #[tauri::command]
+pub async fn update_document_content_width(
+    app: AppHandle,
+    window: WebviewWindow,
+    manager: State<'_, SettingsManager>,
+    width: u32,
+) -> Result<SettingsSnapshot, String> {
+    if !is_privileged_window_label(window.label()) && !window.label().starts_with("doc-") {
+        return Err(crate::i18n::pick(
+            "当前窗口无权修改文档排版宽度",
+            "This window is not authorized to change document content width",
+        )
+        .to_string());
+    }
+    manager.update_document_content_width(&app, width)
+}
+
+#[tauri::command]
+pub async fn update_note_font_size(
+    app: AppHandle,
+    window: WebviewWindow,
+    manager: State<'_, SettingsManager>,
+    size: u32,
+) -> Result<SettingsSnapshot, String> {
+    if !is_privileged_window_label(window.label()) && !window.label().starts_with("note-") {
+        return Err(crate::i18n::pick(
+            "当前窗口无权修改便签字体大小",
+            "This window is not authorized to change note font size",
+        )
+        .to_string());
+    }
+    manager.update_note_font_size(&app, size)
+}
+
+#[tauri::command]
+pub async fn update_document_font_size(
+    app: AppHandle,
+    window: WebviewWindow,
+    manager: State<'_, SettingsManager>,
+    size: u32,
+) -> Result<SettingsSnapshot, String> {
+    if !is_privileged_window_label(window.label()) && !window.label().starts_with("doc-") {
+        return Err(crate::i18n::pick(
+            "当前窗口无权修改文档字体大小",
+            "This window is not authorized to change document font size",
+        )
+        .to_string());
+    }
+    manager.update_document_font_size(&app, size)
+}
+
+#[tauri::command]
 pub async fn set_app_language(
     app: AppHandle,
     window: WebviewWindow,

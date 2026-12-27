@@ -45,14 +45,20 @@ import {
   DEFAULT_DOCK_HIDE_MODE,
   DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_DOCK_STRIP_WIDTH,
+  DEFAULT_DOCUMENT_FONT_SIZE,
+  DEFAULT_NOTE_FONT_SIZE,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
   MAX_DOCK_HANDLE_LENGTH,
   MAX_DOCK_PEEK_WIDTH,
   MAX_DOCK_STRIP_WIDTH,
+  MAX_DOCUMENT_FONT_SIZE,
+  MAX_NOTE_FONT_SIZE,
   MIN_DOCK_HANDLE_LENGTH,
   MIN_DOCK_PEEK_WIDTH,
   MIN_DOCK_STRIP_WIDTH,
+  MIN_DOCUMENT_FONT_SIZE,
+  MIN_NOTE_FONT_SIZE,
   type DirectorySwitchMode,
   type DockHideMode,
   type AppLanguage,
@@ -339,6 +345,19 @@ export function SettingsWindow() {
     string | null
   >(null);
 
+  const [noteFontSizeDraft, setNoteFontSizeDraft] = useState<number>(
+    DEFAULT_NOTE_FONT_SIZE
+  );
+  const [noteFontSizeError, setNoteFontSizeError] = useState<string | null>(
+    null
+  );
+  const [documentFontSizeDraft, setDocumentFontSizeDraft] = useState<number>(
+    DEFAULT_DOCUMENT_FONT_SIZE
+  );
+  const [documentFontSizeError, setDocumentFontSizeError] = useState<
+    string | null
+  >(null);
+
   const [recordingAction, setRecordingAction] =
     useState<ShortcutAction | null>(null);
   const [shortcutError, setShortcutError] = useState<{
@@ -373,6 +392,14 @@ export function SettingsWindow() {
     null
   );
   const dockHandleLengthSeqRef = useRef(0);
+  const noteFontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const noteFontSizeSeqRef = useRef(0);
+  const documentFontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const documentFontSizeSeqRef = useRef(0);
 
   const updateSettings = useCallback((next: SettingsSnapshot) => {
     settingsRef.current = next;
@@ -394,6 +421,18 @@ export function SettingsWindow() {
       dockHandleLengthTimerRef.current === null
     ) {
       setDockHandleLengthDraft(next.dockHandleLength);
+    }
+    if (
+      typeof next.noteFontSize === "number" &&
+      noteFontSizeTimerRef.current === null
+    ) {
+      setNoteFontSizeDraft(next.noteFontSize);
+    }
+    if (
+      typeof next.documentFontSize === "number" &&
+      documentFontSizeTimerRef.current === null
+    ) {
+      setDocumentFontSizeDraft(next.documentFontSize);
     }
   }, []);
 
@@ -452,6 +491,14 @@ export function SettingsWindow() {
       if (dockHandleLengthTimerRef.current) {
         clearTimeout(dockHandleLengthTimerRef.current);
         dockHandleLengthTimerRef.current = null;
+      }
+      if (noteFontSizeTimerRef.current) {
+        clearTimeout(noteFontSizeTimerRef.current);
+        noteFontSizeTimerRef.current = null;
+      }
+      if (documentFontSizeTimerRef.current) {
+        clearTimeout(documentFontSizeTimerRef.current);
+        documentFontSizeTimerRef.current = null;
       }
     };
   }, []);
@@ -983,6 +1030,64 @@ export function SettingsWindow() {
     dockHandleLengthTimerRef.current = setTimeout(() => {
       dockHandleLengthTimerRef.current = null;
       void commitDockHandleLength(nextLength);
+    }, 80);
+  };
+
+  const commitNoteFontSize = useCallback(
+    async (size: number) => {
+      const seq = ++noteFontSizeSeqRef.current;
+      try {
+        setNoteFontSizeError(null);
+        const updated = await settingsBridge.updateNoteFontSize(size);
+        if (!mountedRef.current || seq !== noteFontSizeSeqRef.current) return;
+        updateSettings(updated);
+      } catch (error) {
+        if (!mountedRef.current || seq !== noteFontSizeSeqRef.current) return;
+        setNoteFontSizeError(getErrorMessage(error));
+      }
+    },
+    [updateSettings]
+  );
+
+  const handleNoteFontSizeInput = (nextSize: number) => {
+    setNoteFontSizeDraft(nextSize);
+    if (noteFontSizeTimerRef.current) {
+      clearTimeout(noteFontSizeTimerRef.current);
+    }
+    noteFontSizeTimerRef.current = setTimeout(() => {
+      noteFontSizeTimerRef.current = null;
+      void commitNoteFontSize(nextSize);
+    }, 80);
+  };
+
+  const commitDocumentFontSize = useCallback(
+    async (size: number) => {
+      const seq = ++documentFontSizeSeqRef.current;
+      try {
+        setDocumentFontSizeError(null);
+        const updated = await settingsBridge.updateDocumentFontSize(size);
+        if (!mountedRef.current || seq !== documentFontSizeSeqRef.current) {
+          return;
+        }
+        updateSettings(updated);
+      } catch (error) {
+        if (!mountedRef.current || seq !== documentFontSizeSeqRef.current) {
+          return;
+        }
+        setDocumentFontSizeError(getErrorMessage(error));
+      }
+    },
+    [updateSettings]
+  );
+
+  const handleDocumentFontSizeInput = (nextSize: number) => {
+    setDocumentFontSizeDraft(nextSize);
+    if (documentFontSizeTimerRef.current) {
+      clearTimeout(documentFontSizeTimerRef.current);
+    }
+    documentFontSizeTimerRef.current = setTimeout(() => {
+      documentFontSizeTimerRef.current = null;
+      void commitDocumentFontSize(nextSize);
     }, 80);
   };
 
@@ -1655,6 +1760,178 @@ export function SettingsWindow() {
                         }}
                       >
                         {notePrefsError}
+                      </div>
+                    )}
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>{t("settings.note.fontGroup")}</div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    {/* Sticky note font size */}
+                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          {t("settings.note.noteFontSize")}
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          {t("settings.note.noteFontSizeDesc", {
+                            min: MIN_NOTE_FONT_SIZE,
+                            max: MAX_NOTE_FONT_SIZE,
+                          })}
+                        </p>
+                      </div>
+                      <div className="flex w-[224px] shrink-0 items-center gap-2">
+                        <input
+                          type="range"
+                          aria-label={t("settings.note.noteFontSize")}
+                          min={MIN_NOTE_FONT_SIZE}
+                          max={MAX_NOTE_FONT_SIZE}
+                          step={1}
+                          value={noteFontSizeDraft}
+                          onChange={(e) =>
+                            handleNoteFontSizeInput(Number(e.target.value))
+                          }
+                          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
+                        />
+                        <span
+                          className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(255, 255, 255, 0.60)",
+                            borderColor: THEME.border,
+                            color: THEME.text,
+                          }}
+                        >
+                          {noteFontSizeDraft}px
+                        </span>
+                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
+                          {noteFontSizeDraft !== DEFAULT_NOTE_FONT_SIZE && (
+                            <Tooltip content={t("common.resetDefault")}>
+                              <button
+                                type="button"
+                                aria-label={t("settings.note.resetNoteFontSize")}
+                                onClick={() => {
+                                  if (noteFontSizeTimerRef.current) {
+                                    clearTimeout(noteFontSizeTimerRef.current);
+                                    noteFontSizeTimerRef.current = null;
+                                  }
+                                  setNoteFontSizeDraft(DEFAULT_NOTE_FONT_SIZE);
+                                  void commitNoteFontSize(
+                                    DEFAULT_NOTE_FONT_SIZE
+                                  );
+                                }}
+                                className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
+                                style={{ color: THEME.muted }}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              </button>
+                            </Tooltip>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+
+                    {noteFontSizeError && (
+                      <div
+                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                        style={{
+                          borderColor: THEME.border,
+                          backgroundColor: "rgba(220, 38, 38, 0.06)",
+                        }}
+                      >
+                        {noteFontSizeError}
+                      </div>
+                    )}
+
+                    {/* Standalone Markdown document font size */}
+                    <div
+                      className="flex items-center justify-between gap-4 border-t px-3.5 py-3"
+                      style={{ borderColor: THEME.border }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold">
+                          {t("settings.note.documentFontSize")}
+                        </div>
+                        <p
+                          className="mt-0.5 text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          {t("settings.note.documentFontSizeDesc", {
+                            min: MIN_DOCUMENT_FONT_SIZE,
+                            max: MAX_DOCUMENT_FONT_SIZE,
+                          })}
+                        </p>
+                      </div>
+                      <div className="flex w-[224px] shrink-0 items-center gap-2">
+                        <input
+                          type="range"
+                          aria-label={t("settings.note.documentFontSize")}
+                          min={MIN_DOCUMENT_FONT_SIZE}
+                          max={MAX_DOCUMENT_FONT_SIZE}
+                          step={1}
+                          value={documentFontSizeDraft}
+                          onChange={(e) =>
+                            handleDocumentFontSizeInput(Number(e.target.value))
+                          }
+                          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[#E8844E]"
+                        />
+                        <span
+                          className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(255, 255, 255, 0.60)",
+                            borderColor: THEME.border,
+                            color: THEME.text,
+                          }}
+                        >
+                          {documentFontSizeDraft}px
+                        </span>
+                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
+                          {documentFontSizeDraft !==
+                            DEFAULT_DOCUMENT_FONT_SIZE && (
+                            <Tooltip content={t("common.resetDefault")}>
+                              <button
+                                type="button"
+                                aria-label={t(
+                                  "settings.note.resetDocumentFontSize"
+                                )}
+                                onClick={() => {
+                                  if (documentFontSizeTimerRef.current) {
+                                    clearTimeout(
+                                      documentFontSizeTimerRef.current
+                                    );
+                                    documentFontSizeTimerRef.current = null;
+                                  }
+                                  setDocumentFontSizeDraft(
+                                    DEFAULT_DOCUMENT_FONT_SIZE
+                                  );
+                                  void commitDocumentFontSize(
+                                    DEFAULT_DOCUMENT_FONT_SIZE
+                                  );
+                                }}
+                                className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-black/10"
+                                style={{ color: THEME.muted }}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              </button>
+                            </Tooltip>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+
+                    {documentFontSizeError && (
+                      <div
+                        className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                        style={{
+                          borderColor: THEME.border,
+                          backgroundColor: "rgba(220, 38, 38, 0.06)",
+                        }}
+                      >
+                        {documentFontSizeError}
                       </div>
                     )}
                   </section>

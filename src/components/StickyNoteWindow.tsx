@@ -50,6 +50,7 @@ import {
   shouldCreateRemotePullConflictCopy,
 } from "../lib/syncHelpers";
 import { NoteContentSaver } from "../lib/noteContentSaver";
+import { useEditorFontZoom } from "../lib/fontZoom";
 import { isWin10CssFrame } from "../lib/windowFrame";
 import {
   ImageTooLargeError,
@@ -71,11 +72,15 @@ import {
   type WindowTabsPayload,
 } from "../types/note";
 import {
+  clampNoteFontSize,
   DEFAULT_DOCK_HANDLE_LENGTH,
   DEFAULT_DOCK_HIDE_MODE,
   DEFAULT_DOCK_PEEK_WIDTH,
+  DEFAULT_NOTE_FONT_SIZE,
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
+  MAX_NOTE_FONT_SIZE,
+  MIN_NOTE_FONT_SIZE,
   type NewNoteMode,
   type ShortcutConfig,
 } from "../types/settings";
@@ -127,6 +132,7 @@ interface StickyNoteWindowProps {
   initialDockStripWidth?: number;
   initialDockPeekWidth?: number;
   initialDockHandleLength?: number;
+  initialNoteFontSize?: number;
 }
 
 const DOCK_EDGE_LABEL_KEY = {
@@ -169,6 +175,7 @@ export function StickyNoteWindow({
   initialDockHideMode,
   initialDockPeekWidth,
   initialDockHandleLength,
+  initialNoteFontSize,
 }: StickyNoteWindowProps) {
   const { t, locale } = useI18n();
   const win10Frame = isWin10CssFrame();
@@ -212,6 +219,11 @@ export function StickyNoteWindow({
   );
   const [dockHandleLength, setDockHandleLength] = useState<number>(
     initialDockHandleLength ?? DEFAULT_DOCK_HANDLE_LENGTH
+  );
+  const [noteFontSize, setNoteFontSize] = useState<number>(() =>
+    typeof initialNoteFontSize === "number"
+      ? clampNoteFontSize(initialNoteFontSize)
+      : DEFAULT_NOTE_FONT_SIZE
   );
   const [dockHandleMetrics, setDockHandleMetrics] =
     useState<DockHandleMetrics | null>(() => {
@@ -1746,7 +1758,22 @@ export function StickyNoteWindow({
     };
   }, [note.meta.id, contentSaver, showTitleError]);
 
-  // Sync global shortcuts, dock dimensions, and newNoteMode from settings snapshot and live changes
+  const commitNoteFontSize = useCallback((size: number) => {
+    fireAndForget(settingsBridge.updateNoteFontSize(size));
+  }, []);
+
+  const { fontBadge: noteFontBadge, isSavePending: isNoteFontSavePending } =
+    useEditorFontZoom({
+      fontSize: noteFontSize,
+      min: MIN_NOTE_FONT_SIZE,
+      max: MAX_NOTE_FONT_SIZE,
+      defaultSize: DEFAULT_NOTE_FONT_SIZE,
+      disabled: collapsed || dockVisualState === "hidden",
+      onChange: setNoteFontSize,
+      onCommit: commitNoteFontSize,
+    });
+
+  // Sync global shortcuts, dock dimensions, font size, and newNoteMode from settings snapshot and live changes
   useEffect(() => {
     let active = true;
     let unsub: (() => void) | undefined;
@@ -1768,6 +1795,12 @@ export function StickyNoteWindow({
           }
           if (typeof snapshot.dockHandleLength === "number") {
             setDockHandleLength(snapshot.dockHandleLength);
+          }
+          if (
+            typeof snapshot.noteFontSize === "number" &&
+            !isNoteFontSavePending()
+          ) {
+            setNoteFontSize(clampNoteFontSize(snapshot.noteFontSize));
           }
           if (lastNotesDir !== undefined && snapshot.notesDir !== lastNotesDir) {
             noteBridge.clearImageCache();
@@ -1811,6 +1844,13 @@ export function StickyNoteWindow({
           ) {
             setDockHandleLength(snapshot.dockHandleLength);
           }
+          if (
+            initialNoteFontSize === undefined &&
+            typeof snapshot.noteFontSize === "number" &&
+            !isNoteFontSavePending()
+          ) {
+            setNoteFontSize(clampNoteFontSize(snapshot.noteFontSize));
+          }
           lastNotesDir = snapshot.notesDir;
         }
       })
@@ -1825,7 +1865,9 @@ export function StickyNoteWindow({
     initialDockHideMode,
     initialDockPeekWidth,
     initialDockState?.dockHideMode,
+    initialNoteFontSize,
     initialShortcuts,
+    isNoteFontSavePending,
     refreshNoteTitles,
   ]);
 
@@ -2656,6 +2698,7 @@ export function StickyNoteWindow({
       ? "rgba(255, 255, 255, 0.22)"
       : "rgba(0, 0, 0, 0.16)",
     "--dn-accent": theme.accent,
+    "--dn-font-size": `${noteFontSize}px`,
     "--dn-highlight-bg": theme.isDark
       ? "rgba(250, 204, 21, 0.28)"
       : "rgba(250, 204, 21, 0.44)",
@@ -3970,7 +4013,7 @@ export function StickyNoteWindow({
 
       {/* Keep MarkdownEditor mounted even when collapsed or docked-hidden to preserve undo history & scroll */}
       <main
-        className={collapsed ? "hidden" : "min-h-0 flex-1 select-text"}
+        className={collapsed ? "hidden" : "relative min-h-0 flex-1 select-text"}
       >
         <MarkdownEditor
           ref={editorRef}
@@ -3987,6 +4030,19 @@ export function StickyNoteWindow({
           onFoldedHeadingsChange={handleFoldedHeadingsChange}
           onSelectionHoldChange={handleSelectionHoldChange}
         />
+        {noteFontBadge && (
+          <div
+            aria-live="polite"
+            className="pointer-events-none absolute bottom-2.5 left-3 z-30 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium shadow-xs"
+            style={{
+              backgroundColor: theme.headerBg,
+              borderColor: theme.border,
+              color: theme.text,
+            }}
+          >
+            {noteFontBadge}
+          </div>
+        )}
       </main>
 
       {/* Classic full-edge peek strip overlay when docked and hidden in strip mode */}

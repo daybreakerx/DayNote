@@ -16,10 +16,16 @@ import {
   type WindowTabsPayload,
 } from "../../types/note";
 import {
+  clampDocumentContentWidth,
+  clampDocumentFontSize,
+  clampNoteFontSize,
   DEFAULT_DOCK_HANDLE_LENGTH,
   DEFAULT_DOCK_HIDE_MODE,
   DEFAULT_DOCK_PEEK_WIDTH,
   DEFAULT_DOCK_STRIP_WIDTH,
+  DEFAULT_DOCUMENT_CONTENT_WIDTH,
+  DEFAULT_DOCUMENT_FONT_SIZE,
+  DEFAULT_NOTE_FONT_SIZE,
   DEFAULT_SHORTCUTS,
   MAX_DOCK_HANDLE_LENGTH,
   MAX_DOCK_PEEK_WIDTH,
@@ -65,6 +71,7 @@ export interface WindowBootstrapPayload {
   dockStripWidth?: number;
   dockPeekWidth?: number;
   dockHandleLength?: number;
+  noteFontSize?: number;
 }
 
 declare global {
@@ -243,6 +250,9 @@ interface MockSettingsState {
   dockHandleLength: number;
   defaultNoteColor: NoteColor;
   newNoteMode: NewNoteMode;
+  documentContentWidth: number;
+  noteFontSize: number;
+  documentFontSize: number;
   language: AppLanguage;
 }
 
@@ -259,6 +269,9 @@ function defaultMockSettings(): MockSettingsState {
     dockHandleLength: DEFAULT_DOCK_HANDLE_LENGTH,
     defaultNoteColor: "yellow",
     newNoteMode: "window",
+    documentContentWidth: DEFAULT_DOCUMENT_CONTENT_WIDTH,
+    noteFontSize: DEFAULT_NOTE_FONT_SIZE,
+    documentFontSize: DEFAULT_DOCUMENT_FONT_SIZE,
     language: "system",
   };
 }
@@ -295,6 +308,21 @@ function loadMockSettings(): MockSettingsState {
         : "yellow";
     const newNoteMode: NewNoteMode =
       parsed.newNoteMode === "tab" ? "tab" : "window";
+    const documentContentWidth =
+      typeof parsed.documentContentWidth === "number" &&
+      Number.isFinite(parsed.documentContentWidth)
+        ? clampDocumentContentWidth(parsed.documentContentWidth)
+        : DEFAULT_DOCUMENT_CONTENT_WIDTH;
+    const noteFontSize =
+      typeof parsed.noteFontSize === "number" &&
+      Number.isFinite(parsed.noteFontSize)
+        ? clampNoteFontSize(parsed.noteFontSize)
+        : DEFAULT_NOTE_FONT_SIZE;
+    const documentFontSize =
+      typeof parsed.documentFontSize === "number" &&
+      Number.isFinite(parsed.documentFontSize)
+        ? clampDocumentFontSize(parsed.documentFontSize)
+        : DEFAULT_DOCUMENT_FONT_SIZE;
     const language: AppLanguage =
       parsed.language === "zh-CN" || parsed.language === "en" || parsed.language === "system"
         ? parsed.language
@@ -335,6 +363,9 @@ function loadMockSettings(): MockSettingsState {
       ),
       defaultNoteColor,
       newNoteMode,
+      documentContentWidth,
+      noteFontSize,
+      documentFontSize,
       language,
     };
   } catch {
@@ -374,6 +405,9 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
     dockHandleLength: state.dockHandleLength,
     defaultNoteColor: state.defaultNoteColor,
     newNoteMode: state.newNoteMode,
+    documentContentWidth: state.documentContentWidth,
+    noteFontSize: state.noteFontSize,
+    documentFontSize: state.documentFontSize,
     language: state.language,
     resolvedLanguage: resolveMockLanguage(state.language),
   };
@@ -1416,6 +1450,40 @@ export const settingsBridge = {
       return invoke<SettingsSnapshot>("update_new_note_mode", { mode });
     }
     const next = { ...loadMockSettings(), newNoteMode: mode };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateDocumentContentWidth(width: number): Promise<SettingsSnapshot> {
+    const clamped = clampDocumentContentWidth(width);
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_document_content_width", {
+        width: clamped,
+      });
+    }
+    const next = { ...loadMockSettings(), documentContentWidth: clamped };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateNoteFontSize(size: number): Promise<SettingsSnapshot> {
+    const clamped = clampNoteFontSize(size);
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_note_font_size", { size: clamped });
+    }
+    const next = { ...loadMockSettings(), noteFontSize: clamped };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async updateDocumentFontSize(size: number): Promise<SettingsSnapshot> {
+    const clamped = clampDocumentFontSize(size);
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("update_document_font_size", {
+        size: clamped,
+      });
+    }
+    const next = { ...loadMockSettings(), documentFontSize: clamped };
     saveMockSettings(next);
     return toSettingsSnapshot(next);
   },

@@ -20,7 +20,8 @@ use crate::dock::{
 use crate::platform;
 use crate::settings::{
     current_dock_handle_length, current_dock_hide_mode, current_dock_peek_width,
-    current_dock_strip_width, current_shortcuts, DockHideMode, ShortcutConfig,
+    current_dock_strip_width, current_note_font_size, current_shortcuts, DockHideMode,
+    ShortcutConfig,
 };
 
 const REVEAL_FALLBACK_TIMEOUT_MS: u64 = 1500;
@@ -208,6 +209,7 @@ struct WindowBootstrapPayload<'a> {
     dock_strip_width: u32,
     dock_peek_width: u32,
     dock_handle_length: u32,
+    note_font_size: u32,
     resolved_language: crate::i18n::ResolvedLanguage,
 }
 
@@ -331,6 +333,7 @@ fn build_bootstrap_script(
     dock_strip_width: u32,
     dock_peek_width: u32,
     dock_handle_length: u32,
+    note_font_size: u32,
 ) -> String {
     let payload = WindowBootstrapPayload {
         window_label,
@@ -346,6 +349,7 @@ fn build_bootstrap_script(
         dock_strip_width,
         dock_peek_width,
         dock_handle_length,
+        note_font_size,
         resolved_language: crate::i18n::current_language(),
     };
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
@@ -579,6 +583,7 @@ fn open_host_window(
     let dock_strip_width = current_dock_strip_width(app);
     let dock_peek_width = current_dock_peek_width(app);
     let dock_handle_length = current_dock_handle_length(app);
+    let note_font_size = current_note_font_size(app);
     let bootstrap_script = build_bootstrap_script(
         &label,
         group_id.as_deref(),
@@ -594,6 +599,7 @@ fn open_host_window(
         dock_strip_width,
         dock_peek_width,
         dock_handle_length,
+        note_font_size,
     );
 
     let mut builder = webview_window_builder(app, &label, url)

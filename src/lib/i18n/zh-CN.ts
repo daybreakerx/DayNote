@@ -178,6 +178,13 @@ export const zhCN = {
   "settings.note.tabsGroup": "多标签页",
   "settings.note.tabsTitle": "顶栏标签与下拉切换",
   "settings.note.tabsDesc": "顶栏根据窗口宽度自适应显示标签页，其余便签自动收纳进「+N」下拉菜单；支持拖拽排序、拖入标题栏合并，以及拖出窗口拆分",
+  "settings.note.fontGroup": "字体大小",
+  "settings.note.noteFontSize": "便签字体大小",
+  "settings.note.noteFontSizeDesc": "控制便签正文默认字号（{{min}}–{{max}}px），也可在便签内按 Ctrl + 滚轮 或 Ctrl + = / - / 0 实时缩放",
+  "settings.note.resetNoteFontSize": "恢复默认便签字号",
+  "settings.note.documentFontSize": "独立文档字体大小",
+  "settings.note.documentFontSizeDesc": "控制独立 Markdown 文档窗口的正文字号（{{min}}–{{max}}px），同样支持 Ctrl + 滚轮 / 快捷键缩放",
+  "settings.note.resetDocumentFontSize": "恢复默认文档字号",
 
   // Settings - Dock
   "settings.dock.styleGroup": "贴边隐藏样式",
@@ -462,6 +469,8 @@ export const zhCN = {
   "doc.find.replaceOne": "替换当前",
   "doc.find.replaceAll": "全部替换",
   "doc.find.replacedAllToast": "已替换 {{count}} 处",
+  "doc.find.dragTooltip": "拖动移动查找栏（双击恢复默认位置）",
+  "doc.resizeWidthHint": "左右拖动调节正文宽度（双击恢复默认）",
   "note.syncTooltip.syncing": "正在同步",
   "note.syncTooltip.synced": "云同步正常",
   "note.syncTooltip.syncedAt": "云同步正常 · {{time}}",

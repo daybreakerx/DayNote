@@ -50,7 +50,7 @@
           EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask
             TaskId="DayNoteStartup"
-            Enabled="false"
+            Enabled="true"
             DisplayName="DayNote 便签" />
         </desktop:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">

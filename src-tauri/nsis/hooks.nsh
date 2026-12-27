@@ -22,6 +22,7 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "DayNote"
   DeleteRegKey HKCU "Software\Classes\DayNote.Markdown"
   DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "DayNote.Markdown"
   DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "DayNote.Markdown"

@@ -106,6 +106,30 @@ body,
 .dn-editor-host .dme-root,
 .dn-editor-host .dme-editor .cm-editor {
   background: transparent;
+  font-size: var(--dn-font-size, 14px);
+}
+
+/* 独立文档窗口：全宽滚动容器将滚动条贴齐窗口右侧，正文列水平居中并支持拖拽调宽。 */
+.dn-doc-editor .dme-editor .cm-scroller,
+.dn-doc-editor .dme-reading {
+  padding: 24px 32px 48px;
+}
+
+.dn-doc-editor .dme-editor .cm-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  max-width: var(--dn-doc-content-width, 768px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.dn-doc-editor .dme-reading .dme-reading-body,
+.dn-doc-editor .dme-reading .dme-frontmatter-card {
+  width: 100%;
+  max-width: var(--dn-doc-content-width, 768px);
+  margin-left: auto;
+  margin-right: auto;
 }
 
 /* 防御性兜底：避免 contenteditable 区域露出 WebView2 默认焦点框。 */
