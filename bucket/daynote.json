@@ -1,5 +1,5 @@
 {
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Lightweight local-first Markdown sticky notes for desktop (本地 Markdown 桌面浮窗便签)",
   "homepage": "https://github.com/daybreakerx/DayNote",
   "license": {
@@ -8,8 +8,8 @@
   },
   "architecture": {
     "64bit": {
-      "url": "https://github.com/daybreakerx/DayNote/releases/download/v0.2.2/DayNote_0.2.2_x64-setup.exe#/dl.7z",
-      "hash": "1098a45ebbafd83a45035cd6643af6e788afcb9aaa24748cd00914416fe0ea17"
+      "url": "https://github.com/daybreakerx/DayNote/releases/download/v0.2.3/DayNote_0.2.3_x64-setup.exe#/dl.7z",
+      "hash": "614398c01cb347588fdfbedac423f2a3e67608e2ede9f81525702c3ca8198dab"
     }
   },
   "pre_install": "Remove-Item \"$dir\\`$PLUGINSDIR\", \"$dir\\uninstall.exe\" -Force -Recurse -ErrorAction SilentlyContinue",
