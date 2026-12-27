@@ -7,8 +7,25 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v0.1.0)"
+        description: "Release tag to publish (e.g. v0.2.2)"
         required: true
+        type: string
+      target:
+        description: "Which publishing channel(s) to run"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - msstore
+          - r2
+          - scoop
+          - winget
+      msstore_draft_only:
+        description: "Microsoft Store: upload MSIX + ReleaseNotes as draft only (do not commit for certification)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -16,6 +33,7 @@ permissions:
 jobs:
   sync-updater-notes:
     name: Sync Release Notes to latest.json
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'r2'
     runs-on: ubuntu-latest
     steps:
       - name: Update latest.json notes from published release body
@@ -44,6 +62,7 @@ jobs:
   sync-r2-mirror:
     name: Sync Updater Assets & latest.json to R2 Mirror
     needs: sync-updater-notes
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'r2'
     runs-on: ubuntu-latest
     steps:
       - name: Check R2 Mirror Secrets
@@ -168,6 +187,7 @@ jobs:
 
   update-scoop:
     name: Update Scoop Manifest
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'scoop'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main
@@ -212,6 +232,7 @@ jobs:
 
   publish-winget:
     name: Publish to WinGet
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'winget'
     runs-on: windows-latest
     steps:
       - name: Check WINGET_TOKEN
@@ -238,7 +259,11 @@ jobs:
 
   publish-msstore:
     name: Publish MSIX to Microsoft Store
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'msstore'
     runs-on: windows-latest
+    concurrency:
+      group: msstore-9P3XSNWM5Q2J
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
@@ -261,6 +286,16 @@ jobs:
           } else {
             "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
+
+      - name: Checkout repository
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: Download MSIX artifact from Release Windows workflow
         if: steps.check.outputs.enabled == 'true'
@@ -296,11 +331,24 @@ jobs:
           "msix_path=$($msix.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         id: download
 
+      - name: Fetch GitHub Release notes
+        if: steps.check.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="${RUNNER_TEMP}/release-body.md"
+          gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body' > "${NOTES_FILE}"
+          BYTES="$(wc -c < "${NOTES_FILE}" | tr -d ' ')"
+          echo "Saved release notes to ${NOTES_FILE} (${BYTES} bytes)."
+
       - name: Setup Microsoft Store Developer CLI
         if: steps.check.outputs.enabled == 'true'
         uses: microsoft/microsoft-store-apppublisher@v1.4
 
-      - name: Configure and publish to Microsoft Store
+      - name: Upload MSIX draft to Microsoft Store
         if: steps.check.outputs.enabled == 'true'
         shell: pwsh
         env:
@@ -310,10 +358,29 @@ jobs:
           MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
           MSIX_PATH: ${{ steps.download.outputs.msix_path }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           msstore reconfigure `
             --tenantId "$env:MSSTORE_TENANT_ID" `
             --sellerId "$env:MSSTORE_SELLER_ID" `
             --clientId "$env:MSSTORE_CLIENT_ID" `
             --clientSecret "$env:MSSTORE_CLIENT_SECRET"
 
-          msstore publish "$env:MSIX_PATH" --appId 9P3XSNWM5Q2J
+          msstore publish "$env:MSIX_PATH" --appId 9P3XSNWM5Q2J --noCommit
+
+      - name: Sync ReleaseNotes and finalize Microsoft Store submission
+        if: steps.check.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          DRAFT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.msstore_draft_only }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-body.md"
+          $shouldCommit = if ($env:DRAFT_ONLY -eq "true") { "false" } else { "true" }
+          node scripts/msstore-sync.mjs sync-release-notes `
+            --app-id 9P3XSNWM5Q2J `
+            --release-body-file "$notesFile" `
+            --commit "$shouldCommit" `
+            --poll true
