@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Cloud,
   ExternalLink,
+  FolderOpen,
   Globe,
   Image as ImageIcon,
   RefreshCw,
@@ -1138,18 +1139,36 @@ export function AccountSettingsPanel({
             </div>
           )}
 
-          {(actionError || sync.lastError) && (
-            <div
-              className="rounded-lg border px-2.5 py-1.5 text-[11px]"
-              style={{
-                backgroundColor: "rgba(220, 38, 38, 0.07)",
-                borderColor: "rgba(220, 38, 38, 0.25)",
-                color: "#B91C1C",
-              }}
-            >
-              {actionError || sync.lastError}
-            </div>
-          )}
+          {(actionError || sync.lastError) && (() => {
+            const syncErrorText = actionError || sync.lastError || "";
+            const isFolderBoundConflict =
+              syncErrorText.includes("已绑定其他账号") ||
+              syncErrorText.toLowerCase().includes("bound to another account");
+            return (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                style={{
+                  backgroundColor: "rgba(220, 38, 38, 0.07)",
+                  borderColor: "rgba(220, 38, 38, 0.25)",
+                  color: "#B91C1C",
+                }}
+              >
+                <span className="min-w-0 flex-1 leading-relaxed">
+                  {syncErrorText}
+                </span>
+                {isFolderBoundConflict && onNavigateGeneral && (
+                  <button
+                    type="button"
+                    onClick={onNavigateGeneral}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[#DC2626]/30 bg-white/85 px-2 text-[11px] font-medium text-[#B91C1C] transition hover:bg-white"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    <span>{t("account.changeFolderBtn")}</span>
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="h-px" style={{ backgroundColor: THEME.border }} />
 

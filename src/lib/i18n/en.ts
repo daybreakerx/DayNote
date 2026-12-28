@@ -415,6 +415,7 @@ export const en: Record<TranslationKey, string> = {
   "account.conflictsSummary": "Preserved {{count}} conflict copy(ies) without overwriting local edits",
   "account.warningsSummary": "Skipped {{count}} note(s) during sync (other notes synced normally)",
   "account.quotaNotes": "Markdown notes",
+  "account.changeFolderBtn": "Change Folder",
   "account.quotaNotesValue": "{{used}} / {{total}}",
   "account.quotaAssets": "Image attachments",
 

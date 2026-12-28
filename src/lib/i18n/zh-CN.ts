@@ -413,6 +413,7 @@ export const zhCN = {
   "account.conflictsSummary": "已保留 {{count}} 个冲突副本，未覆盖本地内容",
   "account.warningsSummary": "有 {{count}} 篇便签未能同步（其余便签已正常同步）",
   "account.quotaNotes": "纯文本便签",
+  "account.changeFolderBtn": "前往更换目录",
   "account.quotaNotesValue": "{{used}} / {{total}} 篇",
   "account.quotaAssets": "图片附件空间",
 

@@ -349,8 +349,78 @@ pub async fn fetch_billing_catalog_with_cache(
     load_cached_catalog(config_dir, region).unwrap_or_else(|| fallback_billing_catalog(region))
 }
 
+fn localize_api_error_code(code: &str) -> Option<&'static str> {
+    let (zh, en) = match code {
+        "REDEMPTION_CODE_INVALID" => (
+            "兑换码无效，请核对后重试。",
+            "Invalid redemption code. Please check and try again.",
+        ),
+        "REDEMPTION_CODE_NOT_FOUND" => (
+            "未找到该兑换码，请核对后重试。",
+            "Redemption code not found.",
+        ),
+        "REDEMPTION_CODE_EXPIRED" => ("该兑换码已过期。", "This redemption code has expired."),
+        "REDEMPTION_CODE_REVOKED" => ("该兑换码已作废。", "This redemption code has been revoked."),
+        "REDEMPTION_CODE_EXHAUSTED" => (
+            "该兑换码已达到使用次数上限。",
+            "This redemption code has reached its redemption limit.",
+        ),
+        "REDEMPTION_CODE_EDITION_MISMATCH" => (
+            "该兑换码不适用于当前服务区。",
+            "This redemption code is not valid for the current region edition.",
+        ),
+        "ACTIVE_CREEM_SUBSCRIPTION_CANNOT_REDEEM" => (
+            "当前存在有效的海外自动续费订阅，暂不支持叠加兑换码。",
+            "Cannot redeem a code while an active recurring subscription exists.",
+        ),
+        "REDEEM_RATE_LIMITED" => (
+            "兑换尝试过于频繁，请稍后再试。",
+            "Too many redemption attempts. Please try again later.",
+        ),
+        "BILLING_RATE_LIMITED" => (
+            "支付请求过于频繁，请稍后再试。",
+            "Too many billing requests. Please try again shortly.",
+        ),
+        "EDITION_MISMATCH" => (
+            "当前账号归属其他服务区，请前往对应服务区完成结算。",
+            "This account belongs to another region edition.",
+        ),
+        "PROVIDER_NOT_AVAILABLE"
+        | "ALIPAY_WEBPAY_NOT_CONFIGURED"
+        | "NOWPAY_NOT_CONFIGURED"
+        | "CREEM_NOT_CONFIGURED" => (
+            "当前地区支付渠道暂未开放，请稍后再试或使用兑换码。",
+            "Online checkout is currently unavailable for this region.",
+        ),
+        "ALIPAY_PAGE_PAY_FAILED"
+        | "ALIPAY_QUERY_FAILED"
+        | "ALIPAY_CLOSE_FAILED"
+        | "ALIPAY_API_ERROR"
+        | "ALIPAY_GATEWAY_ERROR" => (
+            "支付宝接口通信异常，请稍后重试。",
+            "Alipay gateway error. Please try again shortly.",
+        ),
+        "CREEM_API_ERROR" | "CREEM_INVALID_CHECKOUT_URL" | "CREEM_INVALID_PORTAL_URL" => (
+            "国际版支付服务通信异常，请稍后重试。",
+            "International checkout gateway error. Please try again shortly.",
+        ),
+        _ => return None,
+    };
+    Some(crate::i18n::pick(zh, en))
+}
+
 fn extract_api_error_message(status: u16, body: &str, fallback_zh: &str, fallback_en: &str) -> String {
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(code) = val
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(|c| c.as_str())
+            .or_else(|| val.get("code").and_then(|c| c.as_str()))
+        {
+            if let Some(localized) = localize_api_error_code(code.trim()) {
+                return localized.to_string();
+            }
+        }
         if let Some(msg) = val
             .get("error")
             .and_then(|e| e.get("message"))
