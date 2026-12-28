@@ -17,6 +17,7 @@ import {
 } from "react";
 import { noteBridge, updaterBridge } from "../lib/bridge";
 import { useI18n } from "../lib/i18n";
+import { selectLocalizedReleaseNotes } from "../lib/releaseNotes";
 import {
   isWin10CssFrame,
   useRevealUtilityWindow,
@@ -77,7 +78,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 export function UpdaterWindow() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
   useRevealUtilityWindow(true);
@@ -347,10 +348,8 @@ export function UpdaterWindow() {
 
     case "available": {
       const releaseDate = state.date ? formatReleaseDate(state.date) : null;
-      const releaseNotes =
-        state.body && state.body.trim().length > 0
-          ? state.body
-          : t("updater.defaultNotes");
+      const localizedNotes = selectLocalizedReleaseNotes(state.body, locale);
+      const releaseNotes = localizedNotes || t("updater.defaultNotes");
       content = (
         <>
           <div className="shrink-0 space-y-1.5">
@@ -516,10 +515,8 @@ export function UpdaterWindow() {
     }
 
     case "readyToInstall": {
-      const releaseNotes =
-        state.body && state.body.trim().length > 0
-          ? state.body
-          : t("updater.defaultNotes");
+      const localizedNotes = selectLocalizedReleaseNotes(state.body, locale);
+      const releaseNotes = localizedNotes || t("updater.defaultNotes");
       content = (
         <>
           <div className="shrink-0 space-y-1.5">
