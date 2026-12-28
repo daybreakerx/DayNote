@@ -83,6 +83,12 @@ pub struct BillingPlansResponse {
     #[serde(default)]
     pub can_purchase_now_pay: bool,
     #[serde(default)]
+    pub alipay_web_pay_enabled: bool,
+    #[serde(default)]
+    pub alipay_web_pay_mode: Option<String>,
+    #[serde(default)]
+    pub can_purchase_alipay_web_pay: bool,
+    #[serde(default)]
     pub creem_enabled: bool,
     #[serde(default)]
     pub creem_mode: Option<String>,
@@ -128,6 +134,50 @@ pub struct NowPayConsultResponse {
     pub external_order_id: Option<String>,
     #[serde(default)]
     pub subscription: Option<SubscriptionSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlipayWebPayCheckoutInfo {
+    pub out_order_no: String,
+    pub sku_code: String,
+    pub amount_fen: i64,
+    #[serde(default)]
+    pub duration_days: i64,
+    #[serde(default)]
+    pub display_mode: String,
+    pub payment_html: String,
+    #[serde(default)]
+    pub fallback_page_html: Option<String>,
+    #[serde(default)]
+    pub return_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlipayWebPayCheckoutResponse {
+    pub checkout: AlipayWebPayCheckoutInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlipayWebPayOrderStatusResponse {
+    pub out_order_no: String,
+    pub order_status: String,
+    #[serde(default)]
+    pub trade_status: Option<String>,
+    #[serde(default)]
+    pub external_order_id: Option<String>,
+    #[serde(default)]
+    pub subscription: Option<SubscriptionSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlipayWebPayCloseResponse {
+    pub out_order_no: String,
+    pub closed: bool,
+    pub order_status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -449,6 +499,162 @@ pub async fn post_nowpay_consult(
         format!(
             "{}: {e}",
             crate::i18n::pick("解析支付状态失败", "Failed to parse payment status")
+        )
+    })
+}
+
+pub async fn post_alipay_webpay_checkout(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    sku_code: &str,
+    display_mode: Option<&str>,
+    qrcode_width: Option<u32>,
+) -> Result<AlipayWebPayCheckoutResponse, String> {
+    let base = origin.trim_end_matches('/');
+    let url = format!("{base}/v1/billing/alipay/checkout");
+    let mut payload = serde_json::json!({
+        "skuCode": sku_code,
+        "returnUrl": format!("{base}/billing/alipay/return"),
+    });
+    if let Some(mode) = display_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["displayMode"] = serde_json::Value::String(mode.to_string());
+    }
+    if let Some(width) = qrcode_width {
+        payload["qrcodeWidth"] = serde_json::Value::Number(serde_json::Number::from(width));
+    }
+    let resp = client
+        .post(&url)
+        .bearer_auth(access_token)
+        .timeout(Duration::from_secs(BILLING_REQUEST_TIMEOUT_SECS))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::i18n::pick("创建支付订单失败", "Failed to create checkout order")
+            )
+        })?;
+    let status = resp.status().as_u16();
+    if status == 401 {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP_401:{body}"));
+    }
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(extract_api_error_message(
+            status,
+            &body,
+            "创建支付订单失败",
+            "Failed to create checkout order",
+        ));
+    }
+    resp.json::<AlipayWebPayCheckoutResponse>().await.map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::i18n::pick("解析支付订单失败", "Failed to parse checkout response")
+        )
+    })
+}
+
+pub async fn get_alipay_webpay_order_status(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    out_order_no: &str,
+) -> Result<AlipayWebPayOrderStatusResponse, String> {
+    let mut parsed = url::Url::parse(origin.trim_end_matches('/'))
+        .map_err(|e| format!("Invalid cloud origin: {e}"))?;
+    {
+        let mut segs = parsed
+            .path_segments_mut()
+            .map_err(|_| "Invalid cloud origin path".to_string())?;
+        segs.extend(["v1", "billing", "alipay", "orders", out_order_no.trim(), "status"]);
+    }
+    let url = parsed.to_string();
+    let resp = client
+        .get(&url)
+        .bearer_auth(access_token)
+        .timeout(Duration::from_secs(BILLING_REQUEST_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::i18n::pick("查询支付状态失败", "Failed to check payment status")
+            )
+        })?;
+    let status = resp.status().as_u16();
+    if status == 401 {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP_401:{body}"));
+    }
+    if status == 429 {
+        return Err("HTTP_429:Too many requests".to_string());
+    }
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(extract_api_error_message(
+            status,
+            &body,
+            "查询支付状态失败",
+            "Failed to check payment status",
+        ));
+    }
+    resp.json::<AlipayWebPayOrderStatusResponse>().await.map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::i18n::pick("解析支付状态失败", "Failed to parse payment status")
+        )
+    })
+}
+
+pub async fn post_alipay_webpay_order_close(
+    client: &reqwest::Client,
+    origin: &str,
+    access_token: &str,
+    out_order_no: &str,
+) -> Result<AlipayWebPayCloseResponse, String> {
+    let mut parsed = url::Url::parse(origin.trim_end_matches('/'))
+        .map_err(|e| format!("Invalid cloud origin: {e}"))?;
+    {
+        let mut segs = parsed
+            .path_segments_mut()
+            .map_err(|_| "Invalid cloud origin path".to_string())?;
+        segs.extend(["v1", "billing", "alipay", "orders", out_order_no.trim(), "close"]);
+    }
+    let url = parsed.to_string();
+    let resp = client
+        .post(&url)
+        .bearer_auth(access_token)
+        .timeout(Duration::from_secs(BILLING_REQUEST_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "{}: {e}",
+                crate::i18n::pick("关闭支付订单失败", "Failed to close payment order")
+            )
+        })?;
+    let status = resp.status().as_u16();
+    if status == 401 {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP_401:{body}"));
+    }
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(extract_api_error_message(
+            status,
+            &body,
+            "关闭支付订单失败",
+            "Failed to close payment order",
+        ));
+    }
+    resp.json::<AlipayWebPayCloseResponse>().await.map_err(|e| {
+        format!(
+            "{}: {e}",
+            crate::i18n::pick("解析关闭订单结果失败", "Failed to parse close order response")
         )
     })
 }

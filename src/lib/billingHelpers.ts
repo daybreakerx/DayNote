@@ -261,3 +261,67 @@ export function pickCatalogAnchorPlan(
     null
   );
 }
+
+const ALLOWED_ALIPAY_GATEWAY_HOSTS = new Set([
+  "openapi.alipay.com",
+  "openapi-sandbox.dl.alipaydev.com",
+]);
+
+/**
+ * Parses Alipay's server-generated POST form HTML without executing any inline
+ * `<script>` tags (required by Tauri's strict `script-src 'self'` CSP), validates
+ * the gateway host, and submits a clean DOM `<form>` into `targetFrameName`.
+ */
+export function submitAlipayPaymentHtml(
+  paymentHtml: string,
+  targetFrameName?: string
+): void {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(paymentHtml, "text/html");
+  const sourceForm = doc.querySelector("form");
+  if (!sourceForm) {
+    throw new Error("Invalid Alipay payment form payload");
+  }
+  const action = sourceForm.getAttribute("action")?.trim() ?? "";
+  let parsedAction: URL;
+  try {
+    parsedAction = new URL(action);
+  } catch {
+    throw new Error("Invalid Alipay gateway action URL");
+  }
+  if (
+    parsedAction.protocol !== "https:" ||
+    !ALLOWED_ALIPAY_GATEWAY_HOSTS.has(parsedAction.hostname.toLowerCase())
+  ) {
+    throw new Error(`Unexpected Alipay gateway host: ${parsedAction.hostname}`);
+  }
+
+  const form = document.createElement("form");
+  form.method =
+    (sourceForm.getAttribute("method") || "POST").toUpperCase() === "GET"
+      ? "GET"
+      : "POST";
+  form.action = parsedAction.toString();
+  form.style.display = "none";
+  if (targetFrameName) {
+    form.target = targetFrameName;
+  }
+
+  for (const input of Array.from(sourceForm.querySelectorAll("input"))) {
+    const name = input.getAttribute("name");
+    if (!name) continue;
+    const cloned = document.createElement("input");
+    cloned.type = "hidden";
+    cloned.name = name;
+    cloned.value = input.getAttribute("value") ?? "";
+    form.appendChild(cloned);
+  }
+
+  document.body.appendChild(form);
+  form.submit();
+  if (targetFrameName) {
+    window.setTimeout(() => {
+      form.remove();
+    }, 1000);
+  }
+}

@@ -2506,6 +2506,35 @@ pub async fn consult_nowpay_entitlement(
 }
 
 #[tauri::command]
+pub async fn create_alipay_webpay_checkout(
+    sync: State<'_, crate::sync::SyncManager>,
+    sku_code: String,
+    display_mode: Option<String>,
+    qrcode_width: Option<u32>,
+) -> Result<crate::sync::billing::AlipayWebPayCheckoutResponse, String> {
+    sync.create_alipay_webpay_checkout(sku_code, display_mode, qrcode_width)
+        .await
+}
+
+#[tauri::command]
+pub async fn query_alipay_webpay_order_status(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+    out_order_no: String,
+) -> Result<crate::sync::billing::AlipayWebPayOrderStatusResponse, String> {
+    sync.query_alipay_webpay_order_status(&app, out_order_no)
+        .await
+}
+
+#[tauri::command]
+pub async fn close_alipay_webpay_order(
+    sync: State<'_, crate::sync::SyncManager>,
+    out_order_no: String,
+) -> Result<crate::sync::billing::AlipayWebPayCloseResponse, String> {
+    sync.close_alipay_webpay_order(out_order_no).await
+}
+
+#[tauri::command]
 pub async fn create_creem_checkout(
     sync: State<'_, crate::sync::SyncManager>,
     plan_code: String,

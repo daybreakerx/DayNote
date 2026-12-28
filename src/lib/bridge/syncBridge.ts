@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AlipayWebPayCheckoutResponse,
+  AlipayWebPayCloseResponse,
+  AlipayWebPayOrderStatusResponse,
   BillingCatalogResponse,
   BillingPlansResponse,
   CloudRegion,
@@ -510,11 +513,14 @@ export const syncBridge = {
     return {
       edition: "cn",
       currency: "CNY",
-      nowPayEnabled: true,
-      nowPayMode: "mock",
-      capabilityStatus: "ENABLED",
-      canPurchaseNowPay: !isActivePro,
-      blockedReason: isActivePro ? "ALREADY_ACTIVE_SUBSCRIPTION" : null,
+      nowPayEnabled: false,
+      nowPayMode: "disabled",
+      capabilityStatus: null,
+      canPurchaseNowPay: false,
+      alipayWebPayEnabled: true,
+      alipayWebPayMode: "sandbox",
+      canPurchaseAlipayWebPay: true,
+      blockedReason: null,
       supportsAutoRenew: false,
       chargingOptions: [],
       skus: [
@@ -576,6 +582,82 @@ export const syncBridge = {
       consulted: true,
       active: false,
       subscription: mockSyncState.subscription,
+    };
+  },
+
+  async createAlipayWebPayCheckout(
+    skuCode: string,
+    displayMode: "qr" | "page" = "qr",
+    qrcodeWidth = 220
+  ): Promise<AlipayWebPayCheckoutResponse> {
+    if (isTauri()) {
+      return invoke<AlipayWebPayCheckoutResponse>(
+        "create_alipay_webpay_checkout",
+        {
+          skuCode,
+          displayMode,
+          qrcodeWidth,
+        }
+      );
+    }
+    const amountMap: Record<string, number> = {
+      pro_monthly: 900,
+      pro_quarterly: 2400,
+      pro_yearly: 6800,
+      pro_yearly_earlybird: 4900,
+    };
+    const daysMap: Record<string, number> = {
+      pro_monthly: 30,
+      pro_quarterly: 90,
+      pro_yearly: 365,
+      pro_yearly_earlybird: 365,
+    };
+    const outOrderNo = `dn_wp_mock_${Date.now()}`;
+    return {
+      checkout: {
+        outOrderNo,
+        skuCode,
+        amountFen: amountMap[skuCode] ?? 4900,
+        durationDays: daysMap[skuCode] ?? 365,
+        displayMode,
+        paymentHtml:
+          '<form method="post" action="https://openapi-sandbox.dl.alipaydev.com/gateway.do"></form>',
+        fallbackPageHtml: null,
+        returnUrl: "https://note-test.daybreaker.cn/billing/alipay/return",
+      },
+    };
+  },
+
+  async queryAlipayWebPayOrderStatus(
+    outOrderNo: string
+  ): Promise<AlipayWebPayOrderStatusResponse> {
+    if (isTauri()) {
+      return invoke<AlipayWebPayOrderStatusResponse>(
+        "query_alipay_webpay_order_status",
+        { outOrderNo }
+      );
+    }
+    return {
+      outOrderNo,
+      orderStatus: "pending",
+      tradeStatus: "WAIT_BUYER_PAY",
+      externalOrderId: null,
+      subscription: mockSyncState.subscription,
+    };
+  },
+
+  async closeAlipayWebPayOrder(
+    outOrderNo: string
+  ): Promise<AlipayWebPayCloseResponse> {
+    if (isTauri()) {
+      return invoke<AlipayWebPayCloseResponse>("close_alipay_webpay_order", {
+        outOrderNo,
+      });
+    }
+    return {
+      outOrderNo,
+      closed: true,
+      orderStatus: "failed",
     };
   },
 

@@ -185,6 +185,9 @@ export interface BillingPlansResponse {
   capabilityStatus?: string | null;
   chargingOptions?: BillingChargingOption[];
   canPurchaseNowPay?: boolean;
+  alipayWebPayEnabled?: boolean;
+  alipayWebPayMode?: string | null;
+  canPurchaseAlipayWebPay?: boolean;
   creemEnabled?: boolean;
   creemMode?: string | null;
   canPurchaseCreem?: boolean;
@@ -213,6 +216,35 @@ export interface NowPayConsultResponse {
   active: boolean;
   externalOrderId?: string | null;
   subscription: SubscriptionSummary | null;
+}
+
+export interface AlipayWebPayCheckoutInfo {
+  outOrderNo: string;
+  skuCode: string;
+  amountFen: number;
+  durationDays: number;
+  displayMode: "qr" | "page" | string;
+  paymentHtml: string;
+  fallbackPageHtml?: string | null;
+  returnUrl?: string | null;
+}
+
+export interface AlipayWebPayCheckoutResponse {
+  checkout: AlipayWebPayCheckoutInfo;
+}
+
+export interface AlipayWebPayOrderStatusResponse {
+  outOrderNo: string;
+  orderStatus: "pending" | "paid" | "failed" | "refunded" | string;
+  tradeStatus?: string | null;
+  externalOrderId?: string | null;
+  subscription: SubscriptionSummary | null;
+}
+
+export interface AlipayWebPayCloseResponse {
+  outOrderNo: string;
+  closed: boolean;
+  orderStatus: string;
 }
 
 export interface CreemCheckoutInfo {

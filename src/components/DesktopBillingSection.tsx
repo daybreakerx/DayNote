@@ -21,12 +21,14 @@ import {
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey } from "../lib/i18n";
 import type {
+  AlipayWebPayCheckoutInfo,
   BillingCatalogResponse,
   BillingPlansResponse,
   NowPayCheckoutInfo,
   SubscriptionSummary,
   SyncSnapshot,
 } from "../types/sync";
+import { DesktopAlipayWebPayModal } from "./DesktopAlipayWebPayModal";
 import { DesktopNowPayModal } from "./DesktopNowPayModal";
 
 const THEME = {
@@ -101,6 +103,9 @@ export function DesktopBillingSection({
   const [creemPending, setCreemPending] = useState(false);
   const [pendingNowPay, setPendingNowPay] =
     useState<NowPayCheckoutInfo | null>(null);
+  const [pendingAlipayWebPay, setPendingAlipayWebPay] =
+    useState<AlipayWebPayCheckoutInfo | null>(null);
+  const [renewOpen, setRenewOpen] = useState(false);
 
   const [redeemOpen, setRedeemOpen] = useState(false);
   const [redeemInput, setRedeemInput] = useState("");
@@ -196,6 +201,9 @@ export function DesktopBillingSection({
     void noteBridge.openExternalUrl(`${base}/?tab=billing`).catch(() => {});
   };
 
+  const useAlipayWebPay =
+    sync.region === "cn" && Boolean(plansRes?.alipayWebPayEnabled);
+
   const handleCheckout = async () => {
     if (!selectedPlan || checkoutBusy) return;
     setCheckoutBusy(true);
@@ -203,11 +211,20 @@ export function DesktopBillingSection({
     setNotice(null);
     try {
       if (sync.region === "cn") {
-        const res = await syncBridge.createNowPayCheckout(
-          selectedPlan.code,
-          selectedPlan.skuId
-        );
-        setPendingNowPay(res.checkout);
+        if (useAlipayWebPay) {
+          const res = await syncBridge.createAlipayWebPayCheckout(
+            selectedPlan.code,
+            "qr",
+            220
+          );
+          setPendingAlipayWebPay(res.checkout);
+        } else {
+          const res = await syncBridge.createNowPayCheckout(
+            selectedPlan.code,
+            selectedPlan.skuId
+          );
+          setPendingNowPay(res.checkout);
+        }
       } else {
         const res = await syncBridge.createCreemCheckout(selectedPlan.code);
         await noteBridge.openExternalUrl(res.checkout.checkoutUrl);
@@ -217,6 +234,27 @@ export function DesktopBillingSection({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setCheckoutBusy(false);
+    }
+  };
+
+  const handleAlipayWebPayActivated = async (
+    _sub: SubscriptionSummary | null
+  ) => {
+    const wasActivePro = viewMode === "pro_active";
+    setPendingAlipayWebPay(null);
+    setRenewOpen(false);
+    setNotice(
+      wasActivePro
+        ? t("account.billing.renewedNotice")
+        : t("account.billing.nowpay.activated")
+    );
+    setError(null);
+    try {
+      const snap = await syncBridge.getSnapshot();
+      onSyncChange(snap);
+      await loadBillingData();
+    } catch {
+      // snapshot event will also propagate
     }
   };
 
@@ -278,8 +316,17 @@ export function DesktopBillingSection({
     !editionMismatch &&
     Boolean(selectedPlan?.available) &&
     (sync.region === "cn"
-      ? plansRes?.canPurchaseNowPay !== false
+      ? useAlipayWebPay
+        ? plansRes?.canPurchaseAlipayWebPay !== false
+        : plansRes?.canPurchaseNowPay !== false
       : plansRes?.canPurchaseCreem !== false);
+
+  const canStackRenewCn =
+    sync.region === "cn" &&
+    !editionMismatch &&
+    useAlipayWebPay &&
+    plansRes?.canPurchaseAlipayWebPay !== false &&
+    plans.length > 0;
 
   const redeemBlock = (
     <div className="pt-1">
@@ -372,6 +419,27 @@ export function DesktopBillingSection({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                {canStackRenewCn && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenewOpen((v) => !v);
+                      setError(null);
+                    }}
+                    className={
+                      renewOpen
+                        ? SECONDARY_BUTTON_CLASS
+                        : "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 whitespace-nowrap shrink-0"
+                    }
+                  >
+                    <QrCode className="h-3 w-3" />
+                    <span>
+                      {renewOpen
+                        ? t("account.billing.renewCloseBtn")
+                        : t("account.billing.renewBtn")}
+                    </span>
+                  </button>
+                )}
                 {showPortalBtn && (
                   <button
                     type="button"
@@ -393,6 +461,124 @@ export function DesktopBillingSection({
                 </button>
               </div>
             </div>
+
+            {canStackRenewCn && renewOpen && (
+              <div className="flex flex-col gap-2.5 border-t border-[#E7DDB0]/80 pt-3">
+                <div
+                  className={`grid gap-2 ${
+                    plans.length >= 3 ? "grid-cols-3" : "grid-cols-2"
+                  }`}
+                >
+                  {plans.map((plan) => {
+                    const isSelected = selectedPlan?.code === plan.code;
+                    const monthlyEq = formatMonthlyEquivalent(
+                      plan.amountMinor,
+                      plan.durationDays,
+                      plan.currency
+                    );
+                    return (
+                      <button
+                        key={plan.code}
+                        type="button"
+                        disabled={!plan.available}
+                        onClick={() => {
+                          setSelectedCode(plan.code);
+                          setError(null);
+                        }}
+                        className={`relative flex flex-col justify-between rounded-xl border p-2.5 text-left transition ${
+                          isSelected
+                            ? "border-[#E8844E] bg-[#FFFDF2] shadow-[0_0_0_2px_rgba(232,132,78,0.16)]"
+                            : "border-[#E7DDB0] bg-white/50 hover:bg-white/80"
+                        } disabled:cursor-not-allowed disabled:opacity-50`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-[11.5px] font-semibold text-[#23201A]">
+                            {t(planNameKey(plan.code))}
+                          </span>
+                          {(plan.earlyBird || plan.recommended) && (
+                            <span className="shrink-0 rounded-full bg-[#E8844E]/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#B4531E]">
+                              {plan.earlyBird
+                                ? t("account.billing.earlyBirdTag")
+                                : t("account.billing.recommendedTag")}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-2 flex items-baseline gap-1.5">
+                          <span className="text-[18px] font-bold tracking-tight text-[#23201A] tabular-nums">
+                            {formatMinorAmount(plan.amountMinor, plan.currency)}
+                          </span>
+                          {plan.originalAmountMinor &&
+                            plan.originalAmountMinor > plan.amountMinor && (
+                              <span
+                                className="text-[11px] line-through tabular-nums"
+                                style={{ color: THEME.faint }}
+                              >
+                                {formatMinorAmount(
+                                  plan.originalAmountMinor,
+                                  plan.currency
+                                )}
+                              </span>
+                            )}
+                        </div>
+
+                        <div
+                          className="mt-1 text-[10.5px]"
+                          style={{ color: THEME.muted }}
+                        >
+                          {monthlyEq
+                            ? t("account.billing.perMonthHint", {
+                                price: monthlyEq,
+                              })
+                            : t("account.billing.durationDays", {
+                                days: plan.durationDays,
+                              })}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedPlan && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5"
+                    style={{
+                      backgroundColor: "rgba(255, 253, 242, 0.85)",
+                      borderColor: THEME.border,
+                    }}
+                  >
+                    <div
+                      className="min-w-0 flex-1 text-[11px] leading-snug"
+                      style={{ color: THEME.muted }}
+                    >
+                      {t("account.billing.renewHint")}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={checkoutBusy || !canPurchase}
+                      onClick={() => void handleCheckout()}
+                      className={PRIMARY_BUTTON_CLASS}
+                    >
+                      {checkoutBusy ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <QrCode className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {checkoutBusy
+                          ? t("account.billing.checkoutBusy")
+                          : t("account.billing.payAlipayRenewBtn", {
+                              price: formatMinorAmount(
+                                selectedPlan.amountMinor,
+                                selectedPlan.currency
+                              ),
+                            })}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {notice && (
               <div
@@ -424,6 +610,15 @@ export function DesktopBillingSection({
             {redeemBlock}
           </div>
         </section>
+
+        {pendingAlipayWebPay && (
+          <DesktopAlipayWebPayModal
+            checkout={pendingAlipayWebPay}
+            cloudOrigin={sync.cloudOrigin}
+            onClose={() => setPendingAlipayWebPay(null)}
+            onActivated={(sub) => void handleAlipayWebPayActivated(sub)}
+          />
+        )}
       </div>
     );
   }
@@ -676,6 +871,15 @@ export function DesktopBillingSection({
           {redeemBlock}
         </div>
       </section>
+
+      {pendingAlipayWebPay && (
+        <DesktopAlipayWebPayModal
+          checkout={pendingAlipayWebPay}
+          cloudOrigin={sync.cloudOrigin}
+          onClose={() => setPendingAlipayWebPay(null)}
+          onActivated={(sub) => void handleAlipayWebPayActivated(sub)}
+        />
+      )}
 
       {pendingNowPay && (
         <DesktopNowPayModal

@@ -2098,6 +2098,68 @@ impl SyncManager {
         Ok(res)
     }
 
+    pub async fn create_alipay_webpay_checkout(
+        &self,
+        sku_code: String,
+        display_mode: Option<String>,
+        qrcode_width: Option<u32>,
+    ) -> Result<billing::AlipayWebPayCheckoutResponse, String> {
+        let http = self.http.clone();
+        self.with_auth_retry(|origin, token| {
+            let client = http.clone();
+            let code = sku_code.clone();
+            let mode = display_mode.clone();
+            async move {
+                billing::post_alipay_webpay_checkout(
+                    &client,
+                    &origin,
+                    &token,
+                    &code,
+                    mode.as_deref(),
+                    qrcode_width,
+                )
+                .await
+            }
+        })
+        .await
+    }
+
+    pub async fn query_alipay_webpay_order_status(
+        &self,
+        app: &AppHandle,
+        out_order_no: String,
+    ) -> Result<billing::AlipayWebPayOrderStatusResponse, String> {
+        let http = self.http.clone();
+        let res = self
+            .with_auth_retry(|origin, token| {
+                let client = http.clone();
+                let order = out_order_no.clone();
+                async move {
+                    billing::get_alipay_webpay_order_status(&client, &origin, &token, &order).await
+                }
+            })
+            .await?;
+        if res.order_status == "paid" && res.subscription.is_some() {
+            self.apply_subscription_update(app, res.subscription.clone(), true);
+        }
+        Ok(res)
+    }
+
+    pub async fn close_alipay_webpay_order(
+        &self,
+        out_order_no: String,
+    ) -> Result<billing::AlipayWebPayCloseResponse, String> {
+        let http = self.http.clone();
+        self.with_auth_retry(|origin, token| {
+            let client = http.clone();
+            let order = out_order_no.clone();
+            async move {
+                billing::post_alipay_webpay_order_close(&client, &origin, &token, &order).await
+            }
+        })
+        .await
+    }
+
     pub async fn create_creem_checkout(
         &self,
         plan_code: String,
