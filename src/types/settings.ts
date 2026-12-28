@@ -48,6 +48,11 @@ export interface SettingsSnapshot {
   documentFontSize: number;
   language: AppLanguage;
   resolvedLanguage: ResolvedLocale;
+  autoCheckUpdates: boolean;
+  autoDownloadUpdates: boolean;
+  notifiedUpdateVersion: string | null;
+  skippedUpdateVersion: string | null;
+  welcomeCloudGuideDismissed?: boolean;
   corruptSettingsNotice?: string | null;
 }
 
@@ -120,6 +125,7 @@ export interface TraySnapshot {
   visibleCount: number;
   hiddenCount: number;
   hasUpdate: boolean;
+  updateReady?: boolean;
   notes: TrayNoteSummary[];
   hiddenNotes: HiddenNoteSummary[];
 }

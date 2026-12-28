@@ -4,15 +4,19 @@ import {
   BookOpen,
   Check,
   Copy,
+  Download,
   ExternalLink,
   Folder,
   Info,
   Keyboard,
+  Loader2,
   PanelRightClose,
   RotateCcw,
+  RotateCw,
   Settings as SettingsIcon,
   Sparkles,
   StickyNote,
+  Store,
   User,
   X,
   type LucideIcon,
@@ -24,14 +28,21 @@ import {
   settingsBridge,
   syncBridge,
   trayBridge,
+  updaterBridge,
 } from "../lib/bridge";
 import type { SyncSnapshot } from "../types/sync";
+import {
+  isUpdateVersionSkipped,
+  shouldShowAboutUpdateDot,
+  type UpdateStatusPayload,
+} from "../types/updater";
 import { AccountSettingsPanel } from "./AccountSettingsPanel";
 import { MarkdownFileAssocCard } from "./MarkdownFileAssocCard";
 import { McpSettingsPanel } from "./McpSettingsPanel";
 import { UnreferencedAssetsPanel } from "./UnreferencedAssetsPanel";
 import { getNoteColorLabel, setLocale, useI18n, type TranslationKey } from "../lib/i18n";
 import { keyboardEventToAccelerator } from "../lib/shortcutRecorder";
+import { shouldShowSettingsAccountDot } from "../lib/syncAlert";
 import {
   isWin10CssFrame,
   useRevealUtilityWindow,
@@ -211,6 +222,15 @@ function fireAndForget(result: Promise<unknown> | void): void {
   void Promise.resolve(result).catch(() => {});
 }
 
+function formatCheckedClock(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const hours = String(parsed.getHours()).padStart(2, "0");
+  const minutes = String(parsed.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
 function KeycapSequence({
   label,
   compact = false,
@@ -369,6 +389,12 @@ export function SettingsWindow() {
   );
 
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusPayload | null>(
+    null
+  );
+  const [updatePrefsBusy, setUpdatePrefsBusy] = useState(false);
+  const [updatePrefsError, setUpdatePrefsError] = useState<string | null>(null);
   const [aboutError, setAboutError] = useState<string | null>(null);
   const [copiedPkgKey, setCopiedPkgKey] = useState<"winget" | "scoop" | null>(
     null
@@ -548,6 +574,35 @@ export function SettingsWindow() {
       active = false;
       unlistenSync?.();
       unlistenSection?.();
+    };
+  }, []);
+
+  // Subscribe to updater state & initialize current status for sidebar dot and About section.
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    fireAndForget(
+      Promise.resolve(
+        updaterBridge.subscribeStatus((payload) => {
+          if (active && payload) setUpdateStatus(payload);
+        })
+      ).then((off) => {
+        if (typeof off !== "function") return;
+        if (active) unlisten = off;
+        else off();
+      })
+    );
+
+    fireAndForget(
+      Promise.resolve(updaterBridge.getStatus()).then((status) => {
+        if (active && status) setUpdateStatus(status);
+      })
+    );
+
+    return () => {
+      active = false;
+      unlisten?.();
     };
   }, []);
 
@@ -1105,6 +1160,84 @@ export function SettingsWindow() {
     }
   };
 
+  const handleOpenUpdaterWindow = async () => {
+    setAboutError(null);
+    try {
+      await updaterBridge.openWindow();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setAboutError(getErrorMessage(error));
+    }
+  };
+
+  const handleInstallReadyUpdate = async () => {
+    if (installingUpdate) return;
+    setInstallingUpdate(true);
+    setAboutError(null);
+    try {
+      await updaterBridge.installReadyUpdate();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setAboutError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setInstallingUpdate(false);
+    }
+  };
+
+  const handleToggleAutoCheckUpdates = async () => {
+    const current = settingsRef.current;
+    if (!current || updatePrefsBusy) return;
+    setUpdatePrefsBusy(true);
+    setUpdatePrefsError(null);
+    try {
+      const updated = await settingsBridge.setAutoCheckUpdates(
+        !current.autoCheckUpdates
+      );
+      if (!mountedRef.current) return;
+      updateSettings(updated);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setUpdatePrefsError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setUpdatePrefsBusy(false);
+    }
+  };
+
+  const handleToggleAutoDownloadUpdates = async () => {
+    const current = settingsRef.current;
+    if (!current || updatePrefsBusy || !current.autoCheckUpdates) return;
+    setUpdatePrefsBusy(true);
+    setUpdatePrefsError(null);
+    try {
+      const updated = await settingsBridge.setAutoDownloadUpdates(
+        !current.autoDownloadUpdates
+      );
+      if (!mountedRef.current) return;
+      updateSettings(updated);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setUpdatePrefsError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setUpdatePrefsBusy(false);
+    }
+  };
+
+  const handleClearSkippedVersion = async () => {
+    if (updatePrefsBusy) return;
+    setUpdatePrefsBusy(true);
+    setUpdatePrefsError(null);
+    try {
+      const updated = await settingsBridge.skipUpdateVersion(null);
+      if (!mountedRef.current) return;
+      updateSettings(updated);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setUpdatePrefsError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setUpdatePrefsBusy(false);
+    }
+  };
+
   const handleOpenExternal = (url: string) => {
     fireAndForget(noteBridge.openExternalUrl(url));
   };
@@ -1163,15 +1296,14 @@ export function SettingsWindow() {
           {SIDEBAR_ITEMS.map(({ id, labelKey, icon: Icon, dividerAfter }) => {
             const isActive = activeSection === id;
             const showAccountAlertDot =
-              id === "account" &&
-              Boolean(
-                syncSnapshot &&
-                  ((syncSnapshot.conflicts && syncSnapshot.conflicts.length > 0) ||
-                    syncSnapshot.status === "error" ||
-                    syncSnapshot.status === "auth_expired" ||
-                    syncSnapshot.status === "expired_readonly" ||
-                    syncSnapshot.status === "deletion_pending")
+              id === "account" && shouldShowSettingsAccountDot(syncSnapshot);
+            const showAboutUpdateDot =
+              id === "about" &&
+              shouldShowAboutUpdateDot(
+                updateStatus,
+                settings?.skippedUpdateVersion
               );
+            const showNavDot = showAccountAlertDot || showAboutUpdateDot;
             return (
               <div key={id}>
                 <button
@@ -1197,7 +1329,7 @@ export function SettingsWindow() {
                     style={{ color: isActive ? THEME.accent : "currentColor" }}
                   />
                   <span className="min-w-0 flex-1 truncate">{t(labelKey)}</span>
-                  {showAccountAlertDot && (
+                  {showNavDot && (
                     <span
                       className="h-1.5 w-1.5 shrink-0 rounded-full"
                       style={{ backgroundColor: THEME.accent }}
@@ -2542,7 +2674,289 @@ export function SettingsWindow() {
                 </div>
               )}
 
-              {activeSection === "about" && (
+              {activeSection === "about" && (() => {
+                const isStoreManaged =
+                  updateStatus?.status === "storeManaged" ||
+                  settings.autostartMode === "msix";
+                const checkedClock = formatCheckedClock(
+                  updateStatus?.lastCheckedAt
+                );
+                const availableSkipped =
+                  updateStatus?.status === "available" &&
+                  isUpdateVersionSkipped(
+                    updateStatus.version,
+                    settings.skippedUpdateVersion
+                  );
+
+                const renderStatusBadge = () => {
+                  if (!updateStatus) return null;
+                  switch (updateStatus.status) {
+                    case "checking":
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(80, 62, 20, 0.06)",
+                            color: THEME.muted,
+                          }}
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>{t("settings.about.checking")}</span>
+                        </span>
+                      );
+                    case "upToDate":
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(80, 62, 20, 0.06)",
+                            color: THEME.muted,
+                          }}
+                        >
+                          <span>
+                            {checkedClock
+                              ? `${t("settings.about.statusUpToDate")} · ${t("settings.about.lastChecked", { time: checkedClock })}`
+                              : t("settings.about.statusUpToDate")}
+                          </span>
+                        </span>
+                      );
+                    case "idle":
+                      return checkedClock ? (
+                        <span
+                          className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(80, 62, 20, 0.06)",
+                            color: THEME.muted,
+                          }}
+                        >
+                          {t("settings.about.lastChecked", {
+                            time: checkedClock,
+                          })}
+                        </span>
+                      ) : null;
+                    case "storeManaged":
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(80, 62, 20, 0.06)",
+                            color: THEME.muted,
+                          }}
+                        >
+                          <Store className="h-3 w-3 shrink-0" />
+                          <span>{t("settings.about.statusStoreManaged")}</span>
+                        </span>
+                      );
+                    case "available":
+                      if (availableSkipped) {
+                        return (
+                          <span
+                            className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: "rgba(80, 62, 20, 0.06)",
+                              color: THEME.muted,
+                            }}
+                          >
+                            {t("settings.about.statusSkipped", {
+                              version: updateStatus.version,
+                            })}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            backgroundColor: "rgba(232, 132, 78, 0.14)",
+                            color: "#C45F27",
+                          }}
+                        >
+                          <ArrowUpCircle className="h-3 w-3 shrink-0" />
+                          <span>
+                            {t("settings.about.statusAvailable", {
+                              version: updateStatus.version,
+                            })}
+                          </span>
+                        </span>
+                      );
+                    case "downloading": {
+                      const hasTotal =
+                        updateStatus.total !== null && updateStatus.total > 0;
+                      const pct = hasTotal
+                        ? Math.min(
+                            100,
+                            Math.max(
+                              0,
+                              Math.round(
+                                (updateStatus.downloaded / updateStatus.total!) *
+                                  100
+                              )
+                            )
+                          )
+                        : null;
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums"
+                          style={{
+                            backgroundColor: "rgba(232, 132, 78, 0.14)",
+                            color: "#C45F27",
+                          }}
+                        >
+                          <Download className="h-3 w-3 shrink-0" />
+                          <span>
+                            {pct !== null
+                              ? t("settings.about.statusDownloading", {
+                                  percent: pct,
+                                })
+                              : t("settings.about.statusDownloadingNoPct")}
+                          </span>
+                        </span>
+                      );
+                    }
+                    case "readyToInstall":
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            backgroundColor: "rgba(47, 111, 78, 0.13)",
+                            color: "#2F6F4E",
+                          }}
+                        >
+                          <Check className="h-3 w-3 shrink-0" />
+                          <span>
+                            {t("settings.about.statusReady", {
+                              version: updateStatus.version,
+                            })}
+                          </span>
+                        </span>
+                      );
+                    case "installing":
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            backgroundColor: "rgba(232, 132, 78, 0.14)",
+                            color: "#C45F27",
+                          }}
+                        >
+                          <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                          <span>
+                            {t("settings.about.statusInstalling", {
+                              version: updateStatus.version,
+                            })}
+                          </span>
+                        </span>
+                      );
+                    case "error":
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "rgba(220, 38, 38, 0.08)",
+                            color: "#B91C1C",
+                          }}
+                        >
+                          <span>{t("settings.about.statusError")}</span>
+                        </span>
+                      );
+                  }
+                };
+
+                const renderPrimaryUpdateButton = () => {
+                  if (isStoreManaged) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void updaterBridge.openStorePage()}
+                        className={`${SECONDARY_BUTTON_CLASS} shrink-0`}
+                      >
+                        <Store className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t("settings.about.openStore")}</span>
+                      </button>
+                    );
+                  }
+                  if (updateStatus?.status === "readyToInstall") {
+                    return (
+                      <button
+                        type="button"
+                        disabled={installingUpdate}
+                        onClick={() => void handleInstallReadyUpdate()}
+                        className={`${PRIMARY_BUTTON_CLASS} shrink-0`}
+                      >
+                        <RotateCw className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {installingUpdate
+                            ? t("settings.about.installing")
+                            : t("settings.about.restartAndInstall")}
+                        </span>
+                      </button>
+                    );
+                  }
+                  if (updateStatus?.status === "downloading") {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenUpdaterWindow()}
+                        className={`${SECONDARY_BUTTON_CLASS} shrink-0`}
+                      >
+                        <Download className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t("settings.about.viewProgress")}</span>
+                      </button>
+                    );
+                  }
+                  if (
+                    updateStatus?.status === "available" &&
+                    !availableSkipped
+                  ) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenUpdaterWindow()}
+                        className={`${PRIMARY_BUTTON_CLASS} shrink-0`}
+                      >
+                        <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t("settings.about.viewUpdate")}</span>
+                      </button>
+                    );
+                  }
+                  if (updateStatus?.status === "installing") {
+                    return (
+                      <button
+                        type="button"
+                        disabled
+                        className={`${PRIMARY_BUTTON_CLASS} shrink-0`}
+                      >
+                        <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                        <span>{t("settings.about.installing")}</span>
+                      </button>
+                    );
+                  }
+                  const isChecking =
+                    checkingUpdates || updateStatus?.status === "checking";
+                  return (
+                    <button
+                      type="button"
+                      disabled={isChecking}
+                      onClick={() => void handleCheckUpdates()}
+                      className={`${PRIMARY_BUTTON_CLASS} shrink-0`}
+                    >
+                      {isChecking ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {isChecking
+                          ? t("settings.about.checking")
+                          : t("settings.about.checkUpdates")}
+                      </span>
+                    </button>
+                  );
+                };
+
+                const statusBadge = renderStatusBadge();
+
+                return (
                 <div>
                   <section
                     className={SECTION_CARD_CLASS}
@@ -2551,25 +2965,35 @@ export function SettingsWindow() {
                     <div className="flex items-center gap-3.5 p-4">
                       <AppIcon size="lg" />
                       <div className="min-w-0 flex-1">
-                        <h3 className="text-[16px] font-semibold leading-tight">
-                          DayNote
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-[16px] font-semibold leading-tight">
+                            DayNote
+                          </h3>
+                          {updateStatus?.currentVersion && (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-medium leading-none"
+                              style={{
+                                backgroundColor: "rgba(80, 62, 20, 0.07)",
+                                color: THEME.muted,
+                              }}
+                            >
+                              v{updateStatus.currentVersion}
+                            </span>
+                          )}
+                        </div>
                         <p
                           className="mt-1 text-[12px]"
                           style={{ color: THEME.muted }}
                         >
                           {t("settings.about.tagline")}
                         </p>
+                        {statusBadge && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {statusBadge}
+                          </div>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        disabled={checkingUpdates}
-                        onClick={() => void handleCheckUpdates()}
-                        className={PRIMARY_BUTTON_CLASS}
-                      >
-                        <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-                        <span>{checkingUpdates ? t("settings.about.checking") : t("settings.about.checkUpdates")}</span>
-                      </button>
+                      {renderPrimaryUpdateButton()}
                     </div>
 
                     {aboutError && (
@@ -2582,6 +3006,153 @@ export function SettingsWindow() {
                       >
                         {aboutError}
                       </div>
+                    )}
+                  </section>
+
+                  <div className={GROUP_TITLE_CLASS}>
+                    {t("settings.about.autoUpdateGroup")}
+                  </div>
+                  <section
+                    className={SECTION_CARD_CLASS}
+                    style={SECTION_CARD_STYLE}
+                  >
+                    {isStoreManaged ? (
+                      <div className="flex items-start gap-2.5 p-3.5">
+                        <Store
+                          className="mt-0.5 h-4 w-4 shrink-0"
+                          style={{ color: THEME.accent }}
+                        />
+                        <p
+                          className="text-[11.5px] leading-relaxed"
+                          style={{ color: THEME.muted }}
+                        >
+                          {t("settings.about.msixAutoDesc")}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between gap-3.5 px-3.5 py-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-semibold">
+                              {t("settings.about.autoCheckTitle")}
+                            </div>
+                            <p
+                              className="mt-0.5 text-[11.5px] leading-relaxed"
+                              style={{ color: THEME.muted }}
+                            >
+                              {t("settings.about.autoCheckDesc")}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={settings.autoCheckUpdates}
+                            aria-label={t("settings.about.autoCheckTitle")}
+                            disabled={updatePrefsBusy}
+                            onClick={() => void handleToggleAutoCheckUpdates()}
+                            className="relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+                            style={{
+                              backgroundColor: settings.autoCheckUpdates
+                                ? THEME.accent
+                                : "rgba(80, 62, 20, 0.16)",
+                            }}
+                          >
+                            <span
+                              className="h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
+                              style={{
+                                transform: settings.autoCheckUpdates
+                                  ? "translateX(16px)"
+                                  : "translateX(2px)",
+                              }}
+                            />
+                          </button>
+                        </div>
+
+                        <div
+                          className={`flex items-center justify-between gap-3.5 border-t px-3.5 py-3 transition-opacity ${
+                            settings.autoCheckUpdates ? "" : "opacity-55"
+                          }`}
+                          style={{ borderColor: THEME.border }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-semibold">
+                              {t("settings.about.autoDownloadTitle")}
+                            </div>
+                            <p
+                              className="mt-0.5 text-[11.5px] leading-relaxed"
+                              style={{ color: THEME.muted }}
+                            >
+                              {t("settings.about.autoDownloadDesc")}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={settings.autoDownloadUpdates}
+                            aria-label={t("settings.about.autoDownloadTitle")}
+                            disabled={
+                              updatePrefsBusy || !settings.autoCheckUpdates
+                            }
+                            onClick={() =>
+                              void handleToggleAutoDownloadUpdates()
+                            }
+                            className="relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+                            style={{
+                              backgroundColor:
+                                settings.autoCheckUpdates &&
+                                settings.autoDownloadUpdates
+                                  ? THEME.accent
+                                  : "rgba(80, 62, 20, 0.16)",
+                            }}
+                          >
+                            <span
+                              className="h-4 w-4 rounded-full bg-white shadow-sm transition-transform"
+                              style={{
+                                transform: settings.autoDownloadUpdates
+                                  ? "translateX(16px)"
+                                  : "translateX(2px)",
+                              }}
+                            />
+                          </button>
+                        </div>
+
+                        {settings.skippedUpdateVersion && (
+                          <div
+                            className="flex items-center justify-between gap-3 border-t px-3.5 py-2 text-[11.5px]"
+                            style={{
+                              borderColor: THEME.border,
+                              color: THEME.muted,
+                            }}
+                          >
+                            <span>
+                              {t("settings.about.skippedHint", {
+                                version: settings.skippedUpdateVersion,
+                              })}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={updatePrefsBusy}
+                              onClick={() => void handleClearSkippedVersion()}
+                              className="shrink-0 font-medium transition hover:underline disabled:opacity-50"
+                              style={{ color: THEME.accent }}
+                            >
+                              {t("settings.about.clearSkipped")}
+                            </button>
+                          </div>
+                        )}
+
+                        {updatePrefsError && (
+                          <div
+                            className="border-t px-3.5 py-2 text-[11px] font-medium text-[#B91C1C]"
+                            style={{
+                              borderColor: THEME.border,
+                              backgroundColor: "rgba(220, 38, 38, 0.06)",
+                            }}
+                          >
+                            {updatePrefsError}
+                          </div>
+                        )}
+                      </>
                     )}
                   </section>
 
@@ -2710,7 +3281,8 @@ export function SettingsWindow() {
                     </div>
                   </section>
                 </div>
-              )}
+                );
+              })()}
             </>
           )}
         </main>

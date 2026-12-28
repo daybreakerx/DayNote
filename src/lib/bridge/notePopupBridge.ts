@@ -7,7 +7,15 @@ export const NOTE_POPUP_STATE_EVENT = "daynote://note-popup-state";
 export const NOTE_POPUP_ACTION_EVENT = "daynote://note-popup-action";
 export const NOTE_POPUP_CLOSED_EVENT = "daynote://note-popup-closed";
 
-export type NotePopupKind = "more-menu" | "overflow-tabs" | "sync-alert";
+export type NotePopupKind =
+  | "more-menu"
+  | "overflow-tabs"
+  | "sync-alert"
+  | "welcome-guide";
+
+export interface WelcomeGuidePopupPayload {
+  color: NoteColor;
+}
 
 export interface MoreMenuPopupPayload {
   noteId: string;
@@ -39,14 +47,22 @@ export interface ShowNotePopupRequest {
   width: number;
   height: number;
   focus: boolean;
-  payload: MoreMenuPopupPayload | OverflowTabsPopupPayload | SyncAlertPopupPayload;
+  payload:
+    | MoreMenuPopupPayload
+    | OverflowTabsPopupPayload
+    | SyncAlertPopupPayload
+    | WelcomeGuidePopupPayload;
 }
 
 export interface NotePopupStatePayload {
   ownerLabel: string;
   kind: NotePopupKind;
   focus: boolean;
-  payload: MoreMenuPopupPayload | OverflowTabsPopupPayload | SyncAlertPopupPayload;
+  payload:
+    | MoreMenuPopupPayload
+    | OverflowTabsPopupPayload
+    | SyncAlertPopupPayload
+    | WelcomeGuidePopupPayload;
 }
 
 export type NotePopupAction =
@@ -57,11 +73,14 @@ export type NotePopupAction =
   | { type: "detach-tab"; noteId: string }
   | { type: "merge-all" }
   | { type: "open-cheatsheet" }
+  | { type: "open-settings" }
   | { type: "delete-note"; noteId: string }
   | { type: "switch-tab"; noteId: string }
   | { type: "close-tab"; noteId: string }
   | { type: "sync-alert-primary"; action: "open_account" | "retry_sync" }
   | { type: "sync-alert-dismiss"; alertKey: string }
+  | { type: "welcome-guide-login" }
+  | { type: "welcome-guide-dismiss" }
   | { type: "popup-hover-enter" }
   | { type: "popup-hover-leave" };
 

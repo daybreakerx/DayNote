@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { SyncSnapshot } from "../types/sync";
 import { translate } from "./i18n";
-import { evaluateStickySyncAlert, formatNormalSyncTooltip } from "./syncAlert";
+import {
+  evaluateStickySyncAlert,
+  formatNormalSyncTooltip,
+  getAuthExpiredAlertKey,
+  isAuthExpiredActive,
+  isAuthExpiredDismissed,
+  shouldShowSettingsAccountDot,
+  shouldShowWelcomeCloudGuide,
+} from "./syncAlert";
 
 const t = (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
   translate("zh-CN", key, params);
@@ -121,5 +129,37 @@ describe("sticky note sync alert and tooltip helpers", () => {
         Date.parse("2026-12-25T10:00:20.000Z")
       )
     ).toBe("云同步正常 · 刚刚");
+  });
+
+  it("synchronizes auth_expired dismissal across sticky note, settings sidebar, and account banner", () => {
+    const expired = makeSync({
+      status: "auth_expired",
+      loggedIn: false,
+      accountId: null,
+      authExpiredAt: "2026-12-28T05:00:00.000Z",
+      lastError: "登录凭据已失效",
+      dismissedAlertKey: null,
+    });
+    const alertKey = getAuthExpiredAlertKey(expired);
+
+    expect(isAuthExpiredActive(expired)).toBe(true);
+    expect(isAuthExpiredDismissed(expired)).toBe(false);
+    expect(evaluateStickySyncAlert(expired, t)?.alertKey).toBe(alertKey);
+    expect(shouldShowSettingsAccountDot(expired)).toBe(true);
+    expect(shouldShowWelcomeCloudGuide(expired, false)).toBe(false);
+
+    const dismissed = { ...expired, dismissedAlertKey: alertKey };
+    expect(isAuthExpiredDismissed(dismissed)).toBe(true);
+    expect(isAuthExpiredActive(dismissed)).toBe(false);
+    expect(evaluateStickySyncAlert(dismissed, t)).toBeNull();
+    expect(shouldShowSettingsAccountDot(dismissed)).toBe(false);
+  });
+
+  it("shows welcome cloud guide only for fresh logged-out users without active auth alerts", () => {
+    const loggedOut = makeSync({ status: "logged_out", loggedIn: false, accountId: null });
+    expect(shouldShowWelcomeCloudGuide(loggedOut, false)).toBe(true);
+    expect(shouldShowWelcomeCloudGuide(loggedOut, true)).toBe(false);
+    expect(shouldShowWelcomeCloudGuide(makeSync({ loggedIn: true }), false)).toBe(false);
+    expect(shouldShowWelcomeCloudGuide(null, false)).toBe(false);
   });
 });

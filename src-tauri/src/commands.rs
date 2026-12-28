@@ -1297,7 +1297,25 @@ pub async fn check_for_updates(
     app: AppHandle,
     manager: State<'_, UpdaterManager>,
 ) -> Result<UpdateStatusPayload, String> {
-    Ok(manager.check_for_updates(&app, false).await)
+    Ok(manager
+        .check_for_updates(&app, updater::CheckTrigger::Manual)
+        .await)
+}
+
+#[tauri::command]
+pub async fn download_available_update(
+    app: AppHandle,
+    manager: State<'_, UpdaterManager>,
+) -> Result<(), String> {
+    manager.download_available_update(&app).await
+}
+
+#[tauri::command]
+pub async fn install_ready_update(
+    app: AppHandle,
+    manager: State<'_, UpdaterManager>,
+) -> Result<(), String> {
+    manager.install_ready_update(&app).await
 }
 
 #[tauri::command]
@@ -1306,6 +1324,33 @@ pub async fn install_available_update(
     manager: State<'_, UpdaterManager>,
 ) -> Result<(), String> {
     manager.install_available_update(&app).await
+}
+
+#[tauri::command]
+pub async fn skip_update_version(
+    app: AppHandle,
+    window: WebviewWindow,
+    manager: State<'_, SettingsManager>,
+    version: Option<String>,
+) -> Result<SettingsSnapshot, String> {
+    if !is_privileged_window_label(window.label())
+        && window.label() != updater::UPDATER_WINDOW_LABEL
+    {
+        return Err(crate::i18n::pick(
+            "当前窗口无权修改更新偏好",
+            "This window is not authorized to change update preferences",
+        )
+        .to_string());
+    }
+    manager.set_skipped_update_version(&app, version)
+}
+
+#[tauri::command]
+pub async fn open_updater_window(app: AppHandle) -> Result<(), String> {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || updater::open_updater_window(&app_handle))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1325,6 +1370,28 @@ pub async fn get_settings(
     manager: State<'_, SettingsManager>,
 ) -> Result<SettingsSnapshot, String> {
     Ok(manager.snapshot(&app))
+}
+
+#[tauri::command]
+pub async fn set_auto_check_updates(
+    app: AppHandle,
+    window: WebviewWindow,
+    manager: State<'_, SettingsManager>,
+    enabled: bool,
+) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
+    manager.set_auto_check_updates(&app, enabled)
+}
+
+#[tauri::command]
+pub async fn set_auto_download_updates(
+    app: AppHandle,
+    window: WebviewWindow,
+    manager: State<'_, SettingsManager>,
+    enabled: bool,
+) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
+    manager.set_auto_download_updates(&app, enabled)
 }
 
 #[tauri::command]
@@ -1985,7 +2052,19 @@ pub async fn tray_check_updates(app: AppHandle) -> Result<(), String> {
         })
         .await;
         let manager = app_handle.state::<UpdaterManager>();
-        let _ = manager.check_for_updates(&app_handle, false).await;
+        let current = manager.get_status();
+        let keep_existing = matches!(
+            current,
+            UpdateStatusPayload::Downloading { .. }
+                | UpdateStatusPayload::ReadyToInstall { .. }
+                | UpdateStatusPayload::Installing { .. }
+        ) || (matches!(current, UpdateStatusPayload::Available { .. })
+            && manager.has_available_update(&app_handle));
+        if !keep_existing {
+            let _ = manager
+                .check_for_updates(&app_handle, updater::CheckTrigger::Manual)
+                .await;
+        }
     });
     Ok(())
 }
@@ -2382,6 +2461,72 @@ pub async fn set_mcp_enabled(
     enabled: bool,
 ) -> Result<crate::sync::SyncSnapshot, String> {
     sync.set_mcp_enabled(&app, enabled).await
+}
+
+#[tauri::command]
+pub async fn dismiss_welcome_cloud_guide(
+    app: AppHandle,
+    settings: State<'_, crate::settings::SettingsManager>,
+) -> Result<crate::settings::SettingsSnapshot, String> {
+    settings.dismiss_welcome_cloud_guide(&app)
+}
+
+#[tauri::command]
+pub async fn get_billing_catalog(
+    sync: State<'_, crate::sync::SyncManager>,
+    region: Option<crate::sync::state::CloudRegion>,
+) -> Result<crate::sync::billing::BillingCatalogResponse, String> {
+    sync.get_billing_catalog(region).await
+}
+
+#[tauri::command]
+pub async fn get_billing_plans(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::billing::BillingPlansResponse, String> {
+    sync.get_billing_plans(&app).await
+}
+
+#[tauri::command]
+pub async fn create_nowpay_checkout(
+    sync: State<'_, crate::sync::SyncManager>,
+    sku_code: String,
+    sku_id: Option<String>,
+) -> Result<crate::sync::billing::NowPayCheckoutResponse, String> {
+    sync.create_nowpay_checkout(sku_code, sku_id).await
+}
+
+#[tauri::command]
+pub async fn consult_nowpay_entitlement(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+    out_order_no: Option<String>,
+) -> Result<crate::sync::billing::NowPayConsultResponse, String> {
+    sync.consult_nowpay_entitlement(&app, out_order_no).await
+}
+
+#[tauri::command]
+pub async fn create_creem_checkout(
+    sync: State<'_, crate::sync::SyncManager>,
+    plan_code: String,
+) -> Result<crate::sync::billing::CreemCheckoutResponse, String> {
+    sync.create_creem_checkout(plan_code).await
+}
+
+#[tauri::command]
+pub async fn create_creem_portal(
+    sync: State<'_, crate::sync::SyncManager>,
+) -> Result<crate::sync::billing::CreemPortalResponse, String> {
+    sync.create_creem_portal().await
+}
+
+#[tauri::command]
+pub async fn redeem_code(
+    app: AppHandle,
+    sync: State<'_, crate::sync::SyncManager>,
+    code: String,
+) -> Result<crate::sync::billing::RedeemCodeResponse, String> {
+    sync.redeem_code(&app, code).await
 }
 
 #[tauri::command]

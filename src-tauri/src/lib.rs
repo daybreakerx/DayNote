@@ -132,6 +132,23 @@ pub(crate) fn ensure_sticky_subsystem_started(app: &AppHandle) -> bool {
         let _ = restore_visible_windows(&startup_handle);
         tray::prewarm_tray_menu_blocking(&startup_handle);
         note_popup::prewarm_note_popup_blocking(&startup_handle);
+
+        // First-install one-time staggered Account onboarding window (never disturbs existing users
+        // or logged-in accounts).
+        let is_logged_in = startup_handle
+            .try_state::<sync::SyncManager>()
+            .is_some_and(|s| s.is_logged_in());
+        let should_open_onboarding = !is_logged_in
+            && startup_handle
+                .try_state::<settings::SettingsManager>()
+                .is_some_and(|m| m.claim_onboarding_account_launch());
+        if should_open_onboarding {
+            let onboarding_handle = startup_handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(650));
+                let _ = settings::open_settings_window_onboarding(&onboarding_handle);
+            });
+        }
     });
 
     true
@@ -353,10 +370,16 @@ pub fn run() {
             commands::open_external_url,
             commands::get_update_status,
             commands::check_for_updates,
+            commands::download_available_update,
+            commands::install_ready_update,
             commands::install_available_update,
+            commands::skip_update_version,
+            commands::open_updater_window,
             commands::close_updater_window,
             commands::open_store_page,
             commands::get_settings,
+            commands::set_auto_check_updates,
+            commands::set_auto_download_updates,
             commands::pick_notes_directory,
             commands::change_notes_directory,
             commands::reset_notes_directory,
@@ -425,6 +448,14 @@ pub fn run() {
             commands::emit_note_popup_action,
             commands::get_mcp_overview,
             commands::set_mcp_enabled,
+            commands::dismiss_welcome_cloud_guide,
+            commands::get_billing_catalog,
+            commands::get_billing_plans,
+            commands::create_nowpay_checkout,
+            commands::consult_nowpay_entitlement,
+            commands::create_creem_checkout,
+            commands::create_creem_portal,
+            commands::redeem_code,
             commands::get_document_state,
             commands::save_document_file,
             commands::reload_document_file,

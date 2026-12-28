@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Instant;
 
 use chrono::Local;
 use daynote_core::{
@@ -191,6 +192,17 @@ struct RemoteNoteUpdatedEvent {
     source: &'static str,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SyncCycleMetrics {
+    pub pull_ms: u64,
+    pub push_ms: u64,
+    pub asset_ms: u64,
+    pub ops_count: usize,
+    pub pulled_count: usize,
+    pub pushed_count: usize,
+    pub asset_count: usize,
+}
+
 pub struct SyncCycleOutcome {
     pub quota: SyncQuota,
     pub new_conflicts: Vec<SyncConflictItem>,
@@ -199,6 +211,7 @@ pub struct SyncCycleOutcome {
     pub deferred_dirty_pull: bool,
     pub needs_followup_pull: bool,
     pub latest_cursor: i64,
+    pub metrics: SyncCycleMetrics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,6 +520,7 @@ pub async fn run_sync_cycle(
     rebind_recreated_local_notes(&initial_records, &mut sync_state);
 
     // 2. Full-page Pull loop
+    let pull_started = Instant::now();
     let mut is_first_merge = sync_state.last_cursor == 0;
     let mut cursor = sync_state.last_cursor;
     let mut pulled_map: HashMap<String, PulledNote> = HashMap::new();
@@ -533,6 +547,8 @@ pub async fn run_sync_cycle(
             break;
         }
     }
+    let pull_ms = pull_started.elapsed().as_millis() as u64;
+    let pulled_count = pulled_map.len();
 
     let quota = last_quota.unwrap_or(SyncQuota {
         storage_used_bytes: 0,
@@ -542,11 +558,14 @@ pub async fn run_sync_cycle(
     });
 
     // 3. Download missing assets for all active pulled notes BEFORE applying them to disk
+    let mut asset_ms: u64 = 0;
+    let mut asset_count: usize = 0;
     ensure_dir_gate(app, &notes_dir)?;
     let mut asset_rewrites_by_remote: HashMap<String, HashMap<String, String>> = HashMap::new();
     for remote in pulled_map.values() {
         if remote.deleted_at.is_none() && !remote.asset_refs.is_empty() {
             ensure_dir_gate(app, &notes_dir)?;
+            let asset_started = Instant::now();
             let rewrites = download_missing_assets(
                 client,
                 origin,
@@ -556,6 +575,8 @@ pub async fn run_sync_cycle(
                 &mut sync_state,
             )
             .await?;
+            asset_ms = asset_ms.saturating_add(asset_started.elapsed().as_millis() as u64);
+            asset_count = asset_count.saturating_add(remote.asset_refs.len());
             if !rewrites.is_empty() {
                 asset_rewrites_by_remote.insert(remote.id.clone(), rewrites);
             }
@@ -653,6 +674,15 @@ pub async fn run_sync_cycle(
             deferred_dirty_pull,
             needs_followup_pull: false,
             latest_cursor: sync_state.last_cursor,
+            metrics: SyncCycleMetrics {
+                pull_ms,
+                push_ms: 0,
+                asset_ms,
+                ops_count: 0,
+                pulled_count,
+                pushed_count: 0,
+                asset_count,
+            },
         });
     }
 
@@ -668,6 +698,15 @@ pub async fn run_sync_cycle(
             deferred_dirty_pull,
             needs_followup_pull: false,
             latest_cursor: sync_state.last_cursor,
+            metrics: SyncCycleMetrics {
+                pull_ms,
+                push_ms: 0,
+                asset_ms,
+                ops_count: 0,
+                pulled_count,
+                pushed_count: 0,
+                asset_count,
+            },
         });
     }
 
@@ -769,6 +808,7 @@ pub async fn run_sync_cycle(
         }
 
         // Upload referenced local assets before pushing this note
+        let upload_asset_started = Instant::now();
         let hints = match upload_referenced_assets(
             client,
             origin,
@@ -779,8 +819,13 @@ pub async fn run_sync_cycle(
         )
         .await
         {
-            Ok(h) => h,
+            Ok(h) => {
+                asset_ms = asset_ms.saturating_add(upload_asset_started.elapsed().as_millis() as u64);
+                asset_count = asset_count.saturating_add(h.len());
+                h
+            }
             Err(err) if err.starts_with("HTTP_403:") => {
+                asset_ms = asset_ms.saturating_add(upload_asset_started.elapsed().as_millis() as u64);
                 let body = err.strip_prefix("HTTP_403:").unwrap_or("");
                 if let Err(quota_msg) = classify_403_error(body) {
                     ensure_dir_gate(app, &notes_dir)?;
@@ -797,6 +842,15 @@ pub async fn run_sync_cycle(
                     deferred_dirty_pull,
                     needs_followup_pull: false,
                     latest_cursor: sync_state.last_cursor,
+                    metrics: SyncCycleMetrics {
+                        pull_ms,
+                        push_ms: 0,
+                        asset_ms,
+                        ops_count: operations.len(),
+                        pulled_count,
+                        pushed_count: 0,
+                        asset_count,
+                    },
                 });
             }
             Err(err) => return Err(err),
@@ -835,6 +889,9 @@ pub async fn run_sync_cycle(
     // 6. Execute POST /v1/sync/push in dual-bounded chunks (<=100 ops AND <=3 MiB)
     let mut writable_blocked = false;
     let mut cursor_tracker = PushCursorTracker::new(sync_state.last_cursor, deferred_dirty_pull);
+    let ops_count = operations.len();
+    let mut pushed_count: usize = 0;
+    let push_started = Instant::now();
     if !operations.is_empty() {
         let chunks = chunk_push_operations(operations, MAX_PUSH_BATCH_OPS, MAX_PUSH_BATCH_BYTES);
         for chunk in chunks {
@@ -881,6 +938,7 @@ pub async fn run_sync_cycle(
             sync_state.last_cursor = cursor_tracker.last_cursor;
 
             for applied in push_res.applied {
+                pushed_count = pushed_count.saturating_add(1);
                 if applied.deleted_at.is_some() {
                     sync_state.notes.remove(&applied.local_id);
                 } else if let Some((
@@ -937,6 +995,12 @@ pub async fn run_sync_cycle(
         }
     }
 
+    let push_ms = if ops_count > 0 {
+        push_started.elapsed().as_millis() as u64
+    } else {
+        0
+    };
+
     // 7. Atomically persist .daynote/sync-state.json (Gate 4: verify directory still active)
     ensure_dir_gate(app, &notes_dir)?;
     sync_state.save(&notes_dir)?;
@@ -949,6 +1013,15 @@ pub async fn run_sync_cycle(
         deferred_dirty_pull,
         needs_followup_pull: cursor_tracker.needs_followup_pull,
         latest_cursor: sync_state.last_cursor,
+        metrics: SyncCycleMetrics {
+            pull_ms,
+            push_ms,
+            asset_ms,
+            ops_count,
+            pulled_count,
+            pushed_count,
+            asset_count,
+        },
     })
 }
 

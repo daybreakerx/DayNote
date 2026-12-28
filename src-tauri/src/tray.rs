@@ -153,6 +153,7 @@ pub struct TraySnapshot {
     pub visible_count: usize,
     pub hidden_count: usize,
     pub has_update: bool,
+    pub update_ready: bool,
     pub notes: Vec<TrayNoteSummary>,
     pub hidden_notes: Vec<HiddenNoteSummary>,
 }
@@ -376,10 +377,10 @@ pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
         .try_state::<SettingsManager>()
         .map(|manager| manager.shortcuts())
         .unwrap_or_default();
-    let has_update = app
+    let (has_update, update_ready) = app
         .try_state::<UpdaterManager>()
-        .map(|manager| manager.has_available_update())
-        .unwrap_or(false);
+        .map(|manager| (manager.has_available_update(app), manager.has_ready_update()))
+        .unwrap_or((false, false));
     let visible_count = raw_notes.iter().filter(|note| note.meta.visible).count();
     let hidden_count = raw_notes.len().saturating_sub(visible_count);
 
@@ -412,6 +413,7 @@ pub fn build_tray_snapshot(app: &AppHandle) -> TraySnapshot {
         visible_count,
         hidden_count,
         has_update,
+        update_ready,
         notes,
         hidden_notes,
     }
@@ -1367,6 +1369,7 @@ mod tests {
             visible_count: 2,
             hidden_count: 1,
             has_update: true,
+            update_ready: true,
             notes: vec![
                 TrayNoteSummary {
                     id: "note-2".to_string(),
@@ -1397,6 +1400,7 @@ mod tests {
         assert_eq!(value["visibleCount"], 2);
         assert_eq!(value["hiddenCount"], 1);
         assert_eq!(value["hasUpdate"], true);
+        assert_eq!(value["updateReady"], true);
         assert_eq!(value["shortcuts"]["newNote"], "CommandOrControl+Alt+N");
         assert_eq!(value["notes"][0]["status"], "docked");
         assert_eq!(value["notes"][1]["status"], "hidden");

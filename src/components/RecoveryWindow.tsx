@@ -446,7 +446,11 @@ export function RecoveryWindow() {
             </div>
             <button
               type="button"
-              onClick={() => void runUpdateCheck()}
+              onClick={() =>
+                void (updateStatus.canRetryDownload
+                  ? handleInstallUpdate()
+                  : runUpdateCheck())
+              }
               className="shrink-0 text-[11px] font-medium underline-offset-2 hover:underline"
               style={{ color: THEME.accent }}
             >
@@ -620,6 +624,61 @@ export function RecoveryWindow() {
           </section>
         );
       }
+
+      case "readyToInstall":
+        return (
+          <section
+            className="rounded-xl border p-3 shadow-xs"
+            style={{
+              backgroundColor: "rgba(47, 111, 78, 0.08)",
+              borderColor: "rgba(47, 111, 78, 0.38)",
+            }}
+          >
+            <div className="flex items-start gap-2.5">
+              <div
+                className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                style={{ backgroundColor: "rgba(47, 111, 78, 0.14)" }}
+              >
+                <CheckCircle2 className="h-4 w-4 text-[#2F6F4E]" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-xs font-semibold">
+                    {t("recovery.update.readyTitle", {
+                      version: updateStatus.version,
+                    })}
+                  </span>
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                    style={{
+                      backgroundColor: "rgba(47, 111, 78, 0.14)",
+                      color: "#2F6F4E",
+                    }}
+                  >
+                    v{updateStatus.currentVersion} → v{updateStatus.version}
+                  </span>
+                </div>
+                <p
+                  className="text-[11px] leading-relaxed"
+                  style={{ color: THEME.muted }}
+                >
+                  {t("recovery.update.readyDesc")}
+                </p>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    className={PRIMARY_BUTTON_CLASS}
+                    disabled={busyAction !== null}
+                    onClick={() => void handleInstallUpdate()}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {t("updater.restartAndInstall")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        );
 
       case "installing":
         return (

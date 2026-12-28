@@ -67,6 +67,8 @@ export interface SyncSnapshot {
   displayName: string | null;
   /** 头像地址（HMAC 签名，约 6 小时有效期）；未设置头像或尚未拉取时为 null。 */
   avatarUrl: string | null;
+  /** 本地磁盘缓存的头像 data URL（0ms 渲染）；尚未缓存或未设置头像时为 null。 */
+  avatarDataUrl?: string | null;
   /** 账号注册时间（ISO 8601）；尚未拉取时为 null。 */
   createdAt: string | null;
   /** 注销冷静期的计划清除时间（ISO 8601）；未申请注销或云端未返回时为 null。 */
@@ -101,4 +103,130 @@ export interface McpEndpoints {
 export interface McpOverviewResponse {
   mcpEnabled: boolean;
   endpoints: McpEndpoints;
+}
+
+export interface BillingTrialSpec {
+  durationDays: number;
+  noteQuotaCount: number;
+  storageQuotaBytes: number;
+}
+
+export interface BillingProSpec {
+  noteQuotaCount: number;
+  storageQuotaBytes: number;
+}
+
+export interface BillingCatalogPlan {
+  code: string;
+  durationDays: number;
+  amountMinor: number;
+  originalAmountMinor: number | null;
+  currency: string;
+  earlyBird: boolean;
+  recommended: boolean;
+  available: boolean;
+}
+
+export interface BillingCatalogResponse {
+  edition: CloudRegion | string;
+  currency: "CNY" | "USD" | string;
+  trial: BillingTrialSpec;
+  pro: BillingProSpec;
+  earlyBirdEndsAt: string | null;
+  supportsAutoRenew: boolean;
+  plans: BillingCatalogPlan[];
+}
+
+export interface BillingChargingOption {
+  skuId?: string;
+  skuCode?: string;
+  code?: string;
+  amountFen?: number;
+  amountMinor?: number;
+  durationDays?: number;
+  title?: string;
+  [key: string]: unknown;
+}
+
+export interface BillingNowPaySku {
+  skuCode?: string;
+  code?: string;
+  durationDays?: number;
+  amountFen?: number;
+  originalAmountFen?: number | null;
+  earlyBird?: boolean;
+  skuId?: string;
+  [key: string]: unknown;
+}
+
+export interface BillingGlobalPlan {
+  planCode?: string;
+  skuCode?: string;
+  code?: string;
+  durationDays?: number;
+  amountCents?: number;
+  amountMinor?: number;
+  originalAmountCents?: number | null;
+  originalAmountMinor?: number | null;
+  earlyBird?: boolean;
+  available?: boolean;
+  productId?: string | null;
+  [key: string]: unknown;
+}
+
+export interface BillingPlansResponse {
+  edition: CloudRegion | string;
+  userOriginEdition?: string | null;
+  editionMismatch?: boolean;
+  currency: "CNY" | "USD" | string;
+  outProductId?: string | null;
+  nowPayEnabled?: boolean;
+  nowPayMode?: string | null;
+  capabilityStatus?: string | null;
+  chargingOptions?: BillingChargingOption[];
+  canPurchaseNowPay?: boolean;
+  creemEnabled?: boolean;
+  creemMode?: string | null;
+  canPurchaseCreem?: boolean;
+  canManageCreemPortal?: boolean;
+  blockedReason?: string | null;
+  supportsAutoRenew?: boolean;
+  skus?: BillingNowPaySku[];
+  plans?: BillingGlobalPlan[];
+  subscription: SubscriptionSummary | null;
+}
+
+export interface NowPayCheckoutInfo {
+  outOrderNo: string;
+  skuCode: string;
+  amountFen: number;
+  checkoutUrl: string;
+  purchaseQrCode: string | null;
+}
+
+export interface NowPayCheckoutResponse {
+  checkout: NowPayCheckoutInfo;
+}
+
+export interface NowPayConsultResponse {
+  consulted: boolean;
+  active: boolean;
+  externalOrderId?: string | null;
+  subscription: SubscriptionSummary | null;
+}
+
+export interface CreemCheckoutInfo {
+  checkoutUrl: string;
+}
+
+export interface CreemCheckoutResponse {
+  checkout: CreemCheckoutInfo;
+}
+
+export interface CreemPortalResponse {
+  portalUrl: string;
+}
+
+export interface RedeemCodeResponse {
+  subscription: SubscriptionSummary | null;
 }

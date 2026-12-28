@@ -28,6 +28,16 @@ body,
   animation: dn-popover-in 140ms cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
+@keyframes daynote-guide-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(232, 132, 78, 0.24);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(232, 132, 78, 0.10);
+  }
+}
+
 /* Multi-tab seamless borderless active tab (Windows Terminal style) */
 .dn-tab-header {
   position: relative;

@@ -24,6 +24,7 @@ import {
 } from "react";
 import { isTauriRuntime, syncBridge, trayBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey } from "../lib/i18n";
+import { isAuthExpiredDismissed } from "../lib/syncAlert";
 import { useDelayedSyncing } from "../lib/syncHelpers";
 import type { SyncSnapshot } from "../types/sync";
 import {
@@ -429,6 +430,9 @@ export function TrayMenuWindow() {
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {(() => {
+            if (isAuthExpiredDismissed(syncSnapshot)) {
+              return null;
+            }
             const st = syncSnapshot?.status ?? "logged_out";
             const hasConflict = Boolean(
               syncSnapshot && syncSnapshot.conflicts.length > 0
@@ -717,7 +721,11 @@ export function TrayMenuWindow() {
               />
             )}
           </span>
-          <span>{t("tray.checkUpdates")}</span>
+          <span>
+            {snapshot?.updateReady
+              ? t("tray.updateReady")
+              : t("tray.checkUpdates")}
+          </span>
         </button>
 
         <button

@@ -1,9 +1,12 @@
 pub mod assets;
 pub mod auth;
+pub mod avatar_cache;
+pub mod billing;
 pub mod engine;
 pub mod errors;
 pub mod keyring_store;
 pub mod state;
+pub mod telemetry;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -99,6 +102,8 @@ pub struct SyncSnapshot {
     pub display_name: Option<String>,
     /// 头像地址（HMAC 签名，约 6 小时有效期）；未设置头像或尚未拉取时为 null。
     pub avatar_url: Option<String>,
+    /// 本地磁盘缓存的头像 data URL（0ms 渲染）；尚未缓存或未设置头像时为 null。
+    pub avatar_data_url: Option<String>,
     /// 账号注册时间（ISO 8601）；尚未拉取时为 null。
     pub created_at: Option<String>,
     /// 注销冷静期的计划清除时间（ISO 8601）；未申请注销或云端未返回时为 null。
@@ -154,6 +159,8 @@ struct RuntimeState {
     mcp_enabled: bool,
     feature_flags: HashMap<String, bool>,
     avatar_url: Option<String>,
+    avatar_data_url: Option<String>,
+    avatar_source_key: Option<String>,
     created_at: Option<String>,
     last_synced_at: Option<String>,
     last_error: Option<String>,
@@ -175,6 +182,8 @@ struct RuntimeState {
     pending_deferred_pull: bool,
     has_unsynced_local_changes: bool,
     consecutive_error_count: u32,
+    telemetry: telemetry::SyncTelemetryBuffer,
+    pending_trigger: Option<telemetry::SyncTelemetryTrigger>,
 }
 
 pub struct SyncManager {
@@ -231,6 +240,15 @@ impl SyncManager {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
+        let cached_avatar = config
+            .account_id
+            .as_deref()
+            .and_then(|aid| avatar_cache::load_cached_avatar(&config_dir, aid));
+        let (initial_avatar_data_url, initial_avatar_source_key) = match cached_avatar {
+            Some(c) => (Some(c.data_url), Some(c.source_key)),
+            None => (None, None),
+        };
+
         Self {
             config_dir,
             app_version: app.package_info().version.to_string(),
@@ -248,6 +266,8 @@ impl SyncManager {
                 mcp_enabled: false,
                 feature_flags: HashMap::new(),
                 avatar_url: None,
+                avatar_data_url: initial_avatar_data_url,
+                avatar_source_key: initial_avatar_source_key,
                 created_at: None,
                 last_synced_at: None,
                 last_error: initial_last_error,
@@ -269,6 +289,8 @@ impl SyncManager {
                 pending_deferred_pull: false,
                 has_unsynced_local_changes: false,
                 consecutive_error_count: 0,
+                telemetry: telemetry::SyncTelemetryBuffer::new(),
+                pending_trigger: None,
             })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             cycle_mutex: Arc::new(tokio::sync::Mutex::new(())),
@@ -312,6 +334,9 @@ impl SyncManager {
                     mgr.should_auto_write()
                 };
                 if should_sync {
+                    debounce_app
+                        .state::<SyncManager>()
+                        .note_pending_trigger(telemetry::SyncTelemetryTrigger::Debounce);
                     sync_trigger.notify_one();
                 }
             }
@@ -336,6 +361,9 @@ impl SyncManager {
                     mgr.should_auto_write()
                 };
                 if should_sync {
+                    urgent_app
+                        .state::<SyncManager>()
+                        .note_pending_trigger(telemetry::SyncTelemetryTrigger::Debounce);
                     urgent_trigger.notify_one();
                 }
             }
@@ -350,7 +378,13 @@ impl SyncManager {
             if worker_app.state::<SyncManager>().should_auto_sync() {
                 let mgr = worker_app.state::<SyncManager>();
                 mgr.ensure_sse_running(worker_app.clone());
-                let _ = mgr.sync_now_internal(&worker_app).await;
+                let _ = mgr
+                    .sync_now_internal_opts(
+                        &worker_app,
+                        false,
+                        telemetry::SyncTelemetryTrigger::Startup,
+                    )
+                    .await;
             }
 
             loop {
@@ -367,15 +401,25 @@ impl SyncManager {
                 if !mgr.should_auto_sync() {
                     continue;
                 }
-                if !woke_by_poll {
+                let trigger_kind = if woke_by_poll {
+                    telemetry::SyncTelemetryTrigger::Poll
+                } else {
                     if let Ok(mut guard) = mgr.inner.lock() {
                         guard.sse_replaced_paused = false;
+                        guard
+                            .pending_trigger
+                            .take()
+                            .unwrap_or(telemetry::SyncTelemetryTrigger::Debounce)
+                    } else {
+                        telemetry::SyncTelemetryTrigger::Debounce
                     }
-                }
+                };
                 mgr.ensure_sse_running(worker_app.clone());
                 // Periodic poll during active typing skips Push (never blocks Pull or maxWait)
                 let skip_push = woke_by_poll && mgr.is_edit_active();
-                let _ = mgr.sync_now_internal_opts(&worker_app, skip_push).await;
+                let _ = mgr
+                    .sync_now_internal_opts(&worker_app, skip_push, trigger_kind)
+                    .await;
             }
         });
     }
@@ -456,6 +500,19 @@ impl SyncManager {
 
     /// Triggers an immediate sync flush (e.g., on window blur / tab switch when dirty).
     /// Coalesces into a single `pending_rerun` if a sync cycle is already in flight.
+    pub fn is_logged_in(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.config.account_id.is_some())
+            .unwrap_or(false)
+    }
+
+    fn note_pending_trigger(&self, trigger: telemetry::SyncTelemetryTrigger) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending_trigger = Some(trigger);
+        }
+    }
+
     pub fn flush_sync_now(&self) {
         if !self.should_auto_write() {
             return;
@@ -464,6 +521,7 @@ impl SyncManager {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
+            guard.pending_trigger = Some(telemetry::SyncTelemetryTrigger::Manual);
             if guard.sync_in_flight {
                 guard.pending_rerun = true;
                 false
@@ -579,7 +637,9 @@ impl SyncManager {
             if !still_dirty || !self.should_auto_write() {
                 return;
             }
-            let _ = self.sync_now_internal_opts(app, false).await;
+            let _ = self
+                .sync_now_internal_opts(app, false, telemetry::SyncTelemetryTrigger::Manual)
+                .await;
         })
         .await;
     }
@@ -634,6 +694,7 @@ impl SyncManager {
             email: guard.config.email.clone(),
             display_name: guard.config.display_name.clone(),
             avatar_url: guard.avatar_url.clone(),
+            avatar_data_url: guard.avatar_data_url.clone(),
             created_at: guard.created_at.clone(),
             deletion_scheduled_at: guard.config.deletion_scheduled_at.clone(),
             deletion_pending: guard.config.deletion_pending,
@@ -793,7 +854,9 @@ impl SyncManager {
 
             match result {
                 Ok(exchanged) => {
-                    if let Err(err) = save_refresh_token(
+                    let logged_in_account_id = exchanged.user.id.clone();
+                    let logged_in_avatar_url = exchanged.user.avatar_url.clone();
+                    let login_saved = if let Err(err) = save_refresh_token(
                         &exchanged.user.id,
                         &config_dir,
                         &exchanged.refresh_token,
@@ -803,6 +866,7 @@ impl SyncManager {
                             guard.last_error = Some(err);
                             guard.login_cancel_tx = None;
                         }
+                        false
                     } else if let Ok(mut guard) = inner.lock() {
                         guard.config.account_id = Some(exchanged.user.id.clone());
                         guard.config.email = Some(exchanged.user.email.clone());
@@ -827,6 +891,15 @@ impl SyncManager {
                         guard.me_flags_fetched_at = None;
                         guard.mcp_enabled = exchanged.user.mcp_enabled;
                         guard.avatar_url = exchanged.user.avatar_url.clone();
+                        if let Some(cached) =
+                            avatar_cache::load_cached_avatar(&config_dir, &exchanged.user.id)
+                        {
+                            guard.avatar_data_url = Some(cached.data_url);
+                            guard.avatar_source_key = Some(cached.source_key);
+                        } else {
+                            guard.avatar_data_url = None;
+                            guard.avatar_source_key = None;
+                        }
                         guard.created_at = exchanged.user.created_at.clone();
                         let writable = exchanged
                             .user
@@ -844,8 +917,23 @@ impl SyncManager {
                         guard.last_error = None;
                         guard.consecutive_error_count = 0;
                         guard.login_cancel_tx = None;
-                    }
+                        true
+                    } else {
+                        false
+                    };
                     let mgr = app_handle.state::<SyncManager>();
+                    if login_saved {
+                        if let Some(settings_mgr) =
+                            app_handle.try_state::<crate::settings::SettingsManager>()
+                        {
+                            settings_mgr.mark_welcome_cloud_guide_dismissed_silent(&app_handle);
+                        }
+                        mgr.refresh_avatar_cache_async(
+                            app_handle.clone(),
+                            logged_in_account_id,
+                            logged_in_avatar_url,
+                        );
+                    }
                     mgr.emit_changed(&app_handle);
                     mgr.ensure_sse_running(app_handle.clone());
                     trigger.notify_one();
@@ -910,6 +998,7 @@ impl SyncManager {
 
         // Revoke token on server & delete from OS Keyring, while NEVER deleting `.daynote/sync-state.json`.
         if let Some(aid) = account_id {
+            avatar_cache::clear_cached_avatar(&self.config_dir, &aid);
             let mem_rt = pending_rt
                 .and_then(|(pending_aid, tok)| if pending_aid == aid { Some(tok) } else { None });
             let rt_to_revoke = mem_rt
@@ -1085,9 +1174,70 @@ impl SyncManager {
             guard.sse_replaced_paused = false;
             guard.me_flags_fetched_at = None;
         }
-        self.sync_now_internal(app).await?;
+        self.sync_now_internal_opts(app, false, telemetry::SyncTelemetryTrigger::Manual)
+            .await?;
         self.ensure_sse_running(app.clone());
         Ok(self.snapshot(app))
+    }
+
+    fn refresh_avatar_cache_async(
+        &self,
+        app: AppHandle,
+        account_id: String,
+        avatar_url: Option<String>,
+    ) {
+        let Some(url) = avatar_url
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+        else {
+            avatar_cache::clear_cached_avatar(&self.config_dir, &account_id);
+            let changed = self
+                .inner
+                .lock()
+                .map(|mut guard| {
+                    if guard.config.account_id.as_deref() == Some(account_id.as_str())
+                        && (guard.avatar_data_url.is_some() || guard.avatar_source_key.is_some())
+                    {
+                        guard.avatar_data_url = None;
+                        guard.avatar_source_key = None;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if changed {
+                self.emit_changed(&app);
+            }
+            return;
+        };
+
+        let http = self.http.clone();
+        let config_dir = self.config_dir.clone();
+        let inner = Arc::clone(&self.inner);
+        tauri::async_runtime::spawn(async move {
+            let Ok(cached) =
+                avatar_cache::fetch_and_cache_avatar(&http, &config_dir, &account_id, &url).await
+            else {
+                return;
+            };
+            let changed = inner
+                .lock()
+                .map(|mut guard| {
+                    if guard.config.account_id.as_deref() != Some(account_id.as_str()) {
+                        return false;
+                    }
+                    let diff = guard.avatar_data_url.as_deref() != Some(cached.data_url.as_str())
+                        || guard.avatar_source_key.as_deref() != Some(cached.source_key.as_str());
+                    guard.avatar_data_url = Some(cached.data_url);
+                    guard.avatar_source_key = Some(cached.source_key);
+                    diff
+                })
+                .unwrap_or(false);
+            if changed {
+                app.state::<SyncManager>().emit_changed(&app);
+            }
+        });
     }
 
     async fn run_sync_attempt(
@@ -1141,6 +1291,11 @@ impl SyncManager {
                         let _ = guard.config.save(&self.config_dir);
                     }
                 }
+                self.refresh_avatar_cache_async(
+                    app.clone(),
+                    account_id.clone(),
+                    me.avatar_url.clone(),
+                );
 
                 // Best-effort feature flags evaluation (only when logged in; never fails sync).
                 if let Ok(flags) =
@@ -1179,15 +1334,13 @@ impl SyncManager {
         .await
     }
 
-    async fn sync_now_internal(&self, app: &AppHandle) -> Result<(), String> {
-        self.sync_now_internal_opts(app, false).await
-    }
-
     async fn sync_now_internal_opts(
         &self,
         app: &AppHandle,
         skip_push: bool,
+        trigger: telemetry::SyncTelemetryTrigger,
     ) -> Result<(), String> {
+        let cycle_started = Instant::now();
         {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             if !can_run_manual_sync(&guard.config, guard.paused_for_dir_switch) {
@@ -1235,6 +1388,22 @@ impl SyncManager {
                             outcome.deferred_dirty_pull || followup.deferred_dirty_pull;
                         outcome.latest_cursor =
                             outcome.latest_cursor.max(followup.latest_cursor);
+                        outcome.metrics.pull_ms = outcome
+                            .metrics
+                            .pull_ms
+                            .saturating_add(followup.metrics.pull_ms);
+                        outcome.metrics.asset_ms = outcome
+                            .metrics
+                            .asset_ms
+                            .saturating_add(followup.metrics.asset_ms);
+                        outcome.metrics.pulled_count = outcome
+                            .metrics
+                            .pulled_count
+                            .saturating_add(followup.metrics.pulled_count);
+                        outcome.metrics.asset_count = outcome
+                            .metrics
+                            .asset_count
+                            .saturating_add(followup.metrics.asset_count);
                         outcome.needs_followup_pull = false;
                     }
                     Err(err) => {
@@ -1244,11 +1413,19 @@ impl SyncManager {
             }
         }
 
-        let (err_to_return, should_rerun, should_reschedule_error_poll) = {
+        let total_ms = cycle_started.elapsed().as_millis() as u64;
+        let (
+            err_to_return,
+            should_rerun,
+            should_reschedule_error_poll,
+            telemetry_flush,
+        ) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             guard.sync_in_flight = false;
+            let mut telemetry_sample: Option<telemetry::SyncTelemetrySample> = None;
             let err_opt = match result {
                 Ok(outcome) => {
+                    let metrics = outcome.metrics;
                     guard.last_pull_at = Some(Instant::now());
                     guard.quota = Some(outcome.quota);
                     if !outcome.new_conflicts.is_empty() {
@@ -1281,6 +1458,28 @@ impl SyncManager {
                         guard.config.dismissed_alert_key = None;
                         let _ = guard.config.save(&self.config_dir);
                     }
+                    if guard.config.account_id.is_some() && guard.config.sync_enabled {
+                        telemetry_sample = Some(telemetry::SyncTelemetrySample {
+                            trigger,
+                            outcome: telemetry::SyncTelemetryOutcome::Ok,
+                            total_ms,
+                            pull_ms: Some(metrics.pull_ms),
+                            push_ms: Some(metrics.push_ms),
+                            asset_ms: Some(metrics.asset_ms),
+                            ops_count: metrics.ops_count,
+                            pulled_count: metrics.pulled_count,
+                            pushed_count: metrics.pushed_count,
+                            asset_count: metrics.asset_count,
+                            error_code: if outcome.writable_blocked {
+                                Some("READONLY_BLOCKED".to_string())
+                            } else {
+                                None
+                            },
+                            platform: telemetry::current_telemetry_platform(),
+                            app_version: Some(self.app_version.clone()),
+                            recorded_at: chrono::Utc::now().to_rfc3339(),
+                        });
+                    }
                     None
                 }
                 Err(err) if err == DIRECTORY_SWITCH_ABORTED_ERR => {
@@ -1299,6 +1498,7 @@ impl SyncManager {
                     if err.starts_with("HTTP_403:") {
                         guard.me_flags_fetched_at = None;
                     }
+                    let mut record_sync_error_telemetry = false;
                     if is_reauth_required(&err) {
                         // 会话已在 `ensure_valid_access_token` 中清理并写入提示，
                         // 这里保持原样，不再覆盖成原始错误串，也不重试。
@@ -1343,11 +1543,50 @@ impl SyncManager {
                                 guard.status = SyncStatusKind::Error;
                                 guard.consecutive_error_count =
                                     guard.consecutive_error_count.saturating_add(1);
+                                record_sync_error_telemetry = true;
                             }
                         }
                     }
+                    if guard.config.account_id.is_some()
+                        && guard.config.sync_enabled
+                        && record_sync_error_telemetry
+                    {
+                        let error_code = telemetry::classify_telemetry_error_code(&err);
+                        let outcome_kind = if error_code == "TIMEOUT" {
+                            telemetry::SyncTelemetryOutcome::Timeout
+                        } else {
+                            telemetry::SyncTelemetryOutcome::Error
+                        };
+                        telemetry_sample = Some(telemetry::SyncTelemetrySample {
+                            trigger,
+                            outcome: outcome_kind,
+                            total_ms,
+                            pull_ms: None,
+                            push_ms: None,
+                            asset_ms: None,
+                            ops_count: 0,
+                            pulled_count: 0,
+                            pushed_count: 0,
+                            asset_count: 0,
+                            error_code: Some(error_code),
+                            platform: telemetry::current_telemetry_platform(),
+                            app_version: Some(self.app_version.clone()),
+                            recorded_at: chrono::Utc::now().to_rfc3339(),
+                        });
+                    }
                     Some(err)
                 }
+            };
+            let flush_payload = if let Some(sample) = telemetry_sample {
+                if let Some(batch) = guard.telemetry.record(sample) {
+                    guard.access_token.clone().map(|tok| {
+                        (guard.config.region.resolve_origin(), tok, batch)
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
             };
             let rerun = std::mem::take(&mut guard.pending_rerun)
                 && err_opt.is_none()
@@ -1355,8 +1594,15 @@ impl SyncManager {
             let reschedule_error_poll = guard.status == SyncStatusKind::Error
                 && guard.consecutive_error_count > 0
                 && should_schedule_sync(&guard.config, guard.status, guard.paused_for_dir_switch);
-            (err_opt, rerun, reschedule_error_poll)
+            (err_opt, rerun, reschedule_error_poll, flush_payload)
         };
+
+        if let Some((origin, token, batch)) = telemetry_flush {
+            let client = self.http.clone();
+            tauri::async_runtime::spawn(async move {
+                telemetry::send_telemetry_batch(client, origin, token, batch).await;
+            });
+        }
 
         // Emit OUTSIDE self.inner mutex lock to avoid non-reentrant deadlock via snapshot().
         self.emit_changed(app);
@@ -1617,6 +1863,10 @@ impl SyncManager {
                                             }
                                         }
                                         SseSyncDecision::TriggerPull => {
+                                            if let Ok(mut state) = inner.lock() {
+                                                state.pending_trigger =
+                                                    Some(telemetry::SyncTelemetryTrigger::Sse);
+                                            }
                                             trigger.notify_one();
                                         }
                                     }
@@ -1714,6 +1964,179 @@ impl SyncManager {
         }
         self.emit_changed(app);
         Ok(self.snapshot(app))
+    }
+
+    fn apply_subscription_update(
+        &self,
+        app: &AppHandle,
+        sub: Option<SubscriptionSummary>,
+        trigger_sync_if_writable: bool,
+    ) {
+        let Some(next_sub) = sub else {
+            return;
+        };
+        let writable = next_sub.writable;
+        let should_trigger = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.subscription = Some(next_sub);
+            guard.me_flags_fetched_at = None;
+            if writable && guard.status == SyncStatusKind::ExpiredReadonly {
+                guard.status = if guard.config.sync_enabled {
+                    SyncStatusKind::Idle
+                } else {
+                    SyncStatusKind::Paused
+                };
+            } else if !writable
+                && guard.config.account_id.is_some()
+                && !guard.config.deletion_pending
+            {
+                guard.status = SyncStatusKind::ExpiredReadonly;
+            }
+            trigger_sync_if_writable
+                && writable
+                && should_schedule_sync(&guard.config, guard.status, guard.paused_for_dir_switch)
+        };
+        self.emit_changed(app);
+        if should_trigger {
+            self.ensure_sse_running(app.clone());
+            self.sync_trigger.notify_one();
+        }
+    }
+
+    pub async fn get_billing_catalog(
+        &self,
+        region: Option<CloudRegion>,
+    ) -> Result<billing::BillingCatalogResponse, String> {
+        let target_region = region.unwrap_or_else(|| {
+            self.inner
+                .lock()
+                .map(|g| g.config.region)
+                .unwrap_or_else(|_| CloudRegion::default_for_locale())
+        });
+        Ok(billing::fetch_billing_catalog_with_cache(
+            &self.http,
+            &self.config_dir,
+            target_region,
+        )
+        .await)
+    }
+
+    async fn with_auth_retry<T, F, Fut>(&self, mut op: F) -> Result<T, String>
+    where
+        F: FnMut(String, String) -> Fut,
+        Fut: std::future::Future<Output = Result<T, String>>,
+    {
+        let (origin, _, _, token) = self.ensure_valid_access_token().await?;
+        match op(origin, token).await {
+            Ok(val) => Ok(val),
+            Err(err) if err.starts_with("HTTP_401:") => {
+                if let Ok(mut guard) = self.inner.lock() {
+                    guard.access_token = None;
+                    guard.access_expires_at = None;
+                }
+                let (origin2, _, _, token2) = self.ensure_valid_access_token().await?;
+                op(origin2, token2).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn get_billing_plans(
+        &self,
+        app: &AppHandle,
+    ) -> Result<billing::BillingPlansResponse, String> {
+        let http = self.http.clone();
+        let res = self
+            .with_auth_retry(|origin, token| {
+                let client = http.clone();
+                async move { billing::fetch_billing_plans(&client, &origin, &token).await }
+            })
+            .await?;
+        if res.subscription.is_some() {
+            self.apply_subscription_update(app, res.subscription.clone(), false);
+        }
+        Ok(res)
+    }
+
+    pub async fn create_nowpay_checkout(
+        &self,
+        sku_code: String,
+        sku_id: Option<String>,
+    ) -> Result<billing::NowPayCheckoutResponse, String> {
+        let http = self.http.clone();
+        self.with_auth_retry(|origin, token| {
+            let client = http.clone();
+            let code = sku_code.clone();
+            let id = sku_id.clone();
+            async move {
+                billing::post_nowpay_checkout(&client, &origin, &token, &code, id.as_deref()).await
+            }
+        })
+        .await
+    }
+
+    pub async fn consult_nowpay_entitlement(
+        &self,
+        app: &AppHandle,
+        out_order_no: Option<String>,
+    ) -> Result<billing::NowPayConsultResponse, String> {
+        let http = self.http.clone();
+        let res = self
+            .with_auth_retry(|origin, token| {
+                let client = http.clone();
+                let order = out_order_no.clone();
+                async move {
+                    billing::post_nowpay_consult(&client, &origin, &token, order.as_deref()).await
+                }
+            })
+            .await?;
+        if res.active && res.subscription.is_some() {
+            self.apply_subscription_update(app, res.subscription.clone(), true);
+        }
+        Ok(res)
+    }
+
+    pub async fn create_creem_checkout(
+        &self,
+        plan_code: String,
+    ) -> Result<billing::CreemCheckoutResponse, String> {
+        let http = self.http.clone();
+        self.with_auth_retry(|origin, token| {
+            let client = http.clone();
+            let code = plan_code.clone();
+            async move { billing::post_creem_checkout(&client, &origin, &token, &code).await }
+        })
+        .await
+    }
+
+    pub async fn create_creem_portal(&self) -> Result<billing::CreemPortalResponse, String> {
+        let http = self.http.clone();
+        self.with_auth_retry(|origin, token| {
+            let client = http.clone();
+            async move { billing::post_creem_portal(&client, &origin, &token).await }
+        })
+        .await
+    }
+
+    pub async fn redeem_code(
+        &self,
+        app: &AppHandle,
+        code: String,
+    ) -> Result<billing::RedeemCodeResponse, String> {
+        let http = self.http.clone();
+        let res = self
+            .with_auth_retry(|origin, token| {
+                let client = http.clone();
+                let c = code.clone();
+                async move { billing::post_redeem_code(&client, &origin, &token, &c).await }
+            })
+            .await?;
+        if res.subscription.is_some() {
+            self.apply_subscription_update(app, res.subscription.clone(), true);
+        }
+        Ok(res)
     }
 }
 
@@ -2057,6 +2480,8 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.mcp_enabled = false;
     guard.feature_flags.clear();
     guard.avatar_url = None;
+    guard.avatar_data_url = None;
+    guard.avatar_source_key = None;
     guard.created_at = None;
     guard.last_synced_at = None;
     guard.conflicts.clear();
@@ -2071,7 +2496,12 @@ fn clear_local_session(guard: &mut RuntimeState, config_dir: &Path) -> Option<St
     guard.window_dirty_notes.clear();
     guard.has_unsynced_local_changes = false;
     guard.consecutive_error_count = 0;
+    guard.telemetry.clear();
+    guard.pending_trigger = None;
     guard.status = SyncStatusKind::LoggedOut;
+    if let Some(ref aid) = account_id {
+        avatar_cache::clear_cached_avatar(config_dir, aid);
+    }
     account_id
 }
 
@@ -2566,6 +2996,8 @@ mod sse_v2_replaced_tests {
             mcp_enabled: true,
             feature_flags: HashMap::new(),
             avatar_url: None,
+            avatar_data_url: None,
+            avatar_source_key: None,
             created_at: None,
             last_synced_at: None,
             last_error: None,
@@ -2587,6 +3019,8 @@ mod sse_v2_replaced_tests {
             pending_deferred_pull: false,
             has_unsynced_local_changes: true,
             consecutive_error_count: 0,
+            telemetry: telemetry::SyncTelemetryBuffer::new(),
+            pending_trigger: None,
         };
 
         let cleared_id =
@@ -2636,6 +3070,8 @@ mod sse_v2_replaced_tests {
             mcp_enabled: false,
             feature_flags: HashMap::new(),
             avatar_url: None,
+            avatar_data_url: None,
+            avatar_source_key: None,
             created_at: None,
             last_synced_at: None,
             last_error: None,
@@ -2657,6 +3093,8 @@ mod sse_v2_replaced_tests {
             pending_deferred_pull: false,
             has_unsynced_local_changes: false,
             consecutive_error_count: 0,
+            telemetry: telemetry::SyncTelemetryBuffer::new(),
+            pending_trigger: None,
         }
     }
 

@@ -233,6 +233,10 @@ pub enum NewNoteMode {
     Tab,
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshot {
@@ -257,6 +261,16 @@ pub struct SettingsSnapshot {
     pub document_font_size: u32,
     pub language: AppLanguage,
     pub resolved_language: ResolvedLanguage,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub auto_download_updates: bool,
+    #[serde(default)]
+    pub notified_update_version: Option<String>,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
+    #[serde(default)]
+    pub welcome_cloud_guide_dismissed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrupt_settings_notice: Option<String>,
 }
@@ -313,6 +327,42 @@ struct PersistedSettings {
     document_font_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<AppLanguage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_check_updates: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_download_updates: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notified_update_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped_update_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    onboarding_account_shown: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    welcome_cloud_guide_dismissed: Option<bool>,
+}
+
+/// Resolves initial onboarding & welcome-cloud-guide flags cleanly without disturbing
+/// existing users upgrading from prior versions or users who have signed in before.
+/// Returns `(onboarding_account_shown, welcome_cloud_guide_dismissed)`.
+pub(crate) fn resolve_onboarding_flags(
+    settings_file_existed: bool,
+    account_ever_logged_in: bool,
+    persisted_onboarding_shown: Option<bool>,
+    persisted_guide_dismissed: Option<bool>,
+) -> (bool, bool) {
+    let default_dismissed = settings_file_existed || account_ever_logged_in;
+    let onboarding_shown =
+        persisted_onboarding_shown.unwrap_or(default_dismissed) || account_ever_logged_in;
+    let guide_dismissed =
+        persisted_guide_dismissed.unwrap_or(default_dismissed) || account_ever_logged_in;
+    (onboarding_shown, guide_dismissed)
+}
+
+fn has_existing_cloud_account_history(config_dir: &Path) -> bool {
+    let account = crate::sync::state::PersistedAccountConfig::load(config_dir);
+    account.account_id.is_some()
+        || account.auth_expired_at.is_some()
+        || account.auth_expired_reason.is_some()
 }
 
 pub fn resolve_notes_dir(
@@ -554,7 +604,21 @@ impl SettingsManager {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        let (config, corrupt_backup_file) = load_persisted_settings(&settings_path);
+        let settings_file_existed = settings_path.exists();
+        let config_dir = settings_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let account_ever_logged_in = has_existing_cloud_account_history(&config_dir);
+        let (mut config, corrupt_backup_file) = load_persisted_settings(&settings_path);
+        let (onboarding_shown, guide_dismissed) = resolve_onboarding_flags(
+            settings_file_existed,
+            account_ever_logged_in,
+            config.onboarding_account_shown,
+            config.welcome_cloud_guide_dismissed,
+        );
+        config.onboarding_account_shown = Some(onboarding_shown);
+        config.welcome_cloud_guide_dismissed = Some(guide_dismissed);
         let resolved_lang = crate::i18n::resolve_language(config.language.unwrap_or_default());
         crate::i18n::set_current_language(resolved_lang);
         Self {
@@ -566,6 +630,58 @@ impl SettingsManager {
             config: Mutex::new(config),
             registered: Mutex::new(HashMap::new()),
             status: Mutex::new(ShortcutConflictState::default()),
+        }
+    }
+
+    /// Atomically claims the one-time first-install account onboarding launch.
+    /// Returns `true` only once on a fresh install where no prior `settings.json` or account existed,
+    /// immediately persisting `onboarding_account_shown = true`.
+    pub fn claim_onboarding_account_launch(&self) -> bool {
+        let should_show = self
+            .config
+            .lock()
+            .map(|g| !g.onboarding_account_shown.unwrap_or(true))
+            .unwrap_or(false);
+        if !should_show {
+            return false;
+        }
+        let _ = self.mutate_config(|next| {
+            next.onboarding_account_shown = Some(true);
+        });
+        true
+    }
+
+    pub fn dismiss_welcome_cloud_guide(&self, app: &AppHandle) -> Result<SettingsSnapshot, String> {
+        self.mutate_config(|next| {
+            next.welcome_cloud_guide_dismissed = Some(true);
+        })?;
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    /// Marks the welcome cloud guide as dismissed silently (e.g. once the user signs in).
+    pub fn mark_welcome_cloud_guide_dismissed_silent(&self, app: &AppHandle) {
+        let needs_update = self
+            .config
+            .lock()
+            .map(|g| {
+                !g.welcome_cloud_guide_dismissed.unwrap_or(false)
+                    || !g.onboarding_account_shown.unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if !needs_update {
+            return;
+        }
+        if self
+            .mutate_config(|next| {
+                next.welcome_cloud_guide_dismissed = Some(true);
+                next.onboarding_account_shown = Some(true);
+            })
+            .is_ok()
+        {
+            let snapshot = self.snapshot(app);
+            let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
         }
     }
 
@@ -668,6 +784,125 @@ impl SettingsManager {
             .and_then(|guard| guard.document_font_size)
             .map(clamp_document_font_size)
             .unwrap_or(DEFAULT_DOCUMENT_FONT_SIZE)
+    }
+
+    #[cfg_attr(debug_assertions, allow(dead_code))]
+    pub fn auto_check_updates(&self) -> bool {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.auto_check_updates)
+            .unwrap_or(true)
+    }
+
+    pub fn auto_download_updates(&self) -> bool {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.auto_download_updates)
+            .unwrap_or(false)
+    }
+
+    pub fn notified_update_version(&self) -> Option<String> {
+        self.config.lock().ok().and_then(|guard| {
+            guard
+                .notified_update_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string)
+        })
+    }
+
+    pub fn skipped_update_version(&self) -> Option<String> {
+        self.config.lock().ok().and_then(|guard| {
+            guard
+                .skipped_update_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string)
+        })
+    }
+
+    pub fn set_auto_check_updates(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+    ) -> Result<SettingsSnapshot, String> {
+        self.mutate_config(|next| {
+            next.auto_check_updates = Some(enabled);
+        })?;
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn set_auto_download_updates(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+    ) -> Result<SettingsSnapshot, String> {
+        self.mutate_config(|next| {
+            next.auto_download_updates = Some(enabled);
+        })?;
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn record_notified_update_version(
+        &self,
+        app: &AppHandle,
+        version: &str,
+    ) -> Result<(), String> {
+        let trimmed = version.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let already_recorded = self
+            .notified_update_version()
+            .is_some_and(|existing| existing == trimmed);
+        if already_recorded {
+            return Ok(());
+        }
+        self.mutate_config(|next| {
+            next.notified_update_version = Some(trimmed.to_string());
+        })?;
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(())
+    }
+
+    pub fn set_skipped_update_version(
+        &self,
+        app: &AppHandle,
+        version: Option<String>,
+    ) -> Result<SettingsSnapshot, String> {
+        let normalized = version.and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+        self.mutate_config(|next| {
+            next.skipped_update_version = normalized;
+        })?;
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        crate::tray::emit_tray_refresh(app);
+        Ok(snapshot)
+    }
+
+    pub fn clear_skipped_update_version_if_matches(&self, app: &AppHandle, version: &str) {
+        let matches_skipped = self
+            .skipped_update_version()
+            .is_some_and(|existing| existing == version.trim());
+        if matches_skipped {
+            let _ = self.set_skipped_update_version(app, None);
+        }
     }
 
     pub fn update_dock_hide_mode(
@@ -991,6 +1226,21 @@ impl SettingsManager {
                 .unwrap_or(DEFAULT_DOCUMENT_FONT_SIZE),
             language: config.language.unwrap_or_default(),
             resolved_language: crate::i18n::resolve_language(config.language.unwrap_or_default()),
+            auto_check_updates: config.auto_check_updates.unwrap_or(true),
+            auto_download_updates: config.auto_download_updates.unwrap_or(false),
+            notified_update_version: config
+                .notified_update_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string),
+            skipped_update_version: config
+                .skipped_update_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string),
+            welcome_cloud_guide_dismissed: config.welcome_cloud_guide_dismissed.unwrap_or(true),
             corrupt_settings_notice: self.corrupt_backup_file.as_ref().map(|backup| {
                 if crate::i18n::is_en() {
                     format!(
@@ -1401,6 +1651,20 @@ pub fn open_settings_window_at(
     app: &AppHandle,
     initial_section: Option<&str>,
 ) -> Result<(), String> {
+    open_settings_window_with_offset(app, initial_section, false)
+}
+
+/// Opens the Settings window at the Account section in a staggered offset position so the
+/// welcome sticky note remains visible alongside it on first install.
+pub fn open_settings_window_onboarding(app: &AppHandle) -> Result<(), String> {
+    open_settings_window_with_offset(app, Some("account"), true)
+}
+
+fn open_settings_window_with_offset(
+    app: &AppHandle,
+    initial_section: Option<&str>,
+    stagger_for_onboarding: bool,
+) -> Result<(), String> {
     let section = sanitize_settings_section(initial_section);
     if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
         crate::utility_reveal::focus_existing_utility_window(&window);
@@ -1428,6 +1692,8 @@ pub fn open_settings_window_at(
     }
 
     let pending_gen = crate::utility_reveal::mark_pending(SETTINGS_WINDOW_LABEL);
+    let win_w = 720.0 + 2.0 * pad;
+    let win_h = 560.0 + 2.0 * pad;
     let mut builder = crate::windows::webview_window_builder(
         app,
         SETTINGS_WINDOW_LABEL,
@@ -1435,12 +1701,35 @@ pub fn open_settings_window_at(
     )
     .title(crate::i18n::settings_window_title(crate::i18n::current_language()))
     .visible(false)
-    .inner_size(720.0 + 2.0 * pad, 560.0 + 2.0 * pad)
+    .inner_size(win_w, win_h)
     .min_inner_size(640.0 + 2.0 * pad, 480.0 + 2.0 * pad)
     .decorations(false)
     .resizable(true)
-    .maximizable(false)
-    .center();
+    .maximizable(false);
+
+    if stagger_for_onboarding {
+        let mut positioned = false;
+        if let Ok(Some(monitor)) = app.primary_monitor() {
+            let scale = monitor.scale_factor();
+            let work = monitor.work_area();
+            let work_x = work.position.x as f64 / scale;
+            let work_y = work.position.y as f64 / scale;
+            let work_w = work.size.width as f64 / scale;
+            let work_h = work.size.height as f64 / scale;
+            // Shift slightly right of center so the default welcome sticky note stays visible on the left.
+            let target_x = (work_x + (work_w - win_w) * 0.65)
+                .clamp(work_x + 24.0, (work_x + work_w - win_w - 24.0).max(work_x + 24.0));
+            let target_y = (work_y + (work_h - win_h) * 0.52)
+                .clamp(work_y + 24.0, (work_y + work_h - win_h - 24.0).max(work_y + 24.0));
+            builder = builder.position(target_x, target_y);
+            positioned = true;
+        }
+        if !positioned {
+            builder = builder.center();
+        }
+    } else {
+        builder = builder.center();
+    }
     builder = if win10_frame {
         builder
             .transparent(true)
@@ -1531,6 +1820,11 @@ mod tests {
             document_font_size: DEFAULT_DOCUMENT_FONT_SIZE,
             language: AppLanguage::System,
             resolved_language: ResolvedLanguage::En,
+            auto_check_updates: true,
+            auto_download_updates: false,
+            notified_update_version: Some("0.2.4".to_string()),
+            skipped_update_version: Some("0.2.3".to_string()),
+            welcome_cloud_guide_dismissed: true,
             corrupt_settings_notice: None,
         };
         let value = serde_json::to_value(&snapshot).expect("serialize settings snapshot");
@@ -1557,6 +1851,10 @@ mod tests {
         assert_eq!(value["documentFontSize"], DEFAULT_DOCUMENT_FONT_SIZE);
         assert_eq!(value["language"], "system");
         assert_eq!(value["resolvedLanguage"], "en");
+        assert_eq!(value["autoCheckUpdates"], true);
+        assert_eq!(value["autoDownloadUpdates"], false);
+        assert_eq!(value["notifiedUpdateVersion"], "0.2.4");
+        assert_eq!(value["skippedUpdateVersion"], "0.2.3");
     }
 
     #[test]
@@ -1677,6 +1975,12 @@ mod tests {
             note_font_size: Some(16),
             document_font_size: Some(18),
             language: Some(AppLanguage::En),
+            auto_check_updates: Some(false),
+            auto_download_updates: Some(true),
+            notified_update_version: Some("0.2.5".to_string()),
+            skipped_update_version: Some("0.2.4".to_string()),
+            onboarding_account_shown: Some(true),
+            welcome_cloud_guide_dismissed: Some(false),
         };
         let json = serde_json::to_string_pretty(&persisted).unwrap();
         atomic_write_text(&path, &json).expect("atomic write settings");
@@ -1696,6 +2000,10 @@ mod tests {
         assert_eq!(loaded.note_font_size, Some(16));
         assert_eq!(loaded.document_font_size, Some(18));
         assert_eq!(loaded.language, Some(AppLanguage::En));
+        assert_eq!(loaded.auto_check_updates, Some(false));
+        assert_eq!(loaded.auto_download_updates, Some(true));
+        assert_eq!(loaded.notified_update_version.as_deref(), Some("0.2.5"));
+        assert_eq!(loaded.skipped_update_version.as_deref(), Some("0.2.4"));
         assert_eq!(clamp_dock_strip_width(0), MIN_DOCK_STRIP_WIDTH);
         assert_eq!(clamp_dock_strip_width(99), MAX_DOCK_STRIP_WIDTH);
         assert_eq!(clamp_dock_peek_width(1), MIN_DOCK_PEEK_WIDTH);
@@ -1773,6 +2081,10 @@ mod tests {
         assert_eq!(loaded.document_content_width, None);
         assert_eq!(loaded.note_font_size, None);
         assert_eq!(loaded.document_font_size, None);
+        assert_eq!(loaded.auto_check_updates, None);
+        assert_eq!(loaded.auto_download_updates, None);
+        assert_eq!(loaded.notified_update_version, None);
+        assert_eq!(loaded.skipped_update_version, None);
         assert_eq!(NewNoteMode::default(), NewNoteMode::Window);
     }
 
@@ -1813,5 +2125,27 @@ mod tests {
         }"#;
         let cleared: PersistedSettings = serde_json::from_str(cleared_json).unwrap();
         assert_eq!(cleared.shortcuts.cheat_sheet, None);
+    }
+
+    #[test]
+    fn onboarding_flags_only_trigger_on_fresh_install_without_account_history() {
+        // Fresh install, never logged in
+        assert_eq!(resolve_onboarding_flags(false, false, None, None), (false, false));
+
+        // Existing user upgrading (settings.json already existed, fields absent)
+        assert_eq!(resolve_onboarding_flags(true, false, None, None), (true, true));
+
+        // Fresh settings.json but account history exists
+        assert_eq!(resolve_onboarding_flags(false, true, None, None), (true, true));
+
+        // Explicit persisted values respected when not logged in
+        assert_eq!(
+            resolve_onboarding_flags(true, false, Some(true), Some(false)),
+            (true, false)
+        );
+        assert_eq!(
+            resolve_onboarding_flags(true, false, Some(true), Some(true)),
+            (true, true)
+        );
     }
 }

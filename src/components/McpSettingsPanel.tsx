@@ -1,4 +1,12 @@
-import { BookOpen, Check, Copy, ExternalLink, Search } from "lucide-react";
+import {
+  BookOpen,
+  Check,
+  Copy,
+  ExternalLink,
+  MessageSquare,
+  Search,
+  Sparkles,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n } from "../lib/i18n";
@@ -166,30 +174,177 @@ export function McpSettingsPanel({
   };
 
   if (!sync?.loggedIn) {
+    const docsOrigin = (sync?.cloudOrigin || "https://note.daybreaker.cn").replace(
+      /\/+$/,
+      ""
+    );
+    const compatibleClients = [
+      "WorkBuddy",
+      "ChatGPT",
+      "Gemini",
+      "Claude",
+      "Cursor",
+    ];
+    const previewSamples = [
+      {
+        title: t("mcp.offline.previewSample1"),
+        color: NOTE_THEMES.yellow.swatch,
+        visible: true,
+      },
+      {
+        title: t("mcp.offline.previewSample2"),
+        color: NOTE_THEMES.mint.swatch,
+        visible: true,
+      },
+      {
+        title: t("mcp.offline.previewSample3"),
+        color: NOTE_THEMES.pink.swatch,
+        visible: false,
+      },
+    ];
+
     return (
       <div>
         <div className={GROUP_TITLE_CLASS}>{t("mcp.cloudGroup")}</div>
         <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
-          <div className="flex flex-col gap-3 p-3.5">
-            <div className="text-[13px] font-semibold">
-              {t("mcp.signInTitle")}
+          <div className="flex flex-col gap-3.5 p-4">
+            <div className="flex items-center gap-2.5">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#E8844E]/15 text-[#D66F39]">
+                <Sparkles className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1 text-[15px] font-semibold leading-snug tracking-tight">
+                {t("mcp.signInTitle")}
+              </div>
             </div>
-            <p
-              className="text-[11.5px] leading-relaxed"
-              style={{ color: THEME.muted }}
-            >
-              {t("mcp.signInDesc")}
-            </p>
+
+            {/* AI workflow example (flat, no extra nested card border) */}
+            <div className="flex min-h-[156px] flex-col justify-center rounded-xl bg-[#F5EDC0]/45 px-4 py-3.5">
+              <div
+                className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold"
+                style={{ color: THEME.faint }}
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-[#E8844E]" />
+                <span>{t("mcp.offline.exampleTitle")}</span>
+              </div>
+              <div className="flex flex-col gap-3 text-[12px] leading-relaxed">
+                <div className="self-end rounded-2xl rounded-tr-sm bg-[#E8844E]/15 px-3.5 py-2.5 text-[#5D3316]">
+                  {t("mcp.offline.userPrompt")}
+                </div>
+                <div className="self-start rounded-2xl rounded-tl-sm bg-white/90 px-3.5 py-2.5 text-[#23201A] shadow-[0_1px_2px_rgba(80,62,20,0.06)]">
+                  <div className="mb-1 inline-flex items-center gap-1.5 text-[10.5px] font-semibold text-[#C8642E]">
+                    <Sparkles className="h-3 w-3 shrink-0" />
+                    <span>{t("mcp.offline.aiActionBadge")}</span>
+                  </div>
+                  <div>{t("mcp.offline.aiReply")}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Compatible clients badges */}
             <div>
+              <div
+                className="mb-1.5 text-[10.5px] font-medium"
+                style={{ color: THEME.faint }}
+              >
+                {t("mcp.offline.clientsLabel")}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {compatibleClients.map((client) => (
+                  <span
+                    key={client}
+                    className="rounded-full border border-[#E7DDB0] bg-[#FFFDF2] px-2.5 py-0.5 text-[11px] font-medium text-[#574C34]"
+                  >
+                    {client}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <button
                 type="button"
-                className={PRIMARY_BUTTON_CLASS}
+                className={`${PRIMARY_BUTTON_CLASS} h-8 px-3.5`}
                 onClick={onNavigateAccount}
               >
-                {t("mcp.goToAccount")}
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{t("mcp.goToAccount")}</span>
+              </button>
+              <button
+                type="button"
+                className={`${SECONDARY_BUTTON_CLASS} h-8 px-3`}
+                onClick={() =>
+                  void noteBridge
+                    .openExternalUrl(`${docsOrigin}/docs/mcp`)
+                    .catch(() => {})
+                }
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>{t("mcp.offline.viewDocs")}</span>
+                <ExternalLink className="h-3 w-3" />
               </button>
             </div>
           </div>
+        </section>
+
+        {/* Soft translucent preview of per-note visibility control */}
+        <div className="mb-1.5 mt-4 flex items-center justify-between px-0.5 text-[11px]">
+          <span className="font-semibold tracking-[0.05em] text-[#A79E80]">
+            {t("mcp.offline.previewGroup")}
+          </span>
+          <span style={{ color: THEME.faint }}>
+            {t("mcp.offline.previewHint")}
+          </span>
+        </div>
+        <section
+          aria-hidden="true"
+          className={`${SECTION_CARD_CLASS} relative select-none`}
+          style={SECTION_CARD_STYLE}
+        >
+          <div className="pointer-events-none opacity-75">
+            {previewSamples.map((item) => (
+              <div
+                key={item.title}
+                className="flex items-center gap-2.5 border-t border-[#E7DDB0]/65 px-3 py-2 first:border-t-0"
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,0.12)]"
+                  style={{ backgroundColor: item.color }}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] font-medium">
+                    {item.title}
+                  </div>
+                  <div className="text-[10.5px]" style={{ color: THEME.faint }}>
+                    {item.visible ? t("mcp.aiReadable") : t("mcp.aiHidden")}
+                  </div>
+                </div>
+                <span
+                  className="relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-full"
+                  style={{
+                    backgroundColor: item.visible
+                      ? THEME.accent
+                      : "rgba(80, 62, 20, 0.16)",
+                  }}
+                >
+                  <span
+                    className="h-4 w-4 rounded-full bg-white shadow-sm"
+                    style={{
+                      transform: item.visible
+                        ? "translateX(16px)"
+                        : "translateX(2px)",
+                    }}
+                  />
+                </span>
+              </div>
+            ))}
+          </div>
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-12"
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(252,246,206,0) 0%, rgba(252,246,206,0.92) 100%)",
+            }}
+          />
         </section>
       </div>
     );

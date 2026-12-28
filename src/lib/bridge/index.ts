@@ -52,11 +52,17 @@ import {
 } from "../../types/settings";
 import { clearBlobUrlCache } from "../resolveImageSrc";
 import type { RecoverySnapshot } from "../../types/recovery";
-import type { UpdateStatusPayload } from "../../types/updater";
+import { shouldShowAboutUpdateDot } from "../../types/updater";
+import {
+  registerMockSkipUpdateVersionHandler,
+  UPDATER_STATE_EVENT,
+  updaterBridge,
+} from "./updaterBridge";
 
 export { isWin10CssFrame } from "../windowFrame";
 export { documentBridge } from "./documentBridge";
 export { notePopupBridge } from "./notePopupBridge";
+export { UPDATER_STATE_EVENT, updaterBridge };
 
 export interface WindowBootstrapPayload {
   windowLabel: string;
@@ -130,7 +136,6 @@ export const DOCK_STATE_EVENT = "daynote://dock-state";
 export const WINDOW_TABS_CHANGED_EVENT = "daynote://window-tabs-changed";
 export const WINDOW_CLOSE_FLUSH_EVENT = "daynote://window-close-flush";
 export const MERGE_PREVIEW_EVENT = "daynote://merge-preview";
-export const UPDATER_STATE_EVENT = "daynote://updater-state";
 export const SETTINGS_CHANGED_EVENT = "daynote://settings-changed";
 export const NOTE_UPDATED_EVENT = "daynote://note-updated";
 export const TRAY_REFRESH_EVENT = "daynote://tray-refresh";
@@ -255,6 +260,11 @@ interface MockSettingsState {
   noteFontSize: number;
   documentFontSize: number;
   language: AppLanguage;
+  autoCheckUpdates: boolean;
+  autoDownloadUpdates: boolean;
+  notifiedUpdateVersion: string | null;
+  skippedUpdateVersion: string | null;
+  welcomeCloudGuideDismissed: boolean;
 }
 
 const DEFAULT_MOCK_DIR = "C:\\Users\\Preview\\AppData\\Roaming\\com.daybreaker.daynote\\notes";
@@ -274,6 +284,11 @@ function defaultMockSettings(): MockSettingsState {
     noteFontSize: DEFAULT_NOTE_FONT_SIZE,
     documentFontSize: DEFAULT_DOCUMENT_FONT_SIZE,
     language: "system",
+    autoCheckUpdates: true,
+    autoDownloadUpdates: false,
+    notifiedUpdateVersion: null,
+    skippedUpdateVersion: null,
+    welcomeCloudGuideDismissed: false,
   };
 }
 
@@ -368,6 +383,22 @@ function loadMockSettings(): MockSettingsState {
       noteFontSize,
       documentFontSize,
       language,
+      autoCheckUpdates:
+        parsed.autoCheckUpdates !== undefined
+          ? Boolean(parsed.autoCheckUpdates)
+          : true,
+      autoDownloadUpdates: Boolean(parsed.autoDownloadUpdates),
+      notifiedUpdateVersion:
+        typeof parsed.notifiedUpdateVersion === "string" &&
+        parsed.notifiedUpdateVersion.trim().length > 0
+          ? parsed.notifiedUpdateVersion.trim()
+          : null,
+      skippedUpdateVersion:
+        typeof parsed.skippedUpdateVersion === "string" &&
+        parsed.skippedUpdateVersion.trim().length > 0
+          ? parsed.skippedUpdateVersion.trim()
+          : null,
+      welcomeCloudGuideDismissed: Boolean(parsed.welcomeCloudGuideDismissed),
     };
   } catch {
     return defaultMockSettings();
@@ -411,6 +442,11 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
     documentFontSize: state.documentFontSize,
     language: state.language,
     resolvedLanguage: resolveMockLanguage(state.language),
+    autoCheckUpdates: state.autoCheckUpdates,
+    autoDownloadUpdates: state.autoDownloadUpdates,
+    notifiedUpdateVersion: state.notifiedUpdateVersion,
+    skippedUpdateVersion: state.skippedUpdateVersion,
+    welcomeCloudGuideDismissed: state.welcomeCloudGuideDismissed,
   };
 }
 
@@ -1498,6 +1534,43 @@ export const settingsBridge = {
     return toSettingsSnapshot(next);
   },
 
+  async setAutoCheckUpdates(enabled: boolean): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("set_auto_check_updates", { enabled });
+    }
+    const next = { ...loadMockSettings(), autoCheckUpdates: enabled };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async setAutoDownloadUpdates(enabled: boolean): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("set_auto_download_updates", { enabled });
+    }
+    const next = { ...loadMockSettings(), autoDownloadUpdates: enabled };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async skipUpdateVersion(version: string | null): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("skip_update_version", { version });
+    }
+    const trimmed = version?.trim() || null;
+    const next = { ...loadMockSettings(), skippedUpdateVersion: trimmed };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async dismissWelcomeCloudGuide(): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("dismiss_welcome_cloud_guide");
+    }
+    const next = { ...loadMockSettings(), welcomeCloudGuideDismissed: true };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
   async subscribeSettingsChanged(
     onChanged: (snapshot: SettingsSnapshot) => void
   ): Promise<() => void> {
@@ -1505,6 +1578,12 @@ export const settingsBridge = {
     return listen<SettingsSnapshot>(SETTINGS_CHANGED_EVENT, (event) =>
       onChanged(event.payload)
     );
+  },
+
+  async openWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>("open_settings_window");
+    }
   },
 
   async closeWindow(): Promise<void> {
@@ -1553,11 +1632,17 @@ export const trayBridge = {
         updatedAt: n.meta.updatedAt,
       }));
     const visibleCount = notes.filter((n) => n.meta.visible).length;
+    const mockSettings = loadMockSettings();
+    const mockUpdater = await updaterBridge.getStatus();
     return {
-      shortcuts: loadMockSettings().shortcuts,
+      shortcuts: mockSettings.shortcuts,
       visibleCount,
       hiddenCount: notes.length - visibleCount,
-      hasUpdate: false,
+      hasUpdate: shouldShowAboutUpdateDot(
+        mockUpdater,
+        mockSettings.skippedUpdateVersion
+      ),
+      updateReady: mockUpdater.status === "readyToInstall",
       notes: summaries,
       hiddenNotes,
     };
@@ -1662,7 +1747,9 @@ export const trayBridge = {
   async checkUpdates(): Promise<void> {
     if (isTauriRuntime()) {
       await invoke<void>("tray_check_updates");
+      return;
     }
+    await updaterBridge.checkForUpdates();
   },
 
   async quitApp(): Promise<void> {
@@ -1678,75 +1765,9 @@ export const trayBridge = {
   },
 };
 
-function createMockAvailableStatus(): UpdateStatusPayload {
-  return {
-    status: "available",
-    currentVersion: "0.1.0",
-    version: "0.2.0",
-    date: new Date().toISOString(),
-    body: "- 新增软件内一键检查与更新功能\n- 便签主色优化为图标奶油米黄底色",
-  };
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-export const updaterBridge = {
-  async getStatus(): Promise<UpdateStatusPayload> {
-    if (isTauriRuntime()) {
-      return invoke<UpdateStatusPayload>("get_update_status");
-    }
-    return createMockAvailableStatus();
-  },
-
-  async checkForUpdates(): Promise<UpdateStatusPayload> {
-    if (isTauriRuntime()) {
-      return invoke<UpdateStatusPayload>("check_for_updates");
-    }
-    await delay(450);
-    return createMockAvailableStatus();
-  },
-
-  async installUpdate(): Promise<void> {
-    if (isTauriRuntime()) {
-      await invoke<void>("install_available_update");
-      return;
-    }
-    await delay(300);
-  },
-
-  async subscribeStatus(
-    onStatus: (payload: UpdateStatusPayload) => void
-  ): Promise<() => void> {
-    if (!isTauriRuntime()) return () => {};
-    const unlisten = await listen<UpdateStatusPayload>(
-      UPDATER_STATE_EVENT,
-      (event) => onStatus(event.payload)
-    );
-    return unlisten;
-  },
-
-  async closeWindow(): Promise<void> {
-    if (isTauriRuntime()) {
-      await invoke<void>("close_updater_window");
-    }
-  },
-
-  async openStorePage(): Promise<void> {
-    if (isTauriRuntime()) {
-      await invoke<void>("open_store_page");
-      return;
-    }
-    window.open(
-      "https://apps.microsoft.com/detail/9P3XSNWM5Q2J",
-      "_blank",
-      "noopener,noreferrer"
-    );
-  },
-};
+registerMockSkipUpdateVersionHandler((version) =>
+  settingsBridge.skipUpdateVersion(version)
+);
 
 function resolveMockCheatSheetTarget(): CheatSheetTarget | null {
   const notes = loadMockNotes();

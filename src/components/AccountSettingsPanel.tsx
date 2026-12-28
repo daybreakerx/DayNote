@@ -2,11 +2,18 @@ import {
   AlertTriangle,
   Cloud,
   ExternalLink,
+  Globe,
+  Image as ImageIcon,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  formatMinorAmount,
+  pickCatalogAnchorPlan,
+} from "../lib/billingHelpers";
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey, type TranslationParams } from "../lib/i18n";
 import {
@@ -14,8 +21,17 @@ import {
   evaluateSubscriptionNotice,
   isSubscriptionNoticeDismissed,
 } from "../lib/subscriptionNotice";
+import {
+  getAuthExpiredAlertKey,
+  isAuthExpiredActive,
+} from "../lib/syncAlert";
 import { useDelayedSyncing } from "../lib/syncHelpers";
-import type { CloudRegion, SyncSnapshot } from "../types/sync";
+import type {
+  BillingCatalogResponse,
+  CloudRegion,
+  SyncSnapshot,
+} from "../types/sync";
+import { DesktopBillingSection } from "./DesktopBillingSection";
 import { Tooltip } from "./Tooltip";
 
 const THEME = {
@@ -264,6 +280,10 @@ export function AccountSettingsPanel({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [avatarLoaded, setAvatarLoaded] = useState(false);
+  const avatarImgRef = useRef<HTMLImageElement | null>(null);
+  const [offlineCatalog, setOfflineCatalog] =
+    useState<BillingCatalogResponse | null>(null);
   const [dismissedNoticeKeys, setDismissedNoticeKeys] = useState<Record<string, boolean>>({});
   const showSyncSpinner = useDelayedSyncing(sync?.status === "syncing");
 
@@ -282,12 +302,44 @@ export function AccountSettingsPanel({
     }));
   };
 
-  // 头像地址是 6 小时有效期的签名 URL，重新拉取后可能变化：
-  // 地址一变就重置失败标记，让新地址有机会重新加载。
-  const avatarUrl = sync?.avatarUrl ?? null;
-  useEffect(() => {
+  // Prefer local cached data URL (0ms decode) and fall back to remote signed URL.
+  // Keep data: URIs immediately visible to avoid flashing back to initial letter on background refresh.
+  const avatarSrc = sync?.avatarDataUrl || sync?.avatarUrl || null;
+  const isInlineDataAvatar = Boolean(avatarSrc?.startsWith("data:"));
+  useLayoutEffect(() => {
     setAvatarFailed(false);
-  }, [avatarUrl]);
+    if (!avatarSrc) {
+      setAvatarLoaded(false);
+      return;
+    }
+    if (isInlineDataAvatar) {
+      setAvatarLoaded(true);
+      return;
+    }
+    const img = avatarImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setAvatarLoaded(true);
+    } else {
+      setAvatarLoaded(false);
+    }
+  }, [avatarSrc, isInlineDataAvatar]);
+
+  // Fetch public catalog price anchor for logged-out conversion banner
+  const region = sync?.region ?? "cn";
+  const isLoggedIn = Boolean(sync?.loggedIn);
+  useEffect(() => {
+    if (isLoggedIn) return;
+    let active = true;
+    void syncBridge
+      .getBillingCatalog(region)
+      .then((cat) => {
+        if (active) setOfflineCatalog(cat);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isLoggedIn, region]);
 
   if (!sync) {
     return (
@@ -320,50 +372,104 @@ export function AccountSettingsPanel({
 
   if (!sync.loggedIn) {
     const authorizing = sync.status === "authorizing";
-    const authExpired = sync.status === "auth_expired";
-    const selectRegion = (region: CloudRegion) => {
-      if (authorizing || busy || sync.region === region) return;
-      void runAction(() => syncBridge.setRegion(region));
+    const authExpiredActive = isAuthExpiredActive(sync);
+    const authExpiredKey = authExpiredActive
+      ? getAuthExpiredAlertKey(sync)
+      : null;
+    const anchorPlan = pickCatalogAnchorPlan(offlineCatalog);
+    const priceAnchorText = anchorPlan
+      ? anchorPlan.earlyBird
+        ? t("account.priceAnchorEarlyBird", {
+            price: formatMinorAmount(anchorPlan.amountMinor, anchorPlan.currency),
+          })
+        : anchorPlan.durationDays >= 300
+          ? t("account.priceAnchorStandard", {
+              price: formatMinorAmount(
+                anchorPlan.amountMinor,
+                anchorPlan.currency
+              ),
+            })
+          : t("account.priceAnchorMonthly", {
+              price: formatMinorAmount(
+                anchorPlan.amountMinor,
+                anchorPlan.currency
+              ),
+            })
+      : null;
+
+    const selectRegion = (nextRegion: CloudRegion) => {
+      if (authorizing || busy || sync.region === nextRegion) return;
+      void runAction(() => syncBridge.setRegion(nextRegion));
     };
+
+    const visibleOfflineError = actionError;
 
     return (
       <div>
         <div className={GROUP_TITLE_CLASS}>{t("account.groupTitle")}</div>
+
+        {authExpiredActive && authExpiredKey && (
+          <div
+            role="alert"
+            className="mb-2.5 flex items-start justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-[11.5px] leading-relaxed"
+            style={{
+              backgroundColor: "rgba(220, 38, 38, 0.07)",
+              borderColor: "rgba(220, 38, 38, 0.25)",
+              color: "#991B1B",
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold">
+                {t("note.syncAlert.authExpiredTitle")}
+              </div>
+              <p className="mt-0.5 text-[11px] opacity-90">
+                {sync.lastError || t("note.syncAlert.authExpiredDesc")}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void runAction(() => syncBridge.dismissSyncAlert(authExpiredKey))
+              }
+              className="inline-flex h-6 shrink-0 items-center rounded-md border border-red-400/30 bg-white/70 px-2 text-[11px] font-medium text-red-700 transition hover:bg-white"
+            >
+              {t("note.syncAlert.dismiss")}
+            </button>
+          </div>
+        )}
+
         <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
           <div className="flex flex-col gap-3 p-3.5">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="text-[13px] font-semibold">
-                  {authExpired
-                    ? t("note.syncAlert.authExpiredTitle")
-                    : t("account.offlineTitle")}
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-semibold leading-snug">
+                  {t("account.offlineTitle")}
                 </div>
                 <p
                   className="mt-1 text-[11.5px] leading-relaxed"
                   style={{ color: THEME.muted }}
                 >
-                  {authExpired
-                    ? t("note.syncAlert.authExpiredDesc")
-                    : t("account.offlineDesc")}
+                  {t("account.offlineDesc")}
                 </p>
               </div>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                  authExpired
-                    ? "bg-red-500/12 text-red-600"
-                    : "bg-[#503E14]/[0.08] text-[#7A725A]"
-                }`}
-              >
-                {authExpired
-                  ? t("note.syncAlert.reSignIn")
-                  : t("account.offlineBadge")}
-              </span>
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                {priceAnchorText ? (
+                  <span className="rounded-full bg-[#E8844E]/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#B4531E]">
+                    {priceAnchorText}
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-[#503E14]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A725A]">
+                    {t("account.offlineBadge")}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="h-px" style={{ backgroundColor: THEME.border }} />
 
             <div>
-              <div className="mb-1.5 text-[12px] font-semibold">
+              <div className="mb-1.5 text-[11.5px] font-semibold">
                 {t("account.regionLabel")}
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -413,7 +519,7 @@ export function AccountSettingsPanel({
                 </button>
               </div>
               <p
-                className="mt-1.5 text-[11px] leading-relaxed"
+                className="mt-1.5 text-[10.5px] leading-relaxed"
                 style={{ color: THEME.muted }}
               >
                 {t("account.regionHint")}
@@ -442,23 +548,29 @@ export function AccountSettingsPanel({
                 </button>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
-                <button
-                  type="button"
-                  className={PRIMARY_BUTTON_CLASS}
-                  disabled={busy}
-                  onClick={() => void runAction(() => syncBridge.startLogin())}
-                >
-                  <Cloud className="h-3.5 w-3.5" />
-                  <span>{t("account.signIn")}</span>
-                </button>
-                <span className="text-[11px]" style={{ color: THEME.faint }}>
-                  {t("account.pkceHint")}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    className={`${PRIMARY_BUTTON_CLASS} h-8 px-3.5`}
+                    disabled={busy}
+                    onClick={() => void runAction(() => syncBridge.startLogin())}
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>
+                      {authExpiredActive
+                        ? t("note.syncAlert.reSignIn")
+                        : t("account.signInTrialBtn")}
+                    </span>
+                  </button>
+                  <span className="text-[10.5px]" style={{ color: THEME.faint }}>
+                    {t("account.pkceHint")}
+                  </span>
+                </div>
               </div>
             )}
 
-            {(actionError || sync.lastError) && (
+            {visibleOfflineError && (
               <div
                 className="rounded-lg border px-2.5 py-1.5 text-[11px]"
                 style={{
@@ -467,21 +579,60 @@ export function AccountSettingsPanel({
                   color: "#B91C1C",
                 }}
               >
-                {actionError || sync.lastError}
+                {visibleOfflineError}
               </div>
             )}
           </div>
         </section>
 
-        <div className={GROUP_TITLE_CLASS}>{t("account.syncGroupTitle")}</div>
-        <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
-          <div
-            className="p-3.5 text-[11.5px] leading-relaxed"
-            style={{ color: THEME.muted }}
-          >
-            {t("account.syncOfflineDesc")}
-          </div>
-        </section>
+        <div className={GROUP_TITLE_CLASS}>
+          {t("account.benefitsGroupTitle")}
+        </div>
+        <div className="grid grid-cols-2 gap-2.5">
+          {[
+            {
+              icon: Cloud,
+              title: t("account.feature.syncTitle"),
+              desc: t("account.feature.syncDesc"),
+            },
+            {
+              icon: Sparkles,
+              title: t("account.feature.mcpTitle"),
+              desc: t("account.feature.mcpDesc"),
+            },
+            {
+              icon: Globe,
+              title: t("account.feature.webTitle"),
+              desc: t("account.feature.webDesc"),
+            },
+            {
+              icon: ImageIcon,
+              title: t("account.feature.assetsTitle"),
+              desc: t("account.feature.assetsDesc"),
+            },
+          ].map(({ icon: FeatureIcon, title, desc }) => (
+            <div
+              key={title}
+              className="flex items-start gap-2.5 rounded-xl border p-3"
+              style={SECTION_CARD_STYLE}
+            >
+              <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[#E8844E]/12 text-[#D66F39]">
+                <FeatureIcon className="h-3.5 w-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold leading-snug text-[#23201A]">
+                  {title}
+                </div>
+                <p
+                  className="mt-0.5 text-[11px] leading-relaxed"
+                  style={{ color: THEME.muted }}
+                >
+                  {desc}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -496,7 +647,7 @@ export function AccountSettingsPanel({
     .trim()
     .charAt(0)
     .toUpperCase();
-  const showAvatar = Boolean(sync.avatarUrl) && !avatarFailed;
+  const showAvatar = Boolean(avatarSrc) && !avatarFailed;
   // 是否处于注销冷静期：以后端独立标记为准。
   // 不能只看「有没有计划清除时间」——云端返回 ACCOUNT_DELETION_PENDING 时
   // deletionScheduledAt 是可选的，缺少时间不代表不在冷静期。
@@ -588,18 +739,26 @@ export function AccountSettingsPanel({
           )}
 
           <div className="flex items-center gap-3">
-            {showAvatar ? (
-              <img
-                src={sync.avatarUrl ?? undefined}
-                alt=""
-                className="h-9 w-9 shrink-0 rounded-full object-cover shadow-sm"
-                onError={() => setAvatarFailed(true)}
-              />
-            ) : (
-              <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#FFA866] to-[#E57E46] text-[15px] font-bold text-white shadow-sm">
+            <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-full shadow-sm">
+              <div
+                aria-hidden={showAvatar && avatarLoaded}
+                className="grid h-full w-full place-items-center bg-gradient-to-br from-[#FFA866] to-[#E57E46] text-[15px] font-bold text-white"
+              >
                 {initialLetter}
               </div>
-            )}
+              {showAvatar && (
+                <img
+                  ref={avatarImgRef}
+                  src={avatarSrc ?? undefined}
+                  alt=""
+                  className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
+                    avatarLoaded || isInlineDataAvatar ? "opacity-100" : "opacity-0"
+                  }`}
+                  onLoad={() => setAvatarLoaded(true)}
+                  onError={() => setAvatarFailed(true)}
+                />
+              )}
+            </div>
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
                 <span className="min-w-0 truncate text-[13px] font-semibold">
@@ -1029,6 +1188,10 @@ export function AccountSettingsPanel({
           </div>
         </div>
       </section>
+
+      {!isDeletionPending && (
+        <DesktopBillingSection sync={sync} onSyncChange={onSyncChange} />
+      )}
     </div>
   );
 }

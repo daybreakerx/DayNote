@@ -18,6 +18,86 @@ export interface StickySyncAlert {
 
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
+/**
+ * Generates the stable alert key for a given `auth_expired` incident so
+ * sticky notes, settings sidebar, and account banner stay 100% in sync.
+ */
+export function getAuthExpiredAlertKey(
+  sync: Pick<SyncSnapshot, "authExpiredAt" | "lastError">
+): string {
+  return `auth_expired:${sync.authExpiredAt || sync.lastError || "expired"}`;
+}
+
+/**
+ * Returns true when `sync` is in `auth_expired` state AND the user has dismissed
+ * this specific incident via "Don't remind".
+ */
+export function isAuthExpiredDismissed(
+  sync: SyncSnapshot | null | undefined
+): boolean {
+  if (sync?.status !== "auth_expired") return false;
+  const key = getAuthExpiredAlertKey(sync);
+  return Boolean(sync.dismissedAlertKey && sync.dismissedAlertKey === key);
+}
+
+/**
+ * Returns true when `sync` has an active (non-dismissed) `auth_expired` state.
+ */
+export function isAuthExpiredActive(
+  sync: SyncSnapshot | null | undefined
+): boolean {
+  if (sync?.status !== "auth_expired") return false;
+  return !isAuthExpiredDismissed(sync);
+}
+
+/**
+ * Computes whether the Settings sidebar "Account" nav item should display an
+ * attention dot. Respects dismissed `auth_expired` alerts so all surfaces stay in sync.
+ */
+export function shouldShowSettingsAccountDot(
+  sync: SyncSnapshot | null | undefined
+): boolean {
+  if (!sync) return false;
+  if (sync.conflicts && sync.conflicts.length > 0) return true;
+  if (sync.status === "auth_expired") {
+    return !isAuthExpiredDismissed(sync);
+  }
+  if (!sync.loggedIn) return false;
+  if (sync.status === "deletion_pending" || sync.deletionPending) {
+    const key = `deletion_pending:${sync.accountId || "acct"}:${sync.deletionScheduledAt || "pending"}`;
+    return sync.dismissedAlertKey !== key;
+  }
+  if (
+    sync.status === "expired_readonly" ||
+    (sync.subscription !== null && !sync.subscription.writable)
+  ) {
+    const periodEnd = sync.subscription?.currentPeriodEnd?.slice(0, 10) || "none";
+    const key = `expired_readonly:${sync.accountId || "acct"}:${periodEnd}`;
+    return sync.dismissedAlertKey !== key;
+  }
+  if (sync.status === "error") {
+    const errBucket = (sync.lastError || "unknown").trim().slice(0, 80);
+    const key = `error:${sync.accountId || "acct"}:${errBucket}`;
+    return sync.dismissedAlertKey !== key;
+  }
+  return false;
+}
+
+/**
+ * Determines whether the warm-orange new-user cloud guide dot should appear on
+ * the active sticky-note tab. Never shown when signed in, when an active
+ * auth-expired alert is present, or after the user has dismissed it.
+ */
+export function shouldShowWelcomeCloudGuide(
+  sync: SyncSnapshot | null | undefined,
+  welcomeCloudGuideDismissed: boolean
+): boolean {
+  if (!sync) return false;
+  if (sync.loggedIn) return false;
+  if (isAuthExpiredActive(sync)) return false;
+  return !welcomeCloudGuideDismissed;
+}
+
 function formatRelativeSyncTime(
   iso: string | null | undefined,
   t: TranslateFn,
@@ -49,7 +129,7 @@ export function evaluateStickySyncAlert(
   let candidate: StickySyncAlert | null = null;
 
   if (sync.status === "auth_expired") {
-    const key = `auth_expired:${sync.authExpiredAt || sync.lastError || "expired"}`;
+    const key = getAuthExpiredAlertKey(sync);
     candidate = {
       kind: "auth_expired",
       alertKey: key,
@@ -112,7 +192,7 @@ export function formatNormalSyncTooltip(
   t: TranslateFn,
   nowMs: number = Date.now()
 ): string | null {
-  if (!sync || !sync.loggedIn) return null;
+  if (!sync?.loggedIn) return null;
   if (sync.status === "syncing") {
     return t("note.syncTooltip.syncing");
   }

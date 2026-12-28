@@ -14,6 +14,8 @@ import {
   Pencil,
   Pin,
   Plus,
+  Settings,
+  Sparkles,
   SquarePlus,
   Trash2,
   X,
@@ -43,6 +45,7 @@ import type { NotePopupAction, NotePopupKind } from "../lib/bridge/notePopupBrid
 import {
   evaluateStickySyncAlert,
   formatNormalSyncTooltip,
+  shouldShowWelcomeCloudGuide,
 } from "../lib/syncAlert";
 import type { SyncSnapshot } from "../types/sync";
 import {
@@ -244,6 +247,10 @@ export function StickyNoteWindow({
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
   const [syncAlertOpen, setSyncAlertOpen] = useState(false);
   const [syncAlertPopoverLeft, setSyncAlertPopoverLeft] = useState(8);
+  const [welcomeCloudGuideDismissed, setWelcomeCloudGuideDismissed] =
+    useState(true);
+  const [welcomeGuideOpen, setWelcomeGuideOpen] = useState(false);
+  const [welcomeGuidePopoverLeft, setWelcomeGuidePopoverLeft] = useState(8);
   const [collapsedPopupKind, setCollapsedPopupKind] =
     useState<NotePopupKind | null>(null);
   const [overflowMode, setOverflowMode] = useState<OverflowOpenMode>("closed");
@@ -318,6 +325,15 @@ export function StickyNoteWindow({
     null
   );
   const syncAlertPopupHoveredRef = useRef(false);
+  const welcomeGuideDotRef = useRef<HTMLButtonElement | null>(null);
+  const welcomeGuidePopoverRef = useRef<HTMLDivElement | null>(null);
+  const welcomeGuideOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const welcomeGuideCloseTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const welcomeGuidePopupHoveredRef = useRef(false);
   const collapsedPopupKindRef = useRef<NotePopupKind | null>(null);
   collapsedPopupKindRef.current = collapsedPopupKind;
   // Captures an already-open focused popup kind on pointerdown so its blur-close
@@ -1796,6 +1812,9 @@ export function StickyNoteWindow({
           updatedByEvent = true;
           setShortcuts(snapshot.shortcuts);
           setNewNoteMode(snapshot.newNoteMode);
+          if (typeof snapshot.welcomeCloudGuideDismissed === "boolean") {
+            setWelcomeCloudGuideDismissed(snapshot.welcomeCloudGuideDismissed);
+          }
           if (snapshot.dockHideMode) {
             setDockHideMode(snapshot.dockHideMode);
           }
@@ -1831,6 +1850,9 @@ export function StickyNoteWindow({
       Promise.resolve(settingsBridge.getSettings()).then((snapshot) => {
         if (active && snapshot && !updatedByEvent) {
           setNewNoteMode(snapshot.newNoteMode);
+          if (typeof snapshot.welcomeCloudGuideDismissed === "boolean") {
+            setWelcomeCloudGuideDismissed(snapshot.welcomeCloudGuideDismissed);
+          }
           if (!initialShortcuts) {
             setShortcuts(snapshot.shortcuts);
           }
@@ -1884,6 +1906,12 @@ export function StickyNoteWindow({
     () => evaluateStickySyncAlert(syncSnapshot, t),
     [syncSnapshot, t]
   );
+  const showWelcomeGuide = useMemo(
+    () =>
+      !syncAlert &&
+      shouldShowWelcomeCloudGuide(syncSnapshot, welcomeCloudGuideDismissed),
+    [syncAlert, syncSnapshot, welcomeCloudGuideDismissed]
+  );
   const normalSyncTooltip = useMemo(
     () => (syncAlert ? null : formatNormalSyncTooltip(syncSnapshot, t)),
     [syncAlert, syncSnapshot, t]
@@ -1925,11 +1953,23 @@ export function StickyNoteWindow({
     }
   }, []);
 
+  const clearWelcomeGuideTimers = useCallback(() => {
+    if (welcomeGuideOpenTimerRef.current) {
+      clearTimeout(welcomeGuideOpenTimerRef.current);
+      welcomeGuideOpenTimerRef.current = null;
+    }
+    if (welcomeGuideCloseTimerRef.current) {
+      clearTimeout(welcomeGuideCloseTimerRef.current);
+      welcomeGuideCloseTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       clearSyncAlertTimers();
+      clearWelcomeGuideTimers();
     };
-  }, [clearSyncAlertTimers]);
+  }, [clearSyncAlertTimers, clearWelcomeGuideTimers]);
 
   useEffect(() => {
     if (!syncAlert) {
@@ -1941,6 +1981,37 @@ export function StickyNoteWindow({
       }
     }
   }, [clearSyncAlertTimers, syncAlert, updateCollapsedPopupKind]);
+
+  useEffect(() => {
+    if (!showWelcomeGuide) {
+      clearWelcomeGuideTimers();
+      setWelcomeGuideOpen(false);
+      if (collapsedPopupKindRef.current === "welcome-guide") {
+        updateCollapsedPopupKind(null);
+        fireAndForget(notePopupBridge.hide());
+      }
+    }
+  }, [clearWelcomeGuideTimers, showWelcomeGuide, updateCollapsedPopupKind]);
+
+  useEffect(() => {
+    if (!welcomeGuideOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (welcomeGuidePopoverRef.current &&
+          target &&
+          welcomeGuidePopoverRef.current.contains(target)) ||
+        (welcomeGuideDotRef.current &&
+          target &&
+          welcomeGuideDotRef.current.contains(target))
+      ) {
+        return;
+      }
+      setWelcomeGuideOpen(false);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    return () => window.removeEventListener("mousedown", onMouseDown);
+  }, [welcomeGuideOpen]);
 
   useEffect(() => {
     if (!syncAlertOpen) return;
@@ -2887,6 +2958,156 @@ export function StickyNoteWindow({
     [clearSyncAlertTimers, openSyncAlert, syncAlert, updateCollapsedPopupKind]
   );
 
+  const handleWelcomeGuideLogin = useCallback(() => {
+    clearWelcomeGuideTimers();
+    setWelcomeGuideOpen(false);
+    if (collapsedPopupKindRef.current === "welcome-guide") {
+      updateCollapsedPopupKind(null);
+      fireAndForget(notePopupBridge.hide());
+    }
+    fireAndForget(syncBridge.openSettingsSection("account"));
+  }, [clearWelcomeGuideTimers, updateCollapsedPopupKind]);
+
+  const handleWelcomeGuideDismiss = useCallback(() => {
+    clearWelcomeGuideTimers();
+    setWelcomeGuideOpen(false);
+    setWelcomeCloudGuideDismissed(true);
+    if (collapsedPopupKindRef.current === "welcome-guide") {
+      updateCollapsedPopupKind(null);
+      fireAndForget(notePopupBridge.hide());
+    }
+    fireAndForget(
+      settingsBridge.dismissWelcomeCloudGuide().then((snap) => {
+        if (typeof snap?.welcomeCloudGuideDismissed === "boolean") {
+          setWelcomeCloudGuideDismissed(snap.welcomeCloudGuideDismissed);
+        }
+      })
+    );
+  }, [clearWelcomeGuideTimers, updateCollapsedPopupKind]);
+
+  const openWelcomeGuide = useCallback(
+    (focus: boolean) => {
+      if (!showWelcomeGuide) return;
+      clearWelcomeGuideTimers();
+      if (collapsedRef.current && isTauriRuntime()) {
+        const dotEl = welcomeGuideDotRef.current;
+        if (!dotEl) return;
+        clearCollapsedOverflowCloseTimer();
+        hoverIntentRef.current?.cancel();
+        collapsedOverflowModeRef.current = "closed";
+        collapsedOverflowHoveredRef.current = false;
+        const rect = dotEl.getBoundingClientRect();
+        updateCollapsedPopupKind("welcome-guide");
+        fireAndForget(
+          notePopupBridge.show({
+            kind: "welcome-guide",
+            anchorX: rect.left,
+            anchorY: rect.top,
+            anchorWidth: rect.width,
+            anchorHeight: rect.height,
+            align: "start",
+            width: 268,
+            height: 118,
+            focus,
+            payload: {
+              color: note.meta.color,
+            },
+          })
+        );
+      } else {
+        const dotEl = welcomeGuideDotRef.current;
+        if (dotEl && typeof window !== "undefined") {
+          const rect = dotEl.getBoundingClientRect();
+          const maxLeft = Math.max(8, window.innerWidth - 272);
+          setWelcomeGuidePopoverLeft(
+            Math.round(Math.min(Math.max(8, rect.left - 4), maxLeft))
+          );
+        }
+        setWelcomeGuideOpen(true);
+      }
+    },
+    [
+      clearCollapsedOverflowCloseTimer,
+      clearWelcomeGuideTimers,
+      note.meta.color,
+      showWelcomeGuide,
+      updateCollapsedPopupKind,
+    ]
+  );
+
+  const scheduleWelcomeGuideClose = useCallback(() => {
+    clearWelcomeGuideTimers();
+    welcomeGuideCloseTimerRef.current = setTimeout(() => {
+      welcomeGuideCloseTimerRef.current = null;
+      if (collapsedRef.current && isTauriRuntime()) {
+        if (
+          !welcomeGuidePopupHoveredRef.current &&
+          collapsedPopupKindRef.current === "welcome-guide"
+        ) {
+          updateCollapsedPopupKind(null);
+          fireAndForget(notePopupBridge.hide());
+        }
+      } else {
+        setWelcomeGuideOpen(false);
+      }
+    }, 220);
+  }, [clearWelcomeGuideTimers, updateCollapsedPopupKind]);
+
+  const handleWelcomeGuideDotEnter = useCallback(() => {
+    if (!showWelcomeGuide) return;
+    clearWelcomeGuideTimers();
+    welcomeGuideOpenTimerRef.current = setTimeout(() => {
+      welcomeGuideOpenTimerRef.current = null;
+      openWelcomeGuide(false);
+    }, 160);
+  }, [clearWelcomeGuideTimers, openWelcomeGuide, showWelcomeGuide]);
+
+  const handleWelcomeGuideDotLeave = useCallback(() => {
+    if (welcomeGuideOpenTimerRef.current) {
+      clearTimeout(welcomeGuideOpenTimerRef.current);
+      welcomeGuideOpenTimerRef.current = null;
+    }
+    scheduleWelcomeGuideClose();
+  }, [scheduleWelcomeGuideClose]);
+
+  const handleWelcomeGuideDotClick = useCallback(
+    (e: ReactMouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      const suppressed = suppressPopupReopenKindRef.current;
+      suppressPopupReopenKindRef.current = null;
+      if (!showWelcomeGuide) return;
+      clearWelcomeGuideTimers();
+      if (collapsedRef.current && isTauriRuntime()) {
+        if (
+          suppressed === "welcome-guide" ||
+          collapsedPopupKindRef.current === "welcome-guide"
+        ) {
+          updateCollapsedPopupKind(null);
+          fireAndForget(notePopupBridge.hide());
+        } else {
+          openWelcomeGuide(true);
+        }
+      } else {
+        setWelcomeGuideOpen((v) => {
+          if (!v && welcomeGuideDotRef.current && typeof window !== "undefined") {
+            const rect = welcomeGuideDotRef.current.getBoundingClientRect();
+            const maxLeft = Math.max(8, window.innerWidth - 272);
+            setWelcomeGuidePopoverLeft(
+              Math.round(Math.min(Math.max(8, rect.left - 4), maxLeft))
+            );
+          }
+          return !v;
+        });
+      }
+    },
+    [
+      clearWelcomeGuideTimers,
+      openWelcomeGuide,
+      showWelcomeGuide,
+      updateCollapsedPopupKind,
+    ]
+  );
+
   popupActionHandlersRef.current = (action: NotePopupAction) => {
     switch (action.type) {
       case "change-color":
@@ -2913,6 +3134,11 @@ export function StickyNoteWindow({
         setMenuOpen(false);
         resetDeleteConfirm();
         fireAndForget(cheatsheetBridge.openWindow());
+        break;
+      case "open-settings":
+        setMenuOpen(false);
+        resetDeleteConfirm();
+        fireAndForget(settingsBridge.openWindow());
         break;
       case "delete-note": {
         deletingRef.current = true;
@@ -2943,6 +3169,12 @@ export function StickyNoteWindow({
       case "sync-alert-dismiss":
         handleSyncAlertDismiss(action.alertKey);
         break;
+      case "welcome-guide-login":
+        handleWelcomeGuideLogin();
+        break;
+      case "welcome-guide-dismiss":
+        handleWelcomeGuideDismiss();
+        break;
       case "popup-hover-enter":
         if (collapsedPopupKindRef.current === "overflow-tabs") {
           collapsedOverflowHoveredRef.current = true;
@@ -2950,6 +3182,9 @@ export function StickyNoteWindow({
         } else if (collapsedPopupKindRef.current === "sync-alert") {
           syncAlertPopupHoveredRef.current = true;
           clearSyncAlertTimers();
+        } else if (collapsedPopupKindRef.current === "welcome-guide") {
+          welcomeGuidePopupHoveredRef.current = true;
+          clearWelcomeGuideTimers();
         }
         break;
       case "popup-hover-leave":
@@ -2959,6 +3194,9 @@ export function StickyNoteWindow({
         } else if (collapsedPopupKindRef.current === "sync-alert") {
           syncAlertPopupHoveredRef.current = false;
           scheduleSyncAlertClose();
+        } else if (collapsedPopupKindRef.current === "welcome-guide") {
+          welcomeGuidePopupHoveredRef.current = false;
+          scheduleWelcomeGuideClose();
         }
         break;
     }
@@ -2967,6 +3205,9 @@ export function StickyNoteWindow({
   const redAlertDotRing = theme.isDark
     ? "0 0 0 1.5px rgba(38, 40, 44, 0.88), 0 0 0 2.5px rgba(239, 68, 68, 0.34)"
     : "0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 0 0 2.5px rgba(239, 68, 68, 0.25)";
+  const warmGuideDotRing = theme.isDark
+    ? "0 0 0 1.5px rgba(38, 40, 44, 0.85), 0 0 0 3px rgba(232, 132, 78, 0.30)"
+    : "0 0 0 1.5px rgba(255, 255, 255, 0.88), 0 0 0 3px rgba(232, 132, 78, 0.24)";
 
   const headerStyle: CSSProperties = {
     backgroundColor: mergePreview?.active
@@ -3000,6 +3241,10 @@ export function StickyNoteWindow({
       <style>{`@keyframes daynote-title-error-in {
         0% { opacity: 0; transform: translateY(-4px); }
         100% { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes daynote-guide-pulse {
+        0%, 100% { transform: scale(1); opacity: 0.92; }
+        50% { transform: scale(1.12); opacity: 1; }
       }`}</style>
 
       {/* Frameless drag header (double-click blank area to collapse/expand) */}
@@ -3103,13 +3348,42 @@ export function StickyNoteWindow({
                         onMouseEnter={handleSyncAlertDotEnter}
                         onMouseLeave={handleSyncAlertDotLeave}
                         onClick={handleSyncAlertDotClick}
-                        className="grid h-4 w-4 -mx-1 shrink-0 place-items-center rounded-full transition hover:scale-110"
+                        className="grid h-4 w-4 shrink-0 place-items-center rounded-full transition hover:scale-110"
                       >
                         <span
                           className="h-2 w-2 rounded-full"
                           style={{
                             backgroundColor: "#EF4444",
                             boxShadow: redAlertDotRing,
+                          }}
+                        />
+                      </button>
+                    ) : isActive && showWelcomeGuide ? (
+                      <button
+                        ref={welcomeGuideDotRef}
+                        type="button"
+                        aria-label={t("note.welcomeGuide.aria")}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          suppressPopupReopenKindRef.current =
+                            collapsedRef.current &&
+                            isTauriRuntime() &&
+                            collapsedPopupKindRef.current === "welcome-guide"
+                              ? "welcome-guide"
+                              : null;
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onMouseEnter={handleWelcomeGuideDotEnter}
+                        onMouseLeave={handleWelcomeGuideDotLeave}
+                        onClick={handleWelcomeGuideDotClick}
+                        className="grid h-4 w-4 shrink-0 place-items-center rounded-full transition hover:scale-110"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{
+                            backgroundColor: "#E8844E",
+                            boxShadow: warmGuideDotRing,
+                            animation: "daynote-guide-pulse 2.8s ease-in-out infinite",
                           }}
                         />
                       </button>
@@ -3352,6 +3626,38 @@ export function StickyNoteWindow({
               </button>
             )}
 
+            {!isMultiTab && !syncAlert && showWelcomeGuide && (
+              <button
+                ref={welcomeGuideDotRef}
+                type="button"
+                aria-label={t("note.welcomeGuide.aria")}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  suppressPopupReopenKindRef.current =
+                    collapsedRef.current &&
+                    isTauriRuntime() &&
+                    collapsedPopupKindRef.current === "welcome-guide"
+                      ? "welcome-guide"
+                      : null;
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onMouseEnter={handleWelcomeGuideDotEnter}
+                onMouseLeave={handleWelcomeGuideDotLeave}
+                onClick={handleWelcomeGuideDotClick}
+                className="grid h-5 w-5 shrink-0 place-items-center rounded-full transition hover:scale-110"
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{
+                    backgroundColor: "#E8844E",
+                    boxShadow: warmGuideDotRing,
+                    animation: "daynote-guide-pulse 2.8s ease-in-out infinite",
+                  }}
+                />
+              </button>
+            )}
+
             {editingTitle ? (
               <input
                 ref={titleInputRef}
@@ -3528,6 +3834,7 @@ export function StickyNoteWindow({
                 collapsedOverflowModeRef.current = "closed";
                 collapsedOverflowHoveredRef.current = false;
                 setSyncAlertOpen(false);
+                setWelcomeGuideOpen(false);
                 if (collapsed && isTauriRuntime()) {
                   if (
                     suppressed === "more-menu" ||
@@ -3539,7 +3846,7 @@ export function StickyNoteWindow({
                     const btnEl = moreButtonRef.current;
                     if (btnEl) {
                       const rect = btnEl.getBoundingClientRect();
-                      const estHeight = isMultiTab ? 282 : 226;
+                      const estHeight = isMultiTab ? 314 : 258;
                       updateCollapsedPopupKind("more-menu");
                       fireAndForget(
                         notePopupBridge.show({
@@ -3747,6 +4054,21 @@ export function StickyNoteWindow({
                     {formatShortcutLabel("CmdOrCtrl+Slash") || "Ctrl+/"}
                   </kbd>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    resetDeleteConfirm();
+                    fireAndForget(settingsBridge.openWindow());
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
+                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
+                  }`}
+                  style={{ color: theme.text }}
+                >
+                  <Settings className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{t("note.openSettings")}</span>
+                </button>
                 <div
                   className="my-1 h-px"
                   style={{ backgroundColor: theme.border }}
@@ -3831,6 +4153,68 @@ export function StickyNoteWindow({
                 style={{ color: theme.muted }}
               >
                 {t("note.syncAlert.dismiss")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Interactive welcome cloud guide popover (expanded state; collapsed state uses external note-popup window) */}
+        {welcomeGuideOpen && showWelcomeGuide && !collapsed && (
+          <div
+            ref={welcomeGuidePopoverRef}
+            onMouseEnter={clearWelcomeGuideTimers}
+            onMouseLeave={scheduleWelcomeGuideClose}
+            onMouseDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="dn-popover-in absolute top-10 z-40 w-[264px] max-w-[calc(100vw-16px)] rounded-xl p-2.5 shadow-xl"
+            style={{
+              left: `${welcomeGuidePopoverLeft}px`,
+              backgroundColor: theme.bg,
+              border: `1px solid ${theme.border}`,
+              color: theme.text,
+            }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-start gap-1.5">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E8844E]" />
+                <div className="min-w-0">
+                  <div className="text-[12px] font-semibold leading-tight">
+                    {t("note.welcomeGuide.title")}
+                  </div>
+                  <p
+                    className="mt-1 line-clamp-3 text-[11px] leading-snug"
+                    style={{ color: theme.muted }}
+                  >
+                    {t("note.welcomeGuide.desc")}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                title={t("note.welcomeGuide.dismiss")}
+                aria-label={t("note.welcomeGuide.dismiss")}
+                onClick={handleWelcomeGuideDismiss}
+                className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
+                style={{ color: theme.muted }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={handleWelcomeGuideLogin}
+                className="inline-flex h-6 items-center justify-center rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
+              >
+                {t("note.welcomeGuide.action")}
+              </button>
+              <button
+                type="button"
+                onClick={handleWelcomeGuideDismiss}
+                className={`inline-flex h-6 items-center justify-center rounded-md px-2 text-[11px] font-medium transition ${btnHoverClass}`}
+                style={{ color: theme.muted }}
+              >
+                {t("note.welcomeGuide.dismiss")}
               </button>
             </div>
           </div>
