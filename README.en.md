@@ -40,7 +40,7 @@
 ### 1. Floating Multi-Window & Dynamic Tabs
 - Every note is a frameless floating window with free dragging, resizing, **always-on-top** pinning, and remembered position; new notes automatically place themselves in open desktop space with title focus.
 - **Multi-Tab Windows**: Drag any note onto another window's top bar to merge them into tabs, or click `+` to open a new tab in place. Top tabs dynamically allocate width based on window size, tucking overflow notes into a `+N` popover menu with drag-to-reorder and drag-out splitting.
-- The filename stays visible in the header—**double-click the title (or press `F2`) to rename inline**. Switch between **6 gentle color themes** (Cream, Blush, Mint, Sky, Lavender, and dark Graphite) or delete via the `...` menu, and hide any note with `×`.
+- The filename stays visible in the header—**double-click the title (or press `F2`) to rename inline**. Switch between **6 gentle color themes** (Cream, Blush, Mint, Sky, Lavender, and dark Graphite), open **Settings**, or delete via the `...` menu, and hide any note with `×`.
 - **Double-click empty header space or click the collapse button** to roll a note up into a slim title bar.
 
 ### 2. Dual-Mode Edge Docking & Temporary Lock
@@ -60,15 +60,16 @@
 - Each note maps directly to a standard `.md` file with custom filenames and YAML Frontmatter; window coordinates, colors, tab groups, and hidden states live separately in `.daynote/meta.json`.
 - Renaming `.md` files in File Explorer or Obsidian automatically keeps their window style and placement in sync.
 - Point DayNote to any local folder (such as an Obsidian vault, OneDrive, or local sync folder) in Settings, with options to migrate existing notes or open the target folder directly.
-- **Standalone Markdown Document Window**: Double-click any `.md` / `.markdown` file to open it in a lightweight standalone window with Edit/Read mode switching, in-document find & replace (`Ctrl + F` / `Ctrl + H`), and external change notifications. Standalone documents stay separate from desktop sticky notes and are excluded from cloud sync; you can set DayNote as the default `.md` handler under *Settings → General*.
+- **Standalone Markdown Document Window**: Double-click any `.md` / `.markdown` file to open it in a lightweight standalone window with a collapsible TOC sidebar, Edit/Read mode switching, quick font zoom, draggable find & replace bar (`Ctrl + F` / `Ctrl + H`), remembered scroll position, and external change notifications. Standalone documents stay separate from desktop sticky notes and are excluded from cloud sync; you can set DayNote as the default `.md` handler with a dedicated `.md` file icon under *Settings → General*.
 - **Unreferenced Image Cleanup**: Scan your notes folder under *Settings → General* to clean up unused images in `assets/` in one click—removed files go to the system Recycle Bin and can be restored anytime.
 
-### 5. Optional DayNote Cloud: Sync, Web PWA & AI MCP
-- **Incremental Cloud Sync**: Sign in via secure system-browser PKCE authorization under *Settings → Account* to sync top-level `.md` notes and referenced images (automatic WebP compression & deduplication), with offline conflict-copy protection and third-party cloud drive folder preflight warnings.
+### 5. Optional DayNote Cloud: Sync, In-App Upgrade & AI MCP
+- **Incremental Cloud Sync**: Sign in via secure system-browser PKCE authorization under *Settings → Account* to sync top-level `.md` notes and 1 GB cloud image storage (automatic WebP compression & deduplication, with a 7-day Pro trial for new accounts), complete with local avatar caching, offline conflict-copy protection, and third-party cloud drive folder preflight warnings.
+- **In-App Pro Billing**: View live plans, quotas, and upgrade right inside *Settings → Account*—China Mainland supports in-app Alipay QR checkout with automatic activation, Global supports Creem checkout with automatic focus refresh, and both regions support redemption codes.
 - **Dual-Region Web / PWA Workspace**: Read and edit the same notes from any desktop or mobile browser, or install as a standalone PWA:
   - Global Edition: [https://note-global.daybreaker.cn](https://note-global.daybreaker.cn) (email, Google / GitHub sign-in & USD billing)
   - China Mainland Edition: [https://note.daybreaker.cn](https://note.daybreaker.cn) (email OTP sign-in & Alipay CNY billing)
-- **Personal Cloud AI MCP (OAuth 2.1)**: Enable the Cloud MCP gateway under *Settings → MCP* to connect your notes securely to **Claude, Cursor, Gemini, ChatGPT**, and other MCP clients, with per-note AI visibility toggles right on your desktop.
+- **Personal Cloud AI MCP (OAuth 2.1)**: Enable the Cloud MCP gateway under *Settings → MCP* to connect your notes securely to **WorkBuddy, ChatGPT, Gemini, Claude, Cursor**, and other MCP clients, with per-note AI visibility toggles right on your desktop.
 
 <p align="center">
   <img src="docs/screenshots/cloud-web-workbench.png" alt="DayNote Cloud Web and PWA warm-paper workbench" width="100%" />
@@ -77,8 +78,8 @@
 ### 6. Full English & Chinese UI, Tray Hub & Built-in Updates
 - **Bilingual Interface (`English / 中文`)**: Follows your system language by default and can be switched anytime in *Settings → General*.
 - **Warm-Paper Tray Control Center**: Right-click the system tray icon to create, show, or hide notes and browse all desktop, docked, and hidden notes with hover preview cards.
-- **Structured Settings**: Clean sidebar navigation for **Account**, **MCP**, **General** (notes folder & image cleanup, default Markdown handler, launch at startup, language), **Notes & Tabs** (default color, `+` button behavior, dynamic tabs), **Edge Dock**, **Shortcuts**, and **About**.
-- **Built-in Updater**: Silently checks for new releases and downloads/installs updates in-app with one click.
+- **Structured Settings**: Clean sidebar navigation for **Account**, **MCP**, **General** (notes folder & image cleanup, default Markdown handler, launch at startup, language), **Notes & Tabs** (default color, `+` button behavior, dynamic tabs), **Edge Dock**, **Shortcuts**, and **About** (live update status, auto-check and background download toggles).
+- **Smart In-App Updater**: Silently polls every 6 hours, nudges at most once per version on startup, sleep wake, or network recovery, supports background downloading with one-click restart when ready, version skipping, and automatic locale matching for bilingual release notes.
 
 ---
 
@@ -105,8 +106,8 @@ scoop install daynote/daynote
 
 ### Updating DayNote
 
-- **Automatic Notifications**: DayNote checks for updates in the background and shows a lightweight update card when a new version is ready.
-- **Manual Check**: Right-click the **DayNote tray icon** → choose **Check for Updates** to view release notes and click **Update & Restart**.
+- **Automatic Checks & Background Download**: DayNote silently checks for updates every 6 hours and surfaces a lightweight update card at most once per version on startup, sleep wake, or network recovery. You can toggle **Automatically check for updates** and **Download updates in background** anytime under *Settings → About*.
+- **Manual Check & Two-Stage Install**: Right-click the **DayNote tray icon** → choose **Check for Updates** (or view live status in *Settings → About*), click **Download Update** (you can close the window while it continues in the background), and click **Restart & Install** once ready—or choose **Skip This Version**.
 
 ---
 
@@ -135,7 +136,7 @@ scoop install daynote/daynote
 
 - **Default Windows Folder**: `%APPDATA%\com.daybreaker.daynote\notes\` (pasted images in `assets/`, window metadata in `.daynote/meta.json`).
 - **Custom Folder**: Pick any folder in *Settings → General → Notes folder*, or set the `DAYNOTE_DIR` environment variable.
-- **Privacy Commitment**: No cloud sync or account requests and zero telemetry when signed out. If you opt in to DayNote Cloud sync, synced data is governed by the DayNote Cloud Privacy Policy. See [PRIVACY.md](PRIVACY.md) for details.
+- **Privacy Commitment**: No cloud sync or account requests and zero telemetry when signed out. If you opt in to DayNote Cloud sync, synced data and sanitized sync latency diagnostics are governed by the DayNote Cloud Privacy Policy. See [PRIVACY.md](PRIVACY.md) for details.
 
 ---
 

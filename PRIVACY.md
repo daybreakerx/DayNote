@@ -1,6 +1,6 @@
 # 隐私策略 / Privacy Policy
 
-**生效日期 / Effective Date:** 2026-12-23
+**生效日期 / Effective Date:** 2026-12-28
 **应用名称 / Application:** DayNote（桌面便签）
 **开发者 / Developer:** Daybreaker (`https://github.com/daybreakerx/DayNote`)
 
@@ -24,7 +24,8 @@
 ### 3. 可选 DayNote Cloud 云同步与 AI MCP
 - **主动开启才启用**：云同步、Web/PWA 工作台与个人云端 MCP 均为**可选能力**，仅在您在「设置 → 账号」中主动选择服务区并完成登录后才会启用。
 - **隐私政策适用范围**：主动开启 DayNote Cloud 同步后，您同步至云端的便签正文、引用图片（经 WebP 转换去重）、账号信息及 MCP 接入数据将受 **DayNote Cloud 隐私政策**保护（可在对应服务区网页端查阅：中国大陆版 [https://note.daybreaker.cn](https://note.daybreaker.cn) / 国际版 [https://note-global.daybreaker.cn](https://note-global.daybreaker.cn)）。
-- **本地凭据与控制权**：登录会话凭据安全保存在本机操作系统凭据管理器（OS Keyring）中，不会以明文写入便签目录；您可随时在「设置 → 账号」暂停同步或退出登录，或前往网页端导出全部数据与注销账号。退出后云端传输立即停止，本地所有 `.md` 文件完整保留。
+- **本地凭据与控制权**：登录会话凭据安全保存在本机操作系统凭据管理器（OS Keyring）中，不会以明文写入便签目录；头像缓存保存在本地应用配置目录中并在退出登录时清理。您可随时在「设置 → 账号」暂停同步或退出登录，或前往网页端导出全部数据与注销账号。退出后云端传输立即停止，本地所有 `.md` 文件完整保留。
+- **同步性能诊断（仅开启云同步时）**：在您已登录且开启云同步期间，客户端会低频汇总上报纯数值同步耗时指标（总耗时、拉取/推送/图片阶段耗时、操作数量、平台与版本号及脱敏错误类型）至 DayNote Cloud，用于监测同步延迟与优化网络体验；上报数据**不包含任何便签标题、正文内容、文件名或本地路径**。未登录或暂停同步时不采集也不发送。
 
 ### 4. 其他明确场景的网络请求
 除您主动开启的 DayNote Cloud 同步外，DayNote 仅在以下明确场景发起网络请求：
@@ -60,7 +61,8 @@ Thank you for using **DayNote**. We respect your privacy and follow a local-firs
 ### 3. Optional DayNote Cloud Sync & AI MCP
 - **Strictly Opt-In**: Cloud sync, the Web/PWA workspace, and personal Cloud MCP are completely optional and remain inactive until you explicitly choose a service region and sign in under *Settings → Account*.
 - **Governing Privacy Policy**: Once you opt in to DayNote Cloud sync, synced note content, referenced images (compressed and deduplicated as WebP), account data, and MCP access are governed by the **DayNote Cloud Privacy Policy**, available on your chosen regional portal ([https://note-global.daybreaker.cn](https://note-global.daybreaker.cn) for Global / [https://note.daybreaker.cn](https://note.daybreaker.cn) for China Mainland).
-- **Credentials & Control**: Session credentials are stored securely in your operating system's credential manager (OS Keyring), never as plaintext in your notes folder. You can pause sync or sign out at any time, or export all data and delete your account from the web portal. Signing out immediately stops cloud requests while leaving all local `.md` files intact.
+- **Credentials & Control**: Session credentials are stored securely in your operating system's credential manager (OS Keyring), never as plaintext in your notes folder; cached avatars are stored in the local app config directory and cleared on sign-out. You can pause sync or sign out at any time, or export all data and delete your account from the web portal. Signing out immediately stops cloud requests while leaving all local `.md` files intact.
+- **Sync Performance Diagnostics (Only When Cloud Sync Is Active)**: While signed in with cloud sync enabled, the app periodically submits sanitized numeric sync timing metrics (total duration, pull/push/asset stage timings, operation counts, OS platform, app version, and bucketed error codes) to DayNote Cloud to monitor latency and reliability. These metrics **never include note titles, content, filenames, or local paths**, and are never collected or sent when signed out or paused.
 
 ### 4. Other Explicit Network Activity
 Outside of opt-in DayNote Cloud sync, DayNote initiates network requests only in these limited cases:

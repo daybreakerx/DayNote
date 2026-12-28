@@ -15,7 +15,7 @@ DayNote/
 │   ├── nsis/                  # NSIS 中文安装向导品牌配图与钩子脚本
 │   └── src/
 │       ├── platform/          # windows.rs / macos.rs / linux.rs 按平台隔离窗口行为、MSIX 识别与系统入口
-│       ├── sync/              # 可选云同步客户端（PKCE 登录、OS Keyring 凭据、增量 pull/push、SSE 监听、WebP 资产同步）
+│       ├── sync/              # 可选云同步客户端（PKCE 登录、OS Keyring 凭据、增量 pull/push、SSE 监听、WebP 资产同步、头像本地缓存、桌面付费目录/结账与同步耗时埋点）
 │       ├── document.rs        # 单文件 Markdown 独立文档窗口管理、外部变更监听与文件关联打开
 │       ├── dock.rs            # 屏幕边缘吸附贴边隐藏、双模式外观与多窗错位排布
 │       ├── cheatsheet.rs      # 浮动语法与快捷键速查窗口
@@ -25,9 +25,9 @@ DayNote/
 │       ├── settings.rs        # 设置持久化、数据目录切换、开机自启与动态全局快捷键冲突检测
 │       ├── tray.rs            # 自定义无边框托盘弹出面板与隐藏便签快速恢复
 │       ├── watcher.rs         # 数据目录实时监听与外部重命名同步
-│       └── updater.rs         # tauri-plugin-updater 状态机、30s 超时防重入检查、独立更新浮窗与进度事件
+│       └── updater.rs         # tauri-plugin-updater 状态机（6h 后台巡检、休眠唤醒与断网恢复单版本一次提醒、后台下载 ReadyToInstall、跳过版本与失败重试）
 ├── src/                       # React 19 + TypeScript + Tailwind + CodeMirror 6 (Obsidian Live Preview)
-│   ├── components/            # StickyNoteWindow / MarkdownEditor / DocumentWindow / DocumentFindBar / SettingsWindow / AccountSettingsPanel / McpSettingsPanel / MarkdownFileAssocCard / UnreferencedAssetsPanel / TrayMenuWindow / TrayPreviewWindow / NotePopupWindow / CheatSheetWindow / UpdaterWindow / AppIcon / Tooltip
+│   ├── components/            # StickyNoteWindow / MarkdownEditor / DocumentWindow / DocumentFindBar / SettingsWindow / AccountSettingsPanel / DesktopBillingSection / DesktopNowPayModal / McpSettingsPanel / MarkdownFileAssocCard / UnreferencedAssetsPanel / TrayMenuWindow / TrayPreviewWindow / NotePopupWindow / CheatSheetWindow / UpdaterWindow / AppIcon / Tooltip
 │   ├── lib/bridge/            # Tauri IPC 抽象层（noteBridge / settingsBridge / syncBridge / trayBridge / updaterBridge，含浏览器 Mock 降级）
 │   └── editor/                # CodeMirror 6 实时预览（含 YAML Frontmatter 属性卡片、Obsidian 双链与内联图片预览）
 ├── packaging/
