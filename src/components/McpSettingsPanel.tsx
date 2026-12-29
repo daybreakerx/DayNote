@@ -93,7 +93,6 @@ export function McpSettingsPanel({
     const base = sync.cloudOrigin.replace(/\/+$/, "");
     setEndpoints({
       standard: `${base}/mcp`,
-      gemini: `${base}/mcp/gemini`,
     });
     void syncBridge
       .getMcpOverview()
