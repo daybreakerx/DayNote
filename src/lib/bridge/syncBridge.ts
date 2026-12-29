@@ -720,7 +720,6 @@ export const syncBridge = {
       mcpEnabled: mockSyncState.mcpEnabled,
       endpoints: {
         standard: `${origin}/mcp`,
-        gemini: `${origin}/mcp/gemini`,
       },
     };
   },

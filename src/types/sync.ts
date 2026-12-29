@@ -97,7 +97,6 @@ export interface SyncSnapshot {
 
 export interface McpEndpoints {
   standard: string;
-  gemini: string;
 }
 
 export interface McpOverviewResponse {

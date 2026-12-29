@@ -132,7 +132,6 @@ pub struct SyncSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct McpEndpoints {
     pub standard: String,
-    pub gemini: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1925,7 +1924,6 @@ impl SyncManager {
                 mcp_enabled,
                 endpoints: McpEndpoints {
                     standard: format!("{}/mcp", origin.trim_end_matches('/')),
-                    gemini: format!("{}/mcp/gemini", origin.trim_end_matches('/')),
                 },
             });
         }
