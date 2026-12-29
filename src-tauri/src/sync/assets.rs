@@ -34,6 +34,11 @@ fn is_retryable_http_status(status: u16) -> bool {
     status == 429 || (500..=599).contains(&status)
 }
 
+fn is_retryable_asset_api_error(status: u16, body: &str) -> bool {
+    is_retryable_http_status(status)
+        || (status == 409 && body.contains("ASSET_GC_IN_PROGRESS"))
+}
+
 /// R2 / object-storage signed URLs may return 403 when a presigned URL expires;
 /// retrying re-fetches a fresh signed URL from the API server.
 fn is_retryable_signed_storage_status(status: u16) -> bool {
@@ -60,6 +65,11 @@ struct PresignUploadResponse {
     exists: bool,
     upload_id: Option<String>,
     upload_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StagingPutResponse {
+    receipt: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -417,6 +427,7 @@ async fn upload_single_asset_with_backoff(
     let presign_url = format!("{}/v1/assets/presign-upload", origin.trim_end_matches('/'));
     let mut pending_upload: Option<(String, String)> = None;
     let mut confirmed_upload_id: Option<String> = None;
+    let mut upload_receipt: Option<serde_json::Value> = None;
 
     for attempt in 0..ASSET_MAX_ATTEMPTS {
         if pending_upload.is_none() {
@@ -453,7 +464,7 @@ async fn upload_single_asset_with_backoff(
             }
             if !status.is_success() {
                 let text = presign_resp.text().await.unwrap_or_default();
-                if is_retryable_http_status(code) {
+                if is_retryable_asset_api_error(code, &text) {
                     if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                         tokio::time::sleep(delay).await;
                         continue;
@@ -520,6 +531,11 @@ async fn upload_single_asset_with_backoff(
         let put_status = put_resp.status();
         let put_code = put_status.as_u16();
         if put_status.is_success() {
+            let put_body = put_resp.text().await.unwrap_or_default();
+            upload_receipt = serde_json::from_str::<StagingPutResponse>(&put_body)
+                .ok()
+                .and_then(|parsed| parsed.receipt)
+                .filter(|v| v.is_object());
             confirmed_upload_id = Some(upload_id.clone());
             break;
         }
@@ -549,12 +565,11 @@ async fn upload_single_asset_with_backoff(
         origin.trim_end_matches('/')
     );
     for attempt in 0..ASSET_MAX_ATTEMPTS {
-        let confirm_resp = match client
-            .post(&confirm_url)
-            .bearer_auth(access_token)
-            .send()
-            .await
-        {
+        let mut confirm_req = client.post(&confirm_url).bearer_auth(access_token);
+        if let Some(receipt) = upload_receipt.as_ref() {
+            confirm_req = confirm_req.json(&serde_json::json!({ "receipt": receipt }));
+        }
+        let confirm_resp = match confirm_req.send().await {
             Ok(resp) => resp,
             Err(e) => {
                 if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
@@ -578,7 +593,7 @@ async fn upload_single_asset_with_backoff(
             return Ok(());
         }
         let text = confirm_resp.text().await.unwrap_or_default();
-        if is_retryable_http_status(code) {
+        if is_retryable_asset_api_error(code, &text) {
             if let Some(delay) = retry_backoff_for_attempt_in(attempt, backoff) {
                 tokio::time::sleep(delay).await;
                 continue;
@@ -831,6 +846,87 @@ mod tests {
         assert!(reqs[2].starts_with("POST /v1/assets/presign-upload "));
         assert!(reqs[3].starts_with("PUT /put/2 "));
         assert!(reqs[4].starts_with("POST /v1/assets/up2/confirm "));
+    }
+
+    #[tokio::test]
+    async fn upload_forwards_edge_receipt_and_retries_gc_in_progress_409() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_clone = std::sync::Arc::clone(&captured);
+        let origin_for_srv = origin.clone();
+
+        let server = tokio::spawn(async move {
+            let responses = vec![
+                (
+                    "409 Conflict",
+                    r#"{"error":{"code":"ASSET_GC_IN_PROGRESS"}}"#.to_string(),
+                ),
+                (
+                    "200 OK",
+                    format!(
+                        r#"{{"exists":false,"uploadId":"up-rcpt","uploadUrl":"{origin_for_srv}/put/rcpt"}}"#
+                    ),
+                ),
+                (
+                    "200 OK",
+                    r#"{"ok":true,"key":"staging/u/up-rcpt","sizeBytes":3,"receipt":{"v":1,"uploadId":"up-rcpt","sig":"abc"}}"#
+                        .to_string(),
+                ),
+                (
+                    "409 Conflict",
+                    r#"{"error":{"code":"ASSET_GC_IN_PROGRESS"}}"#.to_string(),
+                ),
+                (
+                    "200 OK",
+                    r#"{"asset":{"id":"up-rcpt","status":"ready"}}"#.to_string(),
+                ),
+            ];
+            for (status_line, body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                captured_clone
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fast_backoff = [Duration::from_millis(1), Duration::from_millis(1)];
+        upload_single_asset_with_backoff(
+            &client,
+            &origin,
+            "tok",
+            "deadbeef",
+            Some("a.png"),
+            "image/png",
+            b"img",
+            &fast_backoff,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 5);
+        assert!(reqs[0].starts_with("POST /v1/assets/presign-upload "));
+        assert!(reqs[1].starts_with("POST /v1/assets/presign-upload "));
+        assert!(reqs[2].starts_with("PUT /put/rcpt "));
+        assert!(reqs[3].starts_with("POST /v1/assets/up-rcpt/confirm "));
+        assert!(reqs[3].contains(r#""receipt":{"sig":"abc","uploadId":"up-rcpt","v":1}"#));
+        assert!(reqs[4].starts_with("POST /v1/assets/up-rcpt/confirm "));
+        assert!(reqs[4].contains(r#""receipt":{"sig":"abc","uploadId":"up-rcpt","v":1}"#));
     }
 
     #[test]
