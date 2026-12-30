@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
 import { startCdpScreencastRecorder } from "./cdp-recorder";
-import { launchIsolatedDayNote, resolveDayNoteDebugBinary } from "./tauri-harness";
+import { launchIsolatedDayNote, resolveDayNoteDebugBinary, type DayNoteSession } from "./tauri-harness";
 
 const STAGING_CN_ORIGIN = (
   process.env.DAYNOTE_CLOUD_CN_URL || "https://note-test.daybreaker.cn"
@@ -11,7 +11,28 @@ const STAGING_CN_ORIGIN = (
 interface ProvisionedAccount {
   userId: string;
   email: string;
-  password?: string;
+}
+
+interface ProvisionPayload {
+  account?: { id?: string; email?: string };
+  user?: { id?: string; email?: string };
+  userId?: string;
+  id?: string;
+  email?: string;
+}
+
+export function parseProvisionedAccount(
+  data: ProvisionPayload,
+  fallbackEmail: string
+): ProvisionedAccount {
+  const userId = data.account?.id || data.user?.id || data.userId || data.id;
+  if (!userId) {
+    throw new Error(`Unexpected test-lab provision payload: ${JSON.stringify(data)}`);
+  }
+  return {
+    userId,
+    email: data.account?.email || data.user?.email || data.email || fallbackEmail,
+  };
 }
 
 async function provisionTestAccount(
@@ -28,23 +49,14 @@ async function provisionTestAccount(
     body: JSON.stringify({
       email,
       displayName: `QA Desktop ${runId}`,
-      subscription: { planCode: "pro_monthly", status: "active" },
+      preset: "pro_monthly",
     }),
   });
   if (!resp.ok) {
     throw new Error(`Failed to provision test account (${resp.status}): ${await resp.text()}`);
   }
-  const data = (await resp.json()) as {
-    user?: { id?: string; email?: string };
-    userId?: string;
-    id?: string;
-    email?: string;
-  };
-  const userId = data.user?.id || data.userId || data.id;
-  if (!userId) {
-    throw new Error(`Unexpected test-lab provision payload: ${JSON.stringify(data)}`);
-  }
-  return { userId, email: data.user?.email || data.email || email };
+  const data = (await resp.json()) as ProvisionPayload;
+  return parseProvisionedAccount(data, email);
 }
 
 async function impersonateAccount(
@@ -70,12 +82,14 @@ async function impersonateAccount(
 }
 
 async function deleteTestAccount(secret: string, userId: string): Promise<void> {
-  // Always hard-delete ONLY the per-run test account; NEVER call /wipe!
-  await fetch(`${STAGING_CN_ORIGIN}/v1/test-lab/accounts/${userId}`, {
-    method: "DELETE",
+  // Always hard-delete ONLY the per-run test account via /reset; NEVER call /wipe!
+  await fetch(`${STAGING_CN_ORIGIN}/v1/test-lab/accounts/${userId}/reset`, {
+    method: "POST",
     headers: {
+      "Content-Type": "application/json",
       "X-Test-Lab-Secret": secret,
     },
+    body: JSON.stringify({ mode: "hard_delete", clearTrialHistory: true }),
   }).catch(() => {});
 }
 
@@ -105,12 +119,13 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
 
     const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const account = await provisionTestAccount(testLabSecret, runId);
-    const session = await launchIsolatedDayNote({ stagingCnOrigin: STAGING_CN_ORIGIN });
+    let session: DayNoteSession | null = null;
     const desktopVideoPath = testInfo.outputPath("desktop-cross-end-sync.mp4");
     let desktopRecorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | null = null;
     let webBrowser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
 
     try {
+      session = await launchIsolatedDayNote({ stagingCnOrigin: STAGING_CN_ORIGIN });
       const notePage = await session.findWindow(null, 25_000);
       desktopRecorder = await startCdpScreencastRecorder(notePage, {
         outputMp4Path: desktopVideoPath,
@@ -153,21 +168,25 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({
-          challenge,
-          codeChallengeMethod: "S256",
+          codeChallenge: challenge,
           state,
           redirectUri,
         }),
       });
-      expect(authorizeResp.ok, `Desktop authorize failed: ${authorizeResp.status}`).toBe(true);
+      expect(
+        authorizeResp.ok,
+        `Desktop authorize failed (${authorizeResp.status}): ${authorizeResp.ok ? "" : await authorizeResp.text()}`
+      ).toBe(true);
       const authorizeJson = (await authorizeResp.json()) as {
         code?: string;
+        callbackUrl?: string;
         redirectUrl?: string;
       };
 
-      const callbackUrl = authorizeJson.redirectUrl
-        ? authorizeJson.redirectUrl
-        : `${redirectUri}?code=${encodeURIComponent(authorizeJson.code || "")}&state=${encodeURIComponent(state)}`;
+      const callbackUrl =
+        authorizeJson.callbackUrl ||
+        authorizeJson.redirectUrl ||
+        `${redirectUri}?code=${encodeURIComponent(authorizeJson.code || "")}&state=${encodeURIComponent(state)}`;
 
       const cbResp = await fetch(callbackUrl);
       expect(cbResp.ok, `Loopback PKCE callback failed: ${cbResp.status}`).toBe(true);
@@ -197,8 +216,11 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await notePage.keyboard.type(`# ${syncMarker}\n\nInitial content from Windows Desktop`);
 
       // Toggle local pinned state to explicitly verify pinned stays local-only
+      // (zh-CN: "窗口置顶"/"取消置顶", en: "Always on top"/"Unpin window")
       const pinBtn = notePage
-        .locator('button[aria-label*="置顶"], button[aria-label*="Pin"]')
+        .locator(
+          'button[aria-label*="置顶"], button[aria-label*="Always on top"], button[aria-label*="Pin"], button[aria-label*="Unpin"]'
+        )
         .first();
       await expect(pinBtn, "Expected desktop pin button to be visible").toBeVisible();
       await pinBtn.click();
@@ -224,26 +246,24 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         viewport: { width: 1280, height: 800 },
         recordVideo: { dir: testInfo.outputPath("web-videos") },
       });
-      if (setCookieHeaders.length > 0) {
-        const parsedOrigin = new URL(STAGING_CN_ORIGIN);
-        await webContext.addCookies(
-          setCookieHeaders.map((raw) => {
-            const [pair] = raw.split(";");
-            const eqIdx = pair.indexOf("=");
-            return {
-              name: pair.slice(0, eqIdx).trim(),
-              value: pair.slice(eqIdx + 1).trim(),
-              domain: parsedOrigin.hostname,
-              path: "/",
-              secure: parsedOrigin.protocol === "https:",
-            };
-          })
-        );
-      }
-
       const webPage = await webContext.newPage();
+      const webImpersonateResp = await webPage.request.post(
+        `${STAGING_CN_ORIGIN}/v1/test-lab/accounts/${account.userId}/impersonate`,
+        {
+          headers: {
+            "X-Test-Lab-Secret": testLabSecret,
+          },
+        }
+      );
+      expect(
+        webImpersonateResp.ok(),
+        `Web impersonate failed (${webImpersonateResp.status()}): ${await webImpersonateResp.text()}`
+      ).toBe(true);
+
       await webPage.goto(STAGING_CN_ORIGIN, { waitUntil: "domcontentloaded" });
-      await expect(webPage.getByText(syncMarker).first()).toBeVisible({ timeout: 25_000 });
+      const syncedNoteItem = webPage.getByText(syncMarker).first();
+      await expect(syncedNoteItem).toBeVisible({ timeout: 25_000 });
+      await syncedNoteItem.click();
 
       const webShot = testInfo.outputPath("milestone-2-web-received.png");
       await webPage.screenshot({ path: webShot });
@@ -320,7 +340,9 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       if (webBrowser) {
         await webBrowser.close().catch(() => {});
       }
-      await session.teardown();
+      if (session) {
+        await session.teardown();
+      }
       await deleteTestAccount(testLabSecret, account.userId);
     }
   });

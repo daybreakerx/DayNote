@@ -213,6 +213,20 @@ struct WindowBootstrapPayload<'a> {
     resolved_language: crate::i18n::ResolvedLanguage,
 }
 
+#[cfg(debug_assertions)]
+fn parse_e2e_cdp_browser_args(raw_port: Option<&str>) -> Option<String> {
+    let port = raw_port
+        .and_then(|raw| raw.trim().parse::<u16>().ok())
+        .filter(|&port| port > 0)?;
+    Some(format!("--remote-debugging-port={port}"))
+}
+
+#[cfg(debug_assertions)]
+fn resolve_e2e_cdp_browser_args() -> Option<String> {
+    let raw = std::env::var("DAYNOTE_E2E_CDP_PORT").ok();
+    parse_e2e_cdp_browser_args(raw.as_deref())
+}
+
 /// Creates a webview window builder with profile WebView data-directory isolation
 /// and synchronous initial resolved language applied.
 pub fn webview_window_builder<'a>(
@@ -222,12 +236,19 @@ pub fn webview_window_builder<'a>(
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let lang_json = serde_json::to_string(&crate::i18n::current_language())
         .unwrap_or_else(|_| "\"zh-CN\"".to_string());
-    let builder = WebviewWindowBuilder::new(app, label, url)
+    let mut builder = WebviewWindowBuilder::new(app, label, url)
         .initialization_script(&format!("window.__DAYNOTE_RESOLVED_LANG__ = {lang_json};"));
-    match crate::settings::resolve_webview_data_dir(app) {
-        Some(data_dir) => builder.data_directory(data_dir),
-        None => builder,
+    if let Some(data_dir) = crate::settings::resolve_webview_data_dir(app) {
+        builder = builder.data_directory(data_dir);
     }
+    // Modern WebView2 Runtime ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS when wry passes
+    // CoreWebView2EnvironmentOptions via API. Pass the validated loopback CDP port explicitly
+    // in debug builds only so Release builds remain completely untouched.
+    #[cfg(debug_assertions)]
+    if let Some(args) = resolve_e2e_cdp_browser_args() {
+        builder = builder.additional_browser_args(&args);
+    }
+    builder
 }
 
 pub fn new_window_label() -> String {
@@ -1320,5 +1341,26 @@ mod tests {
         assert!(!mark_close_flush_acked(&mut map, "note-missing", 42));
         assert!(mark_close_flush_acked(&mut map, "note-1", 42));
         assert!(map["note-1"].acked);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn parse_e2e_cdp_browser_args_accepts_only_valid_numeric_ports() {
+        assert_eq!(
+            parse_e2e_cdp_browser_args(Some("9222")),
+            Some("--remote-debugging-port=9222".to_string())
+        );
+        assert_eq!(
+            parse_e2e_cdp_browser_args(Some(" 63213 ")),
+            Some("--remote-debugging-port=63213".to_string())
+        );
+        assert_eq!(parse_e2e_cdp_browser_args(None), None);
+        assert_eq!(parse_e2e_cdp_browser_args(Some("")), None);
+        assert_eq!(parse_e2e_cdp_browser_args(Some("0")), None);
+        assert_eq!(parse_e2e_cdp_browser_args(Some("70000")), None);
+        assert_eq!(
+            parse_e2e_cdp_browser_args(Some("9222 --disable-web-security")),
+            None
+        );
     }
 }
