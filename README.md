@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> | <strong>English</strong>
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@
 - **Optional DayNote Cloud**: Sign in whenever you want incremental multi-device cloud sync, the **Web / PWA workspace** ([Global](https://note-global.daybreaker.cn) / [China Mainland](https://note.daybreaker.cn)), and personal **AI MCP (OAuth 2.1)** integration.
 
 <p align="center">
-  <img src="docs/screenshots/desktop-notes.png" alt="DayNote floating Markdown sticky notes with Obsidian-style live preview" width="100%" />
+  <img src="docs/screenshots/desktop-notes-en.png" alt="DayNote floating Markdown sticky notes with Obsidian-style live preview" width="100%" />
 </p>
 
 ## Highlights
@@ -69,10 +69,10 @@
 - **Dual-Region Web / PWA Workspace**: Read and edit the same notes from any desktop or mobile browser, or install as a standalone PWA:
   - Global Edition: [https://note-global.daybreaker.cn](https://note-global.daybreaker.cn) (email, Google / GitHub sign-in & USD billing)
   - China Mainland Edition: [https://note.daybreaker.cn](https://note.daybreaker.cn) (email OTP sign-in & Alipay CNY billing)
-- **Personal Cloud AI MCP (OAuth 2.1)**: Enable the Cloud MCP gateway under *Settings → MCP* to connect your notes securely to **WorkBuddy, ChatGPT, Gemini, Claude, Cursor**, and other MCP clients, with per-note AI visibility toggles right on your desktop.
+- **Personal Cloud AI MCP (OAuth 2.1)**: Enable the Cloud MCP gateway under *Settings → MCP* to connect your notes securely to **ChatGPT, Claude, Gemini, Cursor, WorkBuddy**, and other MCP clients, with per-note AI visibility toggles right on your desktop.
 
 <p align="center">
-  <img src="docs/screenshots/cloud-web-workbench.png" alt="DayNote Cloud Web and PWA warm-paper workbench" width="100%" />
+  <img src="docs/screenshots/cloud-web-workbench-en.png" alt="DayNote Cloud Web and PWA warm-paper workbench" width="100%" />
 </p>
 
 ### 6. Full English & Chinese UI, Tray Hub & Built-in Updates
