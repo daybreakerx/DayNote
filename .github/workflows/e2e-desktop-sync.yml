@@ -1,0 +1,83 @@
+name: E2E Desktop Sync (Windows Debug)
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly Sunday 05:15 CST (Saturday 21:15 UTC)
+    - cron: "15 21 * * 6"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-desktop-sync:
+    if: github.repository == 'daybreakerx/DayNote' && github.event_name != 'pull_request'
+    runs-on: windows-latest
+    environment: qa-staging
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install root frontend dependencies & build dist
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build Windows Debug DayNote binary
+        run: cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+
+      - name: Install e2e workspace dependencies & Playwright Chromium
+        run: |
+          pnpm --dir e2e install --frozen-lockfile
+          pnpm --dir e2e exec playwright install chromium
+
+      - name: Run L3 Windows Desktop E2E (local persistence + optional Staging cross-end sync)
+        env:
+          TEST_LAB_SECRET: ${{ secrets.TEST_LAB_SECRET }}
+          DAYNOTE_CLOUD_CN_URL: ${{ vars.DAYNOTE_CLOUD_CN_URL || 'https://note-test.daybreaker.cn' }}
+        run: pnpm --dir e2e test:desktop
+
+      - name: Archive L3 artifacts & upload to Google Drive (if configured)
+        if: always()
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_ROOT_FOLDER_ID }}
+        run: node e2e/archiver/archive.mjs --suite desktop --upload-drive
+
+      - name: Upload GitHub Actions Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-desktop-sync-artifacts-${{ github.run_id }}
+          path: e2e/artifacts/
+          retention-days: 7
+          if-no-files-found: warn

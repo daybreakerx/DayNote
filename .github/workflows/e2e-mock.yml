@@ -1,0 +1,141 @@
+name: E2E Mock (9-Window UI)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Weekly Sunday 05:00 CST (Saturday 21:00 UTC)
+    - cron: "0 21 * * 6"
+  workflow_dispatch:
+    inputs:
+      update_baselines:
+        description: "Regenerate Linux visual baseline snapshots"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-mock:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Install CJK fonts and ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk ffmpeg
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install root frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install e2e workspace dependencies
+        run: pnpm --dir e2e install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package.json') }}
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir e2e exec playwright install chromium
+
+      - name: Run e2e archiver unit tests & TypeScript check
+        run: |
+          pnpm --dir e2e typecheck
+          pnpm --dir e2e test:unit
+
+      - name: Run L2 9-Window Mock E2E
+        env:
+          UPDATE_BASELINES: ${{ inputs.update_baselines == true && '1' || '0' }}
+        run: |
+          if [ "${{ inputs.update_baselines }}" = "true" ]; then
+            pnpm --dir e2e test:mock:update
+          else
+            pnpm --dir e2e test:mock
+          fi
+
+      - name: Archive test artifacts (SUMMARY.md, mp4 videos, screenshots)
+        if: always()
+        run: node e2e/archiver/archive.mjs --suite mock
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-mock-artifacts-${{ github.run_id }}
+          path: |
+            e2e/artifacts/
+            e2e/mock/__snapshots__/
+          retention-days: 7
+          if-no-files-found: warn
+
+  upload-drive:
+    needs: e2e-mock
+    if: always() && github.repository == 'daybreakerx/DayNote' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: qa-staging
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download E2E artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-mock-artifacts-${{ github.run_id }}
+          path: downloaded-artifacts
+
+      - name: Upload archived bundle to Google Drive (optional)
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_ROOT_FOLDER_ID }}
+        run: |
+          if [ -z "$GDRIVE_REFRESH_TOKEN" ]; then
+            echo "::warning::GDRIVE_REFRESH_TOKEN is not configured; skipping Drive archival."
+            exit 0
+          fi
+          BUNDLE_DIR=$(find downloaded-artifacts -maxdepth 3 -name "SUMMARY.md" -exec dirname {} \; | head -n 1)
+          if [ -z "$BUNDLE_DIR" ]; then
+            echo "::warning::No archived bundle found; skipping Drive upload."
+            exit 0
+          fi
+          node -e "
+            import('./e2e/archiver/gdrive.mjs').then(async ({ uploadBundleToDrive }) => {
+              const res = await uploadBundleToDrive({
+                localBundleDir: process.argv[1],
+                suiteName: 'mock',
+                runLabel: 'mock-run-' + process.env.GITHUB_RUN_ID,
+              });
+              console.log(JSON.stringify(res));
+            });
+          " "$BUNDLE_DIR"

@@ -172,6 +172,28 @@ fn handle_shortcut_action(app: &AppHandle, action: ShortcutAction) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn should_skip_single_instance_for(is_debug: bool, has_profile_dir: bool) -> bool {
+    is_debug || has_profile_dir
+}
+
+fn has_non_empty_profile_dir_env() -> bool {
+    std::env::var_os("DAYNOTE_PROFILE_DIR").is_some_and(|v| !v.is_empty())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn should_skip_single_instance() -> bool {
+    should_skip_single_instance_for(cfg!(debug_assertions), has_non_empty_profile_dir_env())
+}
+
+fn should_skip_file_association_registration_for(has_profile_dir: bool) -> bool {
+    has_profile_dir
+}
+
+fn should_skip_file_association_registration() -> bool {
+    should_skip_file_association_registration_for(has_non_empty_profile_dir_env())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
@@ -192,10 +214,10 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut builder = builder;
 
-    // Skip single-instance lock in debug/dev builds so `pnpm tauri dev` (`start.cmd`) and CLI
-    // document testing can run side-by-side with an already-installed resident release build.
+    // Skip single-instance lock in debug/dev builds or isolated DAYNOTE_PROFILE_DIR sessions
+    // so `pnpm tauri dev` (`start.cmd`) and automated E2E runs can coexist with a resident build.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if !cfg!(debug_assertions) {
+    if !should_skip_single_instance() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             if app
                 .try_state::<recovery::RecoveryState>()
@@ -315,10 +337,13 @@ pub fn run() {
             });
 
             // Ensure Windows per-user Markdown handler ProgID stays registered on NSIS installs
-            // without blocking the main setup thread.
-            std::thread::spawn(|| {
-                let _ = platform::register_markdown_file_association();
-            });
+            // without blocking the main setup thread. Always skip under DAYNOTE_PROFILE_DIR so
+            // isolated test binaries never clobber the user's HKCU file association.
+            if !should_skip_file_association_registration() {
+                std::thread::spawn(|| {
+                    let _ = platform::register_markdown_file_association();
+                });
+            }
 
             let startup_files = document::extract_markdown_file_args(
                 std::env::args_os(),
@@ -541,7 +566,7 @@ pub fn run() {
                 .and_then(|state| state.take())
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if !cfg!(debug_assertions) {
+                if !should_skip_single_instance() {
                     tauri_plugin_single_instance::destroy(app_handle);
                 }
                 if let Ok(exe) = std::env::current_exe() {
@@ -573,5 +598,19 @@ mod tests {
         state.record(Vec::new());
         assert_eq!(state.take(), Some(vec![a.into_os_string(), b.into_os_string()]));
         assert_eq!(state.take(), None);
+    }
+
+    #[test]
+    fn profile_dir_guard_skips_single_instance_and_file_association() {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            assert!(!should_skip_single_instance_for(false, false));
+            assert!(should_skip_single_instance_for(true, false));
+            assert!(should_skip_single_instance_for(false, true));
+            assert!(should_skip_single_instance_for(true, true));
+        }
+
+        assert!(!should_skip_file_association_registration_for(false));
+        assert!(should_skip_file_association_registration_for(true));
     }
 }

@@ -1,0 +1,18 @@
+{
+  "name": "daynote-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node --test archiver/*.test.mjs",
+    "test:mock": "playwright test --config playwright.mock.config.ts",
+    "test:mock:update": "UPDATE_BASELINES=1 playwright test --config playwright.mock.config.ts --update-snapshots",
+    "test:desktop": "playwright test --config playwright.desktop.config.ts",
+    "archive": "node archiver/archive.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
