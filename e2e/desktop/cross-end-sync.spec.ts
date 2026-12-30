@@ -95,7 +95,7 @@ async function waitForAuthUrlFile(filePath: string, timeoutMs = 20_000): Promise
 
 test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", () => {
   test("authenticates via PKCE loopback and syncs notes bidirectionally with Web", async (
-    _fixtures,
+    {},
     testInfo
   ) => {
     const testLabSecret = process.env.TEST_LAB_SECRET || "";

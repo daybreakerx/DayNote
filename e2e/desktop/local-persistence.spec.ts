@@ -6,7 +6,7 @@ import { launchIsolatedDayNote, resolveDayNoteDebugBinary } from "./tauri-harnes
 
 test.describe("L3 Desktop Offline Local Persistence", () => {
   test("writes pure unmodified Markdown to DAYNOTE_DIR and metadata to .daynote/meta.json", async (
-    _fixtures,
+    {},
     testInfo
   ) => {
     const binaryPath = resolveDayNoteDebugBinary();
