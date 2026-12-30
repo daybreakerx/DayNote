@@ -58,6 +58,21 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
       await expandButton.click();
     }
 
+    // Verify editor body is visible with typed Markdown and non-zero bounds inside the frame before capture
+    await expect(editor).toBeVisible();
+    await expect(editor).toContainText("E2E Mock Note");
+    await expect(editor).toContainText("Bold item");
+    const frameBox = await page.locator(".rounded-xl.shadow-xl").first().boundingBox();
+    const editorBox = await editor.boundingBox();
+    expect(frameBox, "Expected preview frame bounding box").not.toBeNull();
+    expect(editorBox, "Expected editor bounding box after expand").not.toBeNull();
+    if (frameBox && editorBox) {
+      expect(editorBox.width).toBeGreaterThan(0);
+      expect(editorBox.height).toBeGreaterThan(0);
+      expect(editorBox.x).toBeGreaterThanOrEqual(frameBox.x - 1);
+      expect(editorBox.x + editorBox.width).toBeLessThanOrEqual(frameBox.x + frameBox.width + 2);
+    }
+
     await assertPageHealth(page, monitor);
     await assertVisualBaseline(page, testInfo, "sticky-note.png");
   });

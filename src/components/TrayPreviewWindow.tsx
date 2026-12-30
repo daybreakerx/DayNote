@@ -179,7 +179,7 @@ export function TrayPreviewWindow() {
           className={`border select-none ${
             win10Frame
               ? `h-full w-full ${WIN10_FRAME_CARD_CLASSES}`
-              : "h-screen max-h-full w-screen max-w-full"
+              : "h-full w-full"
           }`}
           style={{
             backgroundColor: NOTE_THEMES.yellow.bg,
@@ -239,7 +239,7 @@ export function TrayPreviewWindow() {
         className={`flex flex-col overflow-hidden border select-none ${
           win10Frame
             ? `h-full w-full ${WIN10_FRAME_CARD_CLASSES}`
-            : "h-screen max-h-full w-screen max-w-full"
+            : "h-full w-full"
         }`}
         style={{
           backgroundColor: theme.bg,

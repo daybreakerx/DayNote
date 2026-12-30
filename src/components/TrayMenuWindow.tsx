@@ -403,7 +403,7 @@ export function TrayMenuWindow() {
         className={`flex flex-col overflow-hidden border p-2 select-none ${
           win10Frame
             ? `h-full w-full ${WIN10_FRAME_CARD_CLASSES}`
-            : "h-screen max-h-full w-screen max-w-full"
+            : "h-full w-full"
         }`}
         style={{
           backgroundColor: THEME.background,

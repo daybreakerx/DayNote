@@ -117,7 +117,7 @@ export function NotePopupWindow() {
   }, [state]);
 
   if (!state) {
-    return <div className="h-screen w-screen" />;
+    return <div className="h-full w-full" />;
   }
 
   const color: NoteColor =
@@ -513,7 +513,7 @@ export function NotePopupWindow() {
         className={`flex flex-col overflow-hidden border select-none ${
           win10Frame
             ? `h-full w-full ${WIN10_FRAME_CARD_CLASSES}`
-            : "h-screen w-screen rounded-xl"
+            : "h-full w-full rounded-xl"
         }`}
         style={{
           backgroundColor: theme.bg,
