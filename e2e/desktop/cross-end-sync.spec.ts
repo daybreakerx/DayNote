@@ -169,6 +169,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         headers: authHeaders,
         body: JSON.stringify({
           codeChallenge: challenge,
+          codeChallengeMethod: "S256",
           state,
           redirectUri,
         }),
