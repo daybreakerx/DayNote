@@ -239,7 +239,7 @@ export function App() {
     }
     return (
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
-        <div className="h-[320px] w-[360px] overflow-hidden rounded-xl shadow-xl">
+        <div className="h-[340px] w-[384px] overflow-hidden rounded-xl shadow-xl">
           <UpdaterWindow />
         </div>
       </div>
@@ -265,7 +265,7 @@ export function App() {
     }
     return (
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
-        <div className="h-[560px] w-[520px] overflow-hidden rounded-xl shadow-xl">
+        <div className="h-[560px] w-[720px] overflow-hidden rounded-xl shadow-xl">
           <SettingsWindow />
         </div>
       </div>
@@ -304,7 +304,7 @@ export function App() {
     }
     return (
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
-        <div className="h-[680px] w-[860px] overflow-hidden rounded-xl shadow-xl">
+        <div className="h-[720px] w-[880px] overflow-hidden rounded-xl shadow-xl">
           <DocumentWindow />
         </div>
       </div>
@@ -317,7 +317,7 @@ export function App() {
     }
     return (
       <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
-        <div className="h-[260px] w-[220px] overflow-hidden rounded-xl shadow-xl">
+        <div className="h-[260px] w-[240px] overflow-hidden rounded-xl shadow-xl">
           <NotePopupWindow />
         </div>
       </div>

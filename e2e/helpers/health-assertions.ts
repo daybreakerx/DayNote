@@ -83,11 +83,35 @@ export async function assertPageHealth(
     const frame = frameSelector
       ? document.querySelector<HTMLElement>(frameSelector)
       : document.querySelector<HTMLElement>(".rounded-xl.shadow-xl");
-    const target = (frame?.firstElementChild as HTMLElement | null) || frame;
-    if (target && target.scrollWidth > target.clientWidth + 2) {
-      issues.push(
-        `window overflow (${frameSelector || ".rounded-xl.shadow-xl > :first-child"}): scrollWidth=${target.scrollWidth} > clientWidth=${target.clientWidth}`
-      );
+    if (frame) {
+      const label = frameSelector || ".rounded-xl.shadow-xl";
+      if (frame.scrollWidth > frame.clientWidth + 2) {
+        issues.push(
+          `frame horizontal overflow (${label}): scrollWidth=${frame.scrollWidth} > clientWidth=${frame.clientWidth}`
+        );
+      }
+      if (frame.scrollLeft > 0) {
+        issues.push(`frame horizontal scroll offset (${label}): scrollLeft=${frame.scrollLeft}`);
+      }
+      const child = frame.firstElementChild as HTMLElement | null;
+      if (child) {
+        if (child.scrollWidth > child.clientWidth + 2) {
+          issues.push(
+            `window overflow (${label} > :first-child): scrollWidth=${child.scrollWidth} > clientWidth=${child.clientWidth}`
+          );
+        }
+        const frameRect = frame.getBoundingClientRect();
+        const childRect = child.getBoundingClientRect();
+        if (
+          childRect.width > frameRect.width + 2 ||
+          childRect.right > frameRect.right + 2 ||
+          childRect.left < frameRect.left - 2
+        ) {
+          issues.push(
+            `child clipped by frame (${label}): child=[${Math.round(childRect.left)},${Math.round(childRect.right)}] (${Math.round(childRect.width)}px) vs frame=[${Math.round(frameRect.left)},${Math.round(frameRect.right)}] (${Math.round(frameRect.width)}px)`
+          );
+        }
+      }
     }
     return issues;
   }, options.frameSelector ?? null);

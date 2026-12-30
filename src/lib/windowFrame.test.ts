@@ -23,7 +23,11 @@ describe("Win10FrameWrapper", () => {
     expect(maximized.type).toBe("div");
     expect(windowed.props.children).toBe(child);
     expect(maximized.props.children).toBe(child);
+    expect(windowed.props.className).toContain("h-full w-full");
+    expect(windowed.props.className).not.toContain("w-screen");
+    expect(windowed.props.className).not.toContain("h-screen");
     expect(windowed.props.className).toContain("p-2");
+    expect(maximized.props.className).toContain("h-full w-full");
     expect(maximized.props.className).not.toContain("p-2");
   });
 });

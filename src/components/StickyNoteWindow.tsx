@@ -3233,7 +3233,7 @@ export function StickyNoteWindow({
       ref={windowRootRef}
       data-window-label={effectiveWindowLabel}
       data-group-id={groupId ?? undefined}
-      className={`group/win relative flex h-screen w-screen flex-col overflow-hidden select-none ${
+      className={`group/win relative flex h-full w-full flex-col overflow-hidden select-none ${
         win10Frame ? "rounded-[10px]" : ""
       }`}
       style={themeVars}
