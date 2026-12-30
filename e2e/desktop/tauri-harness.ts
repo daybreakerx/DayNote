@@ -16,6 +16,8 @@ const EXCLUDED_PREWARMED_VIEWS = new Set([
   "note-popup",
 ]);
 
+const MAX_CAPTURED_LOG_CHARS = 8_192;
+
 export interface LaunchDayNoteOptions {
   stagingCnOrigin?: string;
   extraEnv?: Record<string, string>;
@@ -31,6 +33,63 @@ export interface DayNoteSession {
   cdpPort: number;
   findWindow: (expectedView?: string | null, timeoutMs?: number) => Promise<Page>;
   teardown: () => Promise<void>;
+}
+
+interface ChildDiagnostics {
+  hasExited: () => boolean;
+  formatSummary: () => string;
+}
+
+function appendBounded(current: string, chunk: string): string {
+  const combined = current + chunk;
+  if (combined.length <= MAX_CAPTURED_LOG_CHARS) {
+    return combined;
+  }
+  return combined.slice(combined.length - MAX_CAPTURED_LOG_CHARS);
+}
+
+function attachChildDiagnostics(child: ChildProcess): ChildDiagnostics {
+  let stdout = "";
+  let stderr = "";
+  let exited = false;
+  let exitCode: number | null = null;
+  let exitSignal: NodeJS.Signals | null = null;
+  let spawnError: string | null = null;
+
+  child.stdout?.on("data", (buf: Buffer | string) => {
+    stdout = appendBounded(stdout, String(buf));
+  });
+  child.stderr?.on("data", (buf: Buffer | string) => {
+    stderr = appendBounded(stderr, String(buf));
+  });
+  child.once("exit", (code, signal) => {
+    exited = true;
+    exitCode = code;
+    exitSignal = signal;
+  });
+  child.once("error", (err) => {
+    exited = true;
+    spawnError = err instanceof Error ? err.message : String(err);
+  });
+
+  return {
+    hasExited: () => exited || child.exitCode !== null,
+    formatSummary: () => {
+      const status = exited
+        ? `exited (code=${String(exitCode)}, signal=${String(exitSignal)}${spawnError ? `, spawnError=${spawnError}` : ""})`
+        : `running (pid=${String(child.pid)})`;
+      const parts = [`process=${status}`];
+      const trimmedOut = stdout.trim();
+      const trimmedErr = stderr.trim();
+      if (trimmedOut) {
+        parts.push(`stdout:\n${trimmedOut}`);
+      }
+      if (trimmedErr) {
+        parts.push(`stderr:\n${trimmedErr}`);
+      }
+      return parts.join("\n");
+    },
+  };
 }
 
 export function resolveDayNoteDebugBinary(): string {
@@ -66,12 +125,21 @@ async function pickFreePort(): Promise<number> {
   });
 }
 
-async function connectOverCdpWithRetry(port: number, timeoutMs = 30_000): Promise<Browser> {
+async function connectOverCdpWithRetry(
+  port: number,
+  childDiag: ChildDiagnostics,
+  timeoutMs = 45_000
+): Promise<Browser> {
   const endpoint = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
 
   while (Date.now() < deadline) {
+    if (childDiag.hasExited()) {
+      throw new Error(
+        `DayNote process exited before WebView2 CDP became ready at ${endpoint}.\n${childDiag.formatSummary()}`
+      );
+    }
     try {
       return await chromium.connectOverCDP(endpoint);
     } catch (err) {
@@ -80,8 +148,25 @@ async function connectOverCdpWithRetry(port: number, timeoutMs = 30_000): Promis
     }
   }
   throw new Error(
-    `Timed out connecting to DayNote WebView2 CDP at ${endpoint} after ${timeoutMs}ms: ${String(lastError)}`
+    `Timed out connecting to DayNote WebView2 CDP at ${endpoint} after ${timeoutMs}ms: ${String(lastError)}\n${childDiag.formatSummary()}`
   );
+}
+
+async function terminateChildProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.killed) {
+    return;
+  }
+  child.kill("SIGTERM");
+  const exited = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 5_000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+  if (!exited && child.exitCode === null) {
+    child.kill("SIGKILL");
+  }
 }
 
 /**
@@ -147,6 +232,7 @@ export async function launchIsolatedDayNote(
     DAYNOTE_ALLOW_CLOUD_OVERRIDE: "1",
     DAYNOTE_CLOUD_CN_URL: stagingCnOrigin,
     DAYNOTE_E2E_AUTH_URL_FILE: authUrlFile,
+    DAYNOTE_E2E_CDP_PORT: String(cdpPort),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
     ...options.extraEnv,
   };
@@ -156,8 +242,20 @@ export async function launchIsolatedDayNote(
     stdio: "pipe",
     windowsHide: false,
   });
+  const childDiag = attachChildDiagnostics(child);
 
-  const browser = await connectOverCdpWithRetry(cdpPort, 30_000);
+  let browser: Browser;
+  try {
+    browser = await connectOverCdpWithRetry(cdpPort, childDiag, 45_000);
+  } catch (err) {
+    await terminateChildProcess(child);
+    try {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup on Windows file locks.
+    }
+    throw err;
+  }
 
   const findWindow = async (expectedView: string | null = null, timeoutMs = 20_000): Promise<Page> => {
     const deadline = Date.now() + timeoutMs;
@@ -172,7 +270,7 @@ export async function launchIsolatedDayNote(
       .flatMap((ctx) => ctx.pages())
       .map((p) => p.url());
     throw new Error(
-      `Could not locate DayNote window (expectedView=${String(expectedView)}). Open targets: ${JSON.stringify(urls)}`
+      `Could not locate DayNote window (expectedView=${String(expectedView)}). Open targets: ${JSON.stringify(urls)}\n${childDiag.formatSummary()}`
     );
   };
 
@@ -203,19 +301,7 @@ export async function launchIsolatedDayNote(
     }
 
     // 3. Terminate child process cleanly; force-kill after 5s if still alive.
-    if (child.exitCode === null && !child.killed) {
-      child.kill("SIGTERM");
-      const exited = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), 5_000);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve(true);
-        });
-      });
-      if (!exited && child.exitCode === null) {
-        child.kill("SIGKILL");
-      }
-    }
+    await terminateChildProcess(child);
 
     // 4. Delete isolated temp profile & notes directory.
     try {

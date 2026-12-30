@@ -139,3 +139,52 @@ jobs:
               console.log(JSON.stringify(res));
             });
           " "$BUNDLE_DIR"
+
+  update-baselines-pr:
+    needs: e2e-mock
+    if: github.repository == 'daybreakerx/DayNote' && github.event_name == 'workflow_dispatch' && inputs.update_baselines == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download generated visual baselines
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-mock-artifacts-${{ github.run_id }}
+          path: downloaded-artifacts
+
+      - name: Copy updated snapshots into e2e/mock/__snapshots__
+        run: |
+          SNAP_DIR=$(find downloaded-artifacts -type d -name "__snapshots__" | head -n 1)
+          if [ -z "$SNAP_DIR" ]; then
+            echo "No __snapshots__ directory found in artifact; skipping PR creation."
+            exit 0
+          fi
+          mkdir -p e2e/mock/__snapshots__
+          cp -R "$SNAP_DIR/." e2e/mock/__snapshots__/
+
+      - name: Open visual baseline update PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! git status --porcelain -- 'e2e/mock/__snapshots__' | grep -q .; then
+            echo "No visual baseline snapshots changed; skipping PR creation."
+            exit 0
+          fi
+          BRANCH="chore/e2e-visual-baselines-$(date -u +%Y%m%d-%H%M)"
+          git config user.name "daybreakerx"
+          git config user.email "200363672+daybreakerx@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -- e2e/mock/__snapshots__
+          git commit -m "chore(e2e): update Linux visual baseline snapshots"
+          git push -u origin "$BRANCH"
+          PR_BODY=$(printf 'Automated Linux (`ubuntu-latest` + `fonts-noto-cjk`) visual baseline snapshot update triggered via `workflow_dispatch` (`update_baselines=true`).\n\n- Workflow Run: https://github.com/%s/actions/runs/%s\n- Please inspect all PNG diffs before merging.\n' "${{ github.repository }}" "${{ github.run_id }}")
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore(e2e): update Linux visual baseline snapshots" \
+            --body "$PR_BODY"
