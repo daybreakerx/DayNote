@@ -51,7 +51,7 @@ jobs:
           pnpm build
 
       - name: Build Windows Debug DayNote binary
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+        run: cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 
       - name: Install e2e workspace dependencies & Playwright Chromium
         run: |

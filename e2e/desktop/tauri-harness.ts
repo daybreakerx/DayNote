@@ -38,7 +38,15 @@ export function resolveDayNoteDebugBinary(): string {
     return path.resolve(process.env.DAYNOTE_E2E_BIN);
   }
   const binaryName = process.platform === "win32" ? "daynote-desktop.exe" : "daynote-desktop";
-  return path.join(repoRoot, "src-tauri", "target", "debug", binaryName);
+  const workspaceTarget = path.join(repoRoot, "target", "debug", binaryName);
+  const crateTarget = path.join(repoRoot, "src-tauri", "target", "debug", binaryName);
+  if (fs.existsSync(workspaceTarget)) {
+    return workspaceTarget;
+  }
+  if (fs.existsSync(crateTarget)) {
+    return crateTarget;
+  }
+  return workspaceTarget;
 }
 
 async function pickFreePort(): Promise<number> {
@@ -108,7 +116,7 @@ export async function launchIsolatedDayNote(
   const binaryPath = resolveDayNoteDebugBinary();
   if (!fs.existsSync(binaryPath)) {
     throw new Error(
-      `DayNote Debug binary not found at ${binaryPath}. Run "cargo build --manifest-path src-tauri/Cargo.toml" or set DAYNOTE_E2E_BIN.`
+      `DayNote Debug binary not found at ${binaryPath}. Run "cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol" or set DAYNOTE_E2E_BIN.`
     );
   }
 

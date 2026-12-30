@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   assertPageHealth,
@@ -6,6 +8,10 @@ import {
 } from "../helpers/health-assertions";
 
 test.describe("L2 9-Window Desktop UI Mock E2E", () => {
+  test.beforeAll(() => {
+    fs.rmSync(path.resolve(process.cwd(), "test-results", "missing-baselines.json"), { force: true });
+  });
+
   test("1. StickyNoteWindow (/): create/edit Markdown, live preview, color, pin & collapse", async ({
     page,
   }, testInfo) => {

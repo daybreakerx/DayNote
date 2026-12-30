@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
 import { startCdpScreencastRecorder } from "./cdp-recorder";
 import { launchIsolatedDayNote, resolveDayNoteDebugBinary } from "./tauri-harness";
@@ -293,7 +294,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await expect(editor).toContainText(webEditMarker, { timeout: 15_000 });
 
       // Confirm local .daynote/meta.json persists pinned: true locally
-      const metaPath = `${session.notesDir}/.daynote/meta.json`;
+      const metaPath = path.join(session.notesDir, ".daynote", "meta.json");
       expect(fs.existsSync(metaPath), "Expected .daynote/meta.json to exist after sync").toBe(true);
       const metaJson = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       expect(JSON.stringify(metaJson)).toContain('"pinned":true');

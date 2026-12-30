@@ -177,12 +177,13 @@ fn should_skip_single_instance_for(is_debug: bool, has_profile_dir: bool) -> boo
     is_debug || has_profile_dir
 }
 
+fn has_non_empty_profile_dir_env() -> bool {
+    std::env::var_os("DAYNOTE_PROFILE_DIR").is_some_and(|v| !v.is_empty())
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn should_skip_single_instance() -> bool {
-    should_skip_single_instance_for(
-        cfg!(debug_assertions),
-        std::env::var_os("DAYNOTE_PROFILE_DIR").is_some(),
-    )
+    should_skip_single_instance_for(cfg!(debug_assertions), has_non_empty_profile_dir_env())
 }
 
 fn should_skip_file_association_registration_for(has_profile_dir: bool) -> bool {
@@ -190,9 +191,7 @@ fn should_skip_file_association_registration_for(has_profile_dir: bool) -> bool 
 }
 
 fn should_skip_file_association_registration() -> bool {
-    should_skip_file_association_registration_for(
-        std::env::var_os("DAYNOTE_PROFILE_DIR").is_some(),
-    )
+    should_skip_file_association_registration_for(has_non_empty_profile_dir_env())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

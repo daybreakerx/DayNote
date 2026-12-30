@@ -82,7 +82,7 @@ DayNote/
 ## 自动化 E2E 测试
 
 - **L2 九窗 Mock 回归（零密钥，浏览器 Mock Bridge）**：在 `e2e/` 安装依赖后运行 `pnpm --dir e2e test:mock`（更新 Linux 基线用 `pnpm --dir e2e test:mock:update`），覆盖 `src/App.tsx` 全部 9 个窗口视图、健康断言与核心视图截图基线。
-- **L3 真 Windows Debug 桌面同步（隔离 `DAYNOTE_PROFILE_DIR` / `DAYNOTE_DIR`）**：先构建 Debug 二进制（`cargo build --manifest-path src-tauri/Cargo.toml`），再运行 `pnpm --dir e2e test:desktop`；离线本地持久化用例零密钥可跑，跨端云同步用例需配置 Staging 测试环境变量。
+- **L3 真 Windows Debug 桌面同步（隔离 `DAYNOTE_PROFILE_DIR` / `DAYNOTE_DIR`）**：先构建 Debug 二进制（`cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol`），再运行 `pnpm --dir e2e test:desktop`；离线本地持久化用例零密钥可跑，跨端云同步用例需配置 Staging 测试环境变量。
 - **测试隔离边界**：`DAYNOTE_PROFILE_DIR` 启用时自动跳过单实例锁与 `HKCU` 文件关联注册；`DAYNOTE_E2E_AUTH_URL_FILE` PKCE URL 捕获钩子仅在 `#[cfg(debug_assertions)]` 编译生效，Release 构建完全剔除。
 - **跨仓 QA 与归档约定**：完整多端 QA 矩阵与产物归档规范见同级伴随文档 `../DayNote-Cloud/docs/qa-automation.md`。
 
