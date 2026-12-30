@@ -847,7 +847,7 @@ impl SyncManager {
 
         tauri::async_runtime::spawn(async move {
             let result = run_loopback_pkce_login(&http, &origin, &app_version, cancel_rx, move |url| {
-                platform::open_external_url(url)
+                dispatch_login_auth_url(url)
             })
             .await;
 
@@ -2603,6 +2603,39 @@ fn deletion_pending_error(scheduled_at: Option<&str>) -> String {
     )
 }
 
+#[cfg(debug_assertions)]
+fn write_e2e_auth_url_to_path(path: &std::path::Path, url: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp_path = std::path::PathBuf::from(tmp_os);
+    std::fs::write(&tmp_path, url).map_err(|e| e.to_string())?;
+    if std::fs::rename(&tmp_path, path).is_err() {
+        std::fs::write(path, url).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+fn dispatch_login_auth_url(url: &str) -> Result<(), String> {
+    if let Some(path) = std::env::var_os("DAYNOTE_E2E_AUTH_URL_FILE") {
+        if !path.is_empty() {
+            return write_e2e_auth_url_to_path(std::path::Path::new(&path), url);
+        }
+    }
+    platform::open_external_url(url)
+}
+
+#[cfg(not(debug_assertions))]
+fn dispatch_login_auth_url(url: &str) -> Result<(), String> {
+    platform::open_external_url(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3328,5 +3361,25 @@ mod sse_v2_replaced_tests {
         let state4 = merge_sync_warnings(&state3, vec![pull_warn_again], false);
         assert_eq!(state4.len(), 1);
         assert_eq!(state4[0].reason, "invalid title updated");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn e2e_auth_url_capture_writes_cleanly_to_target_path() {
+        let base = std::env::temp_dir().join(format!(
+            "daynote-e2e-auth-url-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let target = base.join("nested").join("auth-url.txt");
+        let url_one = "https://note-test.daybreaker.cn/auth/desktop?challenge=abc&state=123";
+        let url_two = "https://note-test.daybreaker.cn/auth/desktop?challenge=def&state=456";
+
+        write_e2e_auth_url_to_path(&target, url_one).expect("write first auth url");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), url_one);
+
+        write_e2e_auth_url_to_path(&target, url_two).expect("overwrite auth url");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), url_two);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

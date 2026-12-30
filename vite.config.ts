@@ -54,6 +54,7 @@ export default defineConfig({
         "**/target/**",
         "**/src-tauri/**",
         "**/crates/**",
+        "**/e2e/**",
       ],
     },
   },

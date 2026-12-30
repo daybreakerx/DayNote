@@ -79,6 +79,13 @@ DayNote/
 1. **只描述当前最新状态**：`README.md` 是面向普通用户的产品说明，始终以现态直接陈述当前功能、体验与用法；严禁写入历史演进、重构背景或版本对比措辞（如“彻底解耦”“不再……”“升级后”“兼容旧版”等，版本变更统一写在 GitHub Release Notes 中）。
 2. **避免防御性措辞与内部实现口吻**：不要写“不向文件内写入私有字段”“不会覆盖/破坏……”“三层追踪机制”等防御性或面向开发者的内部实现表述，改用简洁、正向、克制的产品语言说明用户能直接感知的能力。
 
+## 自动化 E2E 测试
+
+- **L2 九窗 Mock 回归（零密钥，浏览器 Mock Bridge）**：在 `e2e/` 安装依赖后运行 `pnpm --dir e2e test:mock`（更新 Linux 基线用 `pnpm --dir e2e test:mock:update`），覆盖 `src/App.tsx` 全部 9 个窗口视图、健康断言与核心视图截图基线。
+- **L3 真 Windows Debug 桌面同步（隔离 `DAYNOTE_PROFILE_DIR` / `DAYNOTE_DIR`）**：先构建 Debug 二进制（`cargo build --manifest-path src-tauri/Cargo.toml`），再运行 `pnpm --dir e2e test:desktop`；离线本地持久化用例零密钥可跑，跨端云同步用例需配置 Staging 测试环境变量。
+- **测试隔离边界**：`DAYNOTE_PROFILE_DIR` 启用时自动跳过单实例锁与 `HKCU` 文件关联注册；`DAYNOTE_E2E_AUTH_URL_FILE` PKCE URL 捕获钩子仅在 `#[cfg(debug_assertions)]` 编译生效，Release 构建完全剔除。
+- **跨仓 QA 与归档约定**：完整多端 QA 矩阵与产物归档规范见同级伴随文档 `../DayNote-Cloud/docs/qa-automation.md`。
+
 ## Git 与提交规范
 
 1. 严禁把 `node_modules/`、`target/`、构建产物、密钥或大体积媒体提交入库。
