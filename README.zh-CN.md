@@ -32,7 +32,7 @@
 - **可选开启 DayNote Cloud**：按需登录即可开启多端增量云同步、随时可用的 **Web / PWA 工作台**（[中国大陆版](https://note.daybreaker.cn) / [国际版](https://note-global.daybreaker.cn)）以及个人 **AI MCP（OAuth 2.1）** 接入。
 
 <p align="center">
-  <img src="docs/screenshots/desktop-notes.png" alt="DayNote 桌面多浮窗便签与 Obsidian 实时预览" width="100%" />
+  <img src="docs/screenshots/desktop-notes-zh.png" alt="DayNote 桌面多浮窗便签与 Obsidian 实时预览" width="100%" />
 </p>
 
 ## 核心亮点
@@ -72,7 +72,7 @@
 - **个人云端 AI MCP（OAuth 2.1）**：在「设置 → MCP」开启云端 MCP 网关后，可将便签安全接入 **WorkBuddy、ChatGPT、Gemini、Claude、Cursor** 等支持 MCP 的 AI 客户端，并在桌面端按篇精细控制哪些便签对 AI 可见。
 
 <p align="center">
-  <img src="docs/screenshots/cloud-web-workbench.png" alt="DayNote Cloud Web / PWA 暖纸风格工作台" width="100%" />
+  <img src="docs/screenshots/cloud-web-workbench-zh.png" alt="DayNote Cloud Web / PWA 暖纸风格工作台" width="100%" />
 </p>
 
 ### 6. 中英双语界面、托盘控制中心与内置更新
