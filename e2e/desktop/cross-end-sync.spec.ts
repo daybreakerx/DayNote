@@ -282,7 +282,10 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await webPage.keyboard.type(`\n\n${webEditMarker}`);
 
       const starBtn = webPage
-        .locator('button[aria-label*="星标"], button[aria-label*="收藏"], button[aria-label*="Star"]')
+        .locator(
+          'main button[aria-label*="星标"], main button[aria-label*="收藏"], main button[aria-label*="Star"]'
+        )
+        .locator("visible=true")
         .first();
       await expect(starBtn, "Expected web star button to be visible").toBeVisible({ timeout: 10_000 });
       await starBtn.click();
