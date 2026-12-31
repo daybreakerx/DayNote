@@ -203,6 +203,19 @@ async function terminateChildProcess(child: ChildProcess): Promise<void> {
   }
 }
 
+async function removeDirWithRetry(targetDir: string, attempts = 4, delayMs = 250): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      return;
+    } catch {
+      if (i + 1 < attempts) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+}
+
 /**
  * Selects a real DayNote app window from CDP contexts while explicitly excluding
  * prewarmed hidden utility windows (`view=tray-menu`, `view=tray`, `view=tray-preview`, `view=note-popup`).
@@ -242,6 +255,7 @@ export async function launchIsolatedDayNote(
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "daynote-e2e-"));
   const profileDir = options.profileDir ? path.resolve(options.profileDir) : path.join(tempRoot, "profile");
   const notesDir = options.notesDir ? path.resolve(options.notesDir) : path.join(tempRoot, "notes");
+  const tempRootOwnsPersistedDir = !options.profileDir || !options.notesDir;
   const authUrlFile = path.join(tempRoot, "auth-url.txt");
   fs.mkdirSync(profileDir, { recursive: true });
   fs.mkdirSync(notesDir, { recursive: true });
@@ -288,12 +302,8 @@ export async function launchIsolatedDayNote(
     browser = await connectOverCdpWithRetry(cdpPort, childDiag, 45_000);
   } catch (err) {
     await terminateChildProcess(child);
-    if (!options.preserveDirsOnTeardown || (!options.profileDir && !options.notesDir)) {
-      try {
-        fs.rmSync(tempRoot, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup on Windows file locks.
-      }
+    if (!(options.preserveDirsOnTeardown && tempRootOwnsPersistedDir)) {
+      await removeDirWithRetry(tempRoot);
     }
     throw err;
   }
@@ -346,13 +356,9 @@ export async function launchIsolatedDayNote(
     // 3. Terminate child process cleanly; force-kill after 5s if still alive.
     await terminateChildProcess(child);
 
-    // 4. Delete isolated temp root unless preserveDirsOnTeardown is set.
-    if (!options.preserveDirsOnTeardown) {
-      try {
-        fs.rmSync(tempRoot, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup on Windows file locks.
-      }
+    // 4. Delete isolated temp root unless preserveDirsOnTeardown is protecting a directory inside tempRoot.
+    if (!(options.preserveDirsOnTeardown && tempRootOwnsPersistedDir)) {
+      await removeDirWithRetry(tempRoot);
     }
   };
 

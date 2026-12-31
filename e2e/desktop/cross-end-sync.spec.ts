@@ -99,6 +99,14 @@ async function getDesktopSyncSnapshot(notePage: Page): Promise<DesktopSyncSnapsh
   });
 }
 
+async function revealWindowHeaderControls(notePage: Page): Promise<void> {
+  const moreBtn = notePage
+    .locator('button[aria-label="更多选项"], button[aria-label="More options"]')
+    .first();
+  await expect(moreBtn).toBeVisible({ timeout: 10_000 });
+  await moreBtn.hover();
+}
+
 function findLocalMdByMarker(notesDir: string, marker: string): { fileName: string; fullPath: string; content: string } | null {
   const mdFiles = fs
     .readdirSync(notesDir)
@@ -149,6 +157,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await notePage.keyboard.type(`# ${syncMarker}\n\nInitial content from Windows Desktop`);
 
       // Toggle local pinned state to explicitly verify pinned stays local-only
+      await revealWindowHeaderControls(notePage);
       const pinBtn = notePage
         .locator(
           'button[aria-label*="置顶"], button[aria-label*="Always on top"], button[aria-label*="Pin"], button[aria-label*="Unpin"]'
@@ -159,6 +168,35 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
 
       await notePage.waitForTimeout(1200);
       await triggerDesktopSyncNow(notePage);
+
+      // Verify desktop local pinned did NOT leak to cloud starred before Web toggles star
+      const cloudAuth = await client.impersonate(account.userId);
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            const desktopNotes = await listDesktopNotes(notePage);
+            const localNote = desktopNotes.find((n) => (n.content || "").includes(syncMarker));
+            if (!localNote?.meta?.title) return null;
+            const cloudNotes = await client.listCloudNotes(cloudAuth);
+            const remote = cloudNotes.find((r) => r.title === localNote.meta?.title);
+            return remote
+              ? {
+                  exists: true,
+                  remoteStarred: Boolean(remote.starred),
+                  remoteHasPinnedField: "pinned" in remote,
+                  localPinned: Boolean(localNote.meta.pinned),
+                }
+              : null;
+          },
+          { timeout: 25_000, intervals: [500, 1000, 1500] }
+        )
+        .toEqual({
+          exists: true,
+          remoteStarred: false,
+          remoteHasPinnedField: false,
+          localPinned: true,
+        });
 
       const desktopShot1 = testInfo.outputPath("milestone-1-desktop-pushed.png");
       await notePage.screenshot({ path: desktopShot1 });
@@ -346,6 +384,10 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         })
         .toBe(true);
 
+      const originalLocalNote = findLocalMdByMarker(session.notesDir, localDirtyMarker);
+      expect(originalLocalNote, "Expected original local note .md file to exist before conflict").not.toBeNull();
+      const originalLocalPath = originalLocalNote!.fullPath;
+
       // 3. Inject remote conflict on Staging Cloud (bumps rev & appends Test Lab Conflict marker)
       const conflictInfo = await client.injectNoteConflict(account.userId, remoteNoteId);
       expect(conflictInfo.rev).toBeGreaterThan(conflictInfo.previousRev);
@@ -360,14 +402,26 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         await internals?.invoke?.("sync_cloud_now").catch(() => {});
       }, localNoteId);
 
-      // While marked dirty, local note content must NOT be overwritten
+      // While marked dirty, the original local file must remain untouched and no conflict copy created yet
       await notePage.waitForTimeout(1_500);
+      const originalDuringDirty = fs.readFileSync(originalLocalPath, "utf8");
+      const conflictFilesDuringDirty = fs
+        .readdirSync(session.notesDir)
+        .filter((name) => name.toLowerCase().endsWith(".md") && /冲突|conflict/i.test(name));
       expect(
-        Boolean(findLocalMdByMarker(session.notesDir, localDirtyMarker)),
-        "Expected local dirty content to remain untouched while editing_dirty_notes is set"
-      ).toBe(true);
+        originalDuringDirty,
+        "Expected original local file to retain local dirty content while editing_dirty_notes is set"
+      ).toContain(localDirtyMarker);
+      expect(
+        originalDuringDirty,
+        "Expected remote conflict marker NOT to overwrite local file while editing_dirty_notes is set"
+      ).not.toContain("Test Lab Conflict Injected");
+      expect(
+        conflictFilesDuringDirty.length,
+        "Expected no conflict copy to be created while editing_dirty_notes defers sync"
+      ).toBe(0);
 
-      // 5. Clear dirty flag and sync -> verify conflict copy preserves local edit & remote update arrives
+      // 5. Clear dirty flag and sync -> verify conflict copy preserves local edit & remote update arrives on original file
       await notePage.evaluate(async (noteId: string) => {
         const internals = (window as unknown as {
           __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -384,19 +438,18 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
               .readdirSync(session!.notesDir)
               .filter((name) => name.toLowerCase().endsWith(".md"));
             const conflictFiles = mdFiles.filter((name) => /冲突|conflict/i.test(name));
-            const localPreservedInConflictCopy = conflictFiles.some((name) =>
-              fs.readFileSync(path.join(session!.notesDir, name), "utf8").includes(localDirtyMarker)
-            );
-            const remoteArrived = mdFiles.some((name) =>
-              fs
-                .readFileSync(path.join(session!.notesDir, name), "utf8")
-                .includes("Test Lab Conflict Injected")
-            );
+            const localPreservedInConflictCopy = conflictFiles.some((name) => {
+              const body = fs.readFileSync(path.join(session!.notesDir, name), "utf8");
+              return body.includes(localDirtyMarker) && !body.includes("Test Lab Conflict Injected");
+            });
+            const originalHasRemote =
+              fs.existsSync(originalLocalPath) &&
+              fs.readFileSync(originalLocalPath, "utf8").includes("Test Lab Conflict Injected");
             const snap = await getDesktopSyncSnapshot(notePage);
             return {
               hasConflictCopy: conflictFiles.length > 0,
               localPreservedInConflictCopy,
-              remoteArrived,
+              originalHasRemote,
               recordedConflict: (snap.conflicts?.length || 0) > 0,
             };
           },
@@ -405,7 +458,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         .toEqual({
           hasConflictCopy: true,
           localPreservedInConflictCopy: true,
-          remoteArrived: true,
+          originalHasRemote: true,
           recordedConflict: true,
         });
 
@@ -493,6 +546,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await mintSwatch.click();
       await notePage.keyboard.press("Escape").catch(() => {});
 
+      await revealWindowHeaderControls(notePage);
       const pinBtn = notePage
         .locator(
           'button[aria-label*="置顶"], button[aria-label*="Always on top"], button[aria-label*="Pin"], button[aria-label*="Unpin"]'
@@ -504,7 +558,8 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await notePage.waitForTimeout(1_000);
       await triggerDesktopSyncNow(notePage);
 
-      // Verify creation and color change on cloud via Test Lab API
+      // Verify creation, color change, and non-leakage of pinned -> cloud starred via authenticated Cloud API
+      const cloudAuth = await client.impersonate(account.userId);
       let createdTitle = "";
       await expect
         .poll(
@@ -516,12 +571,14 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
             );
             if (!localCreated?.meta?.title) return null;
             createdTitle = localCreated.meta.title;
-            const remoteNotes = await client.listAccountNotes(account.userId);
-            const remote = remoteNotes.find((r) => r.title === createdTitle);
+            const cloudNotes = await client.listCloudNotes(cloudAuth);
+            const remote = cloudNotes.find((r) => r.title === createdTitle);
             return remote
               ? {
                   exists: true,
                   color: remote.color,
+                  remoteStarred: Boolean(remote.starred),
+                  remoteHasPinnedField: "pinned" in remote,
                   localStarred: Boolean(localCreated.meta.starred),
                   localPinned: Boolean(localCreated.meta.pinned),
                 }
@@ -532,6 +589,8 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         .toEqual({
           exists: true,
           color: "mint",
+          remoteStarred: false,
+          remoteHasPinnedField: false,
           localStarred: false,
           localPinned: true,
         });
@@ -762,7 +821,6 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
     try {
       session = await launchIsolatedDayNote({
         stagingCnOrigin: STAGING_CN_ORIGIN,
-        skipLogoutOnTeardown: true,
       });
       const notePage = await session.findWindow(null, 25_000);
       desktopRecorder = await startCdpScreencastRecorder(notePage, {

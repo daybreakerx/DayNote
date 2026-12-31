@@ -66,6 +66,9 @@ test.describe("L3 Desktop Restart Persistence", () => {
       // Close menu if still open
       await notePage1.keyboard.press("Escape").catch(() => {});
 
+      // Hover header inside .group/win so hover-revealed pin/collapse buttons expand from w-0
+      await moreBtn1.hover();
+
       // Toggle pinned (always on top)
       const pinBtn1 = notePage1
         .locator(
@@ -74,6 +77,9 @@ test.describe("L3 Desktop Restart Persistence", () => {
         .first();
       await expect(pinBtn1).toBeVisible({ timeout: 10_000 });
       await pinBtn1.click();
+
+      // Keep window header hovered before clicking hover-revealed collapse button
+      await moreBtn1.hover();
 
       // Toggle collapsed state
       const collapseBtn1 = notePage1

@@ -34,6 +34,18 @@ export interface TestLabNoteSummary {
   updatedAt: string;
 }
 
+export interface CloudNoteMeta {
+  id: string;
+  title: string;
+  color: string;
+  starred: boolean;
+  mcpVisible?: boolean;
+  rev: number;
+  syncSeq: number;
+  updatedAt: string;
+  [key: string]: unknown;
+}
+
 export interface TestLabConflictResult {
   noteId: string;
   title: string;
@@ -201,10 +213,7 @@ export class TestLabClient {
     return data.conflict;
   }
 
-  async authorizeDesktopPkce(
-    auth: ImpersonationResult,
-    params: { codeChallenge: string; state: string; redirectUri: string }
-  ): Promise<string> {
+  private buildUserAuthHeaders(auth: ImpersonationResult): Record<string, string> {
     const authHeaders: Record<string, string> = { "Content-Type": "application/json" };
     if (auth.accessToken) {
       authHeaders.Authorization = `Bearer ${auth.accessToken}`;
@@ -212,6 +221,30 @@ export class TestLabClient {
     if (auth.setCookieHeaders.length > 0) {
       authHeaders.Cookie = auth.setCookieHeaders.map((c) => c.split(";")[0]).join("; ");
     }
+    return authHeaders;
+  }
+
+  /**
+   * Lists notes via the authenticated user API (`GET /v1/notes?fields=meta`), which returns
+   * cloud-authoritative metadata fields including `starred` (not exposed on Test Lab summary route).
+   */
+  async listCloudNotes(auth: ImpersonationResult): Promise<CloudNoteMeta[]> {
+    const resp = await fetch(`${this.origin}/v1/notes?fields=meta`, {
+      method: "GET",
+      headers: this.buildUserAuthHeaders(auth),
+    });
+    if (!resp.ok) {
+      throw new Error(`Failed to list cloud notes (${resp.status}): ${await resp.text()}`);
+    }
+    const data = (await resp.json()) as { notes?: CloudNoteMeta[] };
+    return Array.isArray(data.notes) ? data.notes : [];
+  }
+
+  async authorizeDesktopPkce(
+    auth: ImpersonationResult,
+    params: { codeChallenge: string; state: string; redirectUri: string }
+  ): Promise<string> {
+    const authHeaders = this.buildUserAuthHeaders(auth);
 
     const authorizeResp = await fetch(`${this.origin}/v1/auth/desktop/authorize`, {
       method: "POST",
