@@ -1,0 +1,47 @@
+# 本地隔离、E2E 测试与多渠道发版避坑
+
+> **阅读时机**：修改构建/开发脚本、CI workflow、E2E 测试、应用内更新器、MSIX/NSIS 打包配置或执行发版前阅读。
+
+---
+
+## 1. 开发环境与多实例隔离
+
+- **全链路隔离**：`pnpm tauri dev` / Debug 构建默认隔离在 `.daynote-dev/`，覆盖便签目录、应用配置、WebView2 数据目录（`.daynote-dev/webview`）、OS Keyring 命名空间与单实例锁，确保开发调试不会污染正式用户数据或系统自启注册表。
+- **统一窗口构造器**：所有新窗口（含浮层、速查、设置、托盘、独立文档）必须经统一构造器 `webview_window_builder` 创建，确保继承隔离后的 WebView2 数据目录，避免开发态与正式版 WebView2 锁冲突。
+- **云端测试服联调**：在根目录放置 gitignored `.env.dev`（配置 `DAYNOTE_CLOUD_CN_URL` / `DAYNOTE_CLOUD_GLOBAL_URL` 或 `DAYNOTE_CLOUD_URL`），通过 `start.cmd` 或 `pnpm dev:test` 直连测试服。
+
+## 2. Windows 本地构建与脚本常见坑
+
+- **Vite Watcher 防文件锁 `EBUSY`**：`vite.config.ts` 的 `server.watch.ignored` 必须持续忽略 `.daynote-dev`、`dist`、`target`、`src-tauri`、`crates`、`e2e`，否则 Cargo 编译或测试写盘会触发 Windows 文件锁报错。
+- **PowerShell 5.1 编码陷阱**：Windows 默认 PowerShell 5.1 读写含中文文件（如 MSIX `AppxManifest.xml` 模板）必须显式指定 UTF-8 编码，不可依赖默认 ANSI/GBK 代码页。
+- **代码分包边界**：`vite.config.ts` 仅将首屏必用的核心 Lezer/CodeMirror 包合入基础 chunk，不要把 `@codemirror/language-data` 的按需语言解析器全部打入首屏。
+
+## 3. 自动化 E2E 测试体系与隔离红线
+
+- **L2 九窗 Mock 回归（零密钥）**：
+  - 命令：`pnpm --dir e2e test:mock`（更新 Linux 视觉基线：`pnpm --dir e2e test:mock:update`）。
+  - 覆盖 `src/App.tsx` 全部 9 个窗口视图、健康断言与核心视图截图基线；改动窗口布局或 Mock 预览后需确认无裁切。
+- **L3 真 Windows Debug 桌面同步**：
+  - 先构建带自定义协议特性的 Debug 二进制：`cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol`，再执行 `pnpm --dir e2e test:desktop`。
+  - 离线本地持久化用例零密钥可跑；跨端云同步用例需 Staging 测试环境变量。
+- **测试隔离与 CI 踩坑点**：
+  - 启用 `DAYNOTE_PROFILE_DIR` 时自动跳过单实例锁与 `HKCU` `.md` 文件关联注册，避免污染宿主机注册表。
+  - `DAYNOTE_E2E_AUTH_URL_FILE`（PKCE 授权 URL 捕获）与 WebView2 CDP 调试端口钩子必须严格限定在 `#[cfg(debug_assertions)]`，Release 构建完全剔除。
+  - GitHub Actions 的 Windows Runner 默认为 `en-US` 区域，跑中国区 Staging L3 用例时 harness 必须显式覆写 `DAYNOTE_CLOUD_URL`，且 PKCE 授权请求必须携带 `codeChallengeMethod: "S256"`。
+- 完整跨仓多端 QA 矩阵与产物归档规范见同级仓 `../DayNote-Cloud/docs/qa-automation.md`。
+
+## 4. 多渠道发版与应用内更新
+
+- **分发渠道与关键标识**：
+  - GitHub 远端：`https://github.com/daybreakerx/DayNote.git`（Public）
+  - Microsoft Store：MSIX（Product Identity `Daybreaker.DayNote`，Store ID `9P3XSNWM5Q2J`），商店版由 Microsoft Store 托管更新，不走应用内更新器。
+  - 应用内更新（NSIS 独立版）：`tauri-plugin-updater` 双端点顺序回退——优先 R2 公开镜像 `https://releases-note.daybreaker.cn/latest.json`，回退 GitHub Releases `latest.json`；minisign 公钥在 `src-tauri/tauri.conf.json`，私钥仅存本地仓外及 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`（严禁入库）。
+- **标准发版流程（执行前必须先征得用户确认）**：
+  1. `pnpm bump <x.y.z>` 同步三处版本号（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml`），提交并推送至 `origin main`。
+  2. 打 `v<x.y.z>` tag 并推送，触发 `.github/workflows/release.yml`：校验并构建签名 NSIS `.exe` + `.sig` + `latest.json` 生成 **Draft Release**，同步 `.exe` 到 `gh-pages`，并打包 MSIX Artifact。
+  3. 在 GitHub Releases 核对中英双语更新说明（供应用内更新器按语言自动匹配）并点击 **Publish release**，自动触发 `.github/workflows/publish-packages.yml`：
+     - 将 Release 正文写回 `latest.json`；
+     - 先上传不可变 `.exe`/`.sig` 再发布改写下载 URL 后的 R2 `latest.json`（避免客户端拉到 404）；
+     - 计算 SHA256 自动提交更新 `bucket/daynote.json`（Scoop）；
+     - 通过 `WINGET_TOKEN` 向 `microsoft/winget-pkgs` 提 PR 更新 WinGet（`Daybreaker.DayNote`）；
+     - 自动下载 MSIX Artifact 并连同 Release Notes 提交 Microsoft Store（必要时可通过 `workflow_dispatch` 指定 `target` 单渠道补跑，或用 `sync-msstore-listing.yml` 同步商店文案）。
