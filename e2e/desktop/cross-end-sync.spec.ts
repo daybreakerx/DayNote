@@ -1,128 +1,134 @@
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, expect, test } from "@playwright/test";
+import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { startCdpScreencastRecorder } from "./cdp-recorder";
-import { launchIsolatedDayNote, resolveDayNoteDebugBinary, type DayNoteSession } from "./tauri-harness";
+import {
+  ensureDesktopBinaryOrSkip,
+  launchIsolatedDayNote,
+  type DayNoteSession,
+} from "./tauri-harness";
+import {
+  DEFAULT_STAGING_CN_ORIGIN,
+  ensureTestLabSecretOrSkip,
+  parseProvisionedAccount,
+  signInDesktopViaPkce,
+  TestLabClient,
+} from "./test-lab-client";
 
-const STAGING_CN_ORIGIN = (
-  process.env.DAYNOTE_CLOUD_CN_URL || "https://note-test.daybreaker.cn"
-).replace(/\/+$/, "");
+export { parseProvisionedAccount };
 
-interface ProvisionedAccount {
-  userId: string;
-  email: string;
-}
+const STAGING_CN_ORIGIN = DEFAULT_STAGING_CN_ORIGIN;
 
-interface ProvisionPayload {
-  account?: { id?: string; email?: string };
-  user?: { id?: string; email?: string };
-  userId?: string;
-  id?: string;
-  email?: string;
-}
+// 16x16 valid solid-color PNG encoded as base64 for ClipboardEvent('paste') image upload E2E.
+const SAMPLE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGP4sTiFJMQwqmFUw/DVAAA88f8Q7I9ioQAAAABJRU5ErkJggg==";
 
-export function parseProvisionedAccount(
-  data: ProvisionPayload,
-  fallbackEmail: string
-): ProvisionedAccount {
-  const userId = data.account?.id || data.user?.id || data.userId || data.id;
-  if (!userId) {
-    throw new Error(`Unexpected test-lab provision payload: ${JSON.stringify(data)}`);
-  }
-  return {
-    userId,
-    email: data.account?.email || data.user?.email || data.email || fallbackEmail,
+interface DesktopNoteRecord {
+  content?: string;
+  meta?: {
+    id?: string;
+    title?: string;
+    color?: string;
+    starred?: boolean;
+    pinned?: boolean;
   };
 }
 
-async function provisionTestAccount(
+interface DesktopSyncSnapshot {
+  status?: string;
+  loggedIn?: boolean;
+  email?: string | null;
+  conflicts?: Array<{ title?: string; conflictFileName?: string; reason?: string }>;
+}
+
+function makeRunId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+async function openImpersonatedWebPage(
   secret: string,
-  runId: string
-): Promise<ProvisionedAccount> {
-  const email = `qa-${runId}-desktop@e2e.daynote.test`;
-  const resp = await fetch(`${STAGING_CN_ORIGIN}/v1/test-lab/accounts`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Test-Lab-Secret": secret,
-    },
-    body: JSON.stringify({
-      email,
-      displayName: `QA Desktop ${runId}`,
-      preset: "pro_monthly",
-    }),
+  userId: string,
+  videoDir: string
+): Promise<{ browser: Browser; context: BrowserContext; page: Page }> {
+  const browser = await chromium.launch();
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    recordVideo: { dir: videoDir },
   });
-  if (!resp.ok) {
-    throw new Error(`Failed to provision test account (${resp.status}): ${await resp.text()}`);
-  }
-  const data = (await resp.json()) as ProvisionPayload;
-  return parseProvisionedAccount(data, email);
-}
-
-async function impersonateAccount(
-  secret: string,
-  userId: string
-): Promise<{ accessToken: string; setCookieHeaders: string[] }> {
-  const resp = await fetch(`${STAGING_CN_ORIGIN}/v1/test-lab/accounts/${userId}/impersonate`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Test-Lab-Secret": secret,
-    },
-  });
-  if (!resp.ok) {
-    throw new Error(`Failed to impersonate account (${resp.status}): ${await resp.text()}`);
-  }
-  const setCookieHeaders = resp.headers.getSetCookie ? resp.headers.getSetCookie() : [];
-  const data = (await resp.json()) as { accessToken?: string; token?: string };
-  return {
-    accessToken: data.accessToken || data.token || "",
-    setCookieHeaders,
-  };
-}
-
-async function deleteTestAccount(secret: string, userId: string): Promise<void> {
-  // Always hard-delete ONLY the per-run test account via /reset; NEVER call /wipe!
-  await fetch(`${STAGING_CN_ORIGIN}/v1/test-lab/accounts/${userId}/reset`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Test-Lab-Secret": secret,
-    },
-    body: JSON.stringify({ mode: "hard_delete", clearTrialHistory: true }),
-  }).catch(() => {});
-}
-
-async function waitForAuthUrlFile(filePath: string, timeoutMs = 20_000): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (fs.existsSync(filePath)) {
-      const content = fs.readFileSync(filePath, "utf8").trim();
-      if (content.startsWith("http://") || content.startsWith("https://")) {
-        return content;
-      }
+  const page = await context.newPage();
+  const resp = await page.request.post(
+    `${STAGING_CN_ORIGIN}/v1/test-lab/accounts/${userId}/impersonate`,
+    {
+      headers: {
+        "X-Test-Lab-Secret": secret,
+      },
     }
-    await new Promise((r) => setTimeout(r, 200));
+  );
+  expect(
+    resp.ok(),
+    `Web impersonate failed (${resp.status()}): ${await resp.text()}`
+  ).toBe(true);
+  await page.goto(STAGING_CN_ORIGIN, { waitUntil: "domcontentloaded" });
+  return { browser, context, page };
+}
+
+async function triggerDesktopSyncNow(notePage: Page): Promise<void> {
+  await notePage.evaluate(async () => {
+    const internals = (window as unknown as {
+      __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    await internals?.invoke?.("sync_cloud_now").catch(() => {});
+  });
+}
+
+async function listDesktopNotes(notePage: Page): Promise<DesktopNoteRecord[]> {
+  return await notePage.evaluate(async () => {
+    const internals = (window as unknown as {
+      __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<DesktopNoteRecord[]> };
+    }).__TAURI_INTERNALS__;
+    return (await internals?.invoke?.("list_notes")) || [];
+  });
+}
+
+async function getDesktopSyncSnapshot(notePage: Page): Promise<DesktopSyncSnapshot> {
+  return await notePage.evaluate(async () => {
+    const internals = (window as unknown as {
+      __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<DesktopSyncSnapshot> };
+    }).__TAURI_INTERNALS__;
+    return (await internals?.invoke?.("get_sync_snapshot")) || {};
+  });
+}
+
+function findLocalMdByMarker(notesDir: string, marker: string): { fileName: string; fullPath: string; content: string } | null {
+  const mdFiles = fs
+    .readdirSync(notesDir)
+    .filter((name) => name.toLowerCase().endsWith(".md"));
+  for (const fileName of mdFiles) {
+    const fullPath = path.join(notesDir, fileName);
+    const content = fs.readFileSync(fullPath, "utf8");
+    if (content.includes(marker)) {
+      return { fileName, fullPath, content };
+    }
   }
-  throw new Error(`Timed out waiting for DAYNOTE_E2E_AUTH_URL_FILE at ${filePath}`);
+  return null;
 }
 
 test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", () => {
-  test("authenticates via PKCE loopback and syncs notes bidirectionally with Web", async (
+  test("authenticates via PKCE loopback and syncs notes bidirectionally with Web @golden", async (
     {},
     testInfo
   ) => {
-    const testLabSecret = process.env.TEST_LAB_SECRET || "";
-    const binaryPath = resolveDayNoteDebugBinary();
-    test.skip(!testLabSecret, "TEST_LAB_SECRET is not configured; skipping cloud sync E2E.");
-    test.skip(!fs.existsSync(binaryPath), `Debug binary missing at ${binaryPath}`);
+    ensureDesktopBinaryOrSkip(test.skip);
+    const testLabSecret = ensureTestLabSecretOrSkip(test.skip);
 
-    const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const account = await provisionTestAccount(testLabSecret, runId);
+    const runId = makeRunId();
+    const client = new TestLabClient({ secret: testLabSecret, origin: STAGING_CN_ORIGIN });
+    const account = await client.createAccount({ runId, suffix: "golden" });
+
     let session: DayNoteSession | null = null;
     const desktopVideoPath = testInfo.outputPath("desktop-cross-end-sync.mp4");
     let desktopRecorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | null = null;
-    let webBrowser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+    let webBrowser: Browser | null = null;
 
     try {
       session = await launchIsolatedDayNote({ stagingCnOrigin: STAGING_CN_ORIGIN });
@@ -131,82 +137,8 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         outputMp4Path: desktopVideoPath,
       });
 
-      // 1. Trigger real desktop PKCE login via Tauri IPC (writes auth URL to DAYNOTE_E2E_AUTH_URL_FILE)
-      await notePage.evaluate(async () => {
-        const internals = (window as unknown as {
-          __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-        }).__TAURI_INTERNALS__;
-        if (!internals?.invoke) {
-          throw new Error("Tauri IPC bridge unavailable inside WebView2");
-        }
-        await internals.invoke("start_cloud_login");
-      });
-
-      const authUrlRaw = await waitForAuthUrlFile(session.authUrlFile, 20_000);
-      const authUrl = new URL(authUrlRaw);
-      const challenge = authUrl.searchParams.get("challenge") || "";
-      const state = authUrl.searchParams.get("state") || "";
-      const redirectUri = authUrl.searchParams.get("redirect_uri") || "";
-      expect(challenge).not.toBe("");
-      expect(state).not.toBe("");
-      expect(redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
-
-      // 2. Impersonate the Staging account & authorize desktop PKCE via real API
-      const { accessToken, setCookieHeaders } = await impersonateAccount(
-        testLabSecret,
-        account.userId
-      );
-      const authHeaders: Record<string, string> = { "Content-Type": "application/json" };
-      if (accessToken) {
-        authHeaders.Authorization = `Bearer ${accessToken}`;
-      }
-      if (setCookieHeaders.length > 0) {
-        authHeaders.Cookie = setCookieHeaders.map((c) => c.split(";")[0]).join("; ");
-      }
-
-      const authorizeResp = await fetch(`${STAGING_CN_ORIGIN}/v1/auth/desktop/authorize`, {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify({
-          codeChallenge: challenge,
-          codeChallengeMethod: "S256",
-          state,
-          redirectUri,
-        }),
-      });
-      expect(
-        authorizeResp.ok,
-        `Desktop authorize failed (${authorizeResp.status}): ${authorizeResp.ok ? "" : await authorizeResp.text()}`
-      ).toBe(true);
-      const authorizeJson = (await authorizeResp.json()) as {
-        code?: string;
-        callbackUrl?: string;
-        redirectUrl?: string;
-      };
-
-      const callbackUrl =
-        authorizeJson.callbackUrl ||
-        authorizeJson.redirectUrl ||
-        `${redirectUri}?code=${encodeURIComponent(authorizeJson.code || "")}&state=${encodeURIComponent(state)}`;
-
-      const cbResp = await fetch(callbackUrl);
-      expect(cbResp.ok, `Loopback PKCE callback failed: ${cbResp.status}`).toBe(true);
-
-      // 3. Verify Desktop enters authenticated signed-in state
-      await expect
-        .poll(
-          async () => {
-            return await notePage.evaluate(async () => {
-              const internals = (window as unknown as {
-                __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<{ email?: string; status?: string }> };
-              }).__TAURI_INTERNALS__;
-              const snap = await internals?.invoke?.("get_sync_snapshot");
-              return snap?.email || "";
-            });
-          },
-          { timeout: 20_000, intervals: [400, 700, 1000] }
-        )
-        .toBe(account.email);
+      // 1-3. Real desktop PKCE loopback login
+      await signInDesktopViaPkce(notePage, session.authUrlFile, client, account);
 
       // 4. Desktop writes a unique Markdown note and triggers sync
       const syncMarker = `CrossEndSync-${runId}`;
@@ -217,7 +149,6 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await notePage.keyboard.type(`# ${syncMarker}\n\nInitial content from Windows Desktop`);
 
       // Toggle local pinned state to explicitly verify pinned stays local-only
-      // (zh-CN: "窗口置顶"/"取消置顶", en: "Always on top"/"Unpin window")
       const pinBtn = notePage
         .locator(
           'button[aria-label*="置顶"], button[aria-label*="Always on top"], button[aria-label*="Pin"], button[aria-label*="Unpin"]'
@@ -227,12 +158,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await pinBtn.click();
 
       await notePage.waitForTimeout(1200);
-      await notePage.evaluate(async () => {
-        const internals = (window as unknown as {
-          __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
-        }).__TAURI_INTERNALS__;
-        await internals?.invoke?.("sync_cloud_now").catch(() => {});
-      });
+      await triggerDesktopSyncNow(notePage);
 
       const desktopShot1 = testInfo.outputPath("milestone-1-desktop-pushed.png");
       await notePage.screenshot({ path: desktopShot1 });
@@ -241,27 +167,15 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         contentType: "image/png",
       });
 
-      // 5. Open a second regular Playwright Chromium browser logged into Staging Web
-      webBrowser = await chromium.launch();
-      const webContext = await webBrowser.newContext({
-        viewport: { width: 1280, height: 800 },
-        recordVideo: { dir: testInfo.outputPath("web-videos") },
-      });
-      const webPage = await webContext.newPage();
-      const webImpersonateResp = await webPage.request.post(
-        `${STAGING_CN_ORIGIN}/v1/test-lab/accounts/${account.userId}/impersonate`,
-        {
-          headers: {
-            "X-Test-Lab-Secret": testLabSecret,
-          },
-        }
+      // 5. Open Staging Web logged into the same test account
+      const web = await openImpersonatedWebPage(
+        testLabSecret,
+        account.userId,
+        testInfo.outputPath("web-videos")
       );
-      expect(
-        webImpersonateResp.ok(),
-        `Web impersonate failed (${webImpersonateResp.status()}): ${await webImpersonateResp.text()}`
-      ).toBe(true);
+      webBrowser = web.browser;
+      const webPage = web.page;
 
-      await webPage.goto(STAGING_CN_ORIGIN, { waitUntil: "domcontentloaded" });
       const syncedNoteItem = webPage.getByText(syncMarker).first();
       await expect(syncedNoteItem).toBeVisible({ timeout: 25_000 });
       await syncedNoteItem.click();
@@ -295,21 +209,14 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       await expect
         .poll(
           async () => {
-            return await notePage.evaluate(async (marker: string) => {
-              const internals = (window as unknown as {
-                __TAURI_INTERNALS__?: {
-                  invoke?: (cmd: string) => Promise<Array<{ content?: string; meta?: { starred?: boolean; pinned?: boolean } }>>;
-                };
-              }).__TAURI_INTERNALS__;
-              await internals?.invoke?.("sync_cloud_now").catch(() => {});
-              const notes = (await internals?.invoke?.("list_notes")) || [];
-              const target = notes.find((n) => (n.content || "").includes(marker));
-              return {
-                hasWebEdit: Boolean(target?.content?.includes(marker)),
-                starred: Boolean(target?.meta?.starred),
-                pinned: Boolean(target?.meta?.pinned),
-              };
-            }, webEditMarker);
+            await triggerDesktopSyncNow(notePage);
+            const notes = await listDesktopNotes(notePage);
+            const target = notes.find((n) => (n.content || "").includes(webEditMarker));
+            return {
+              hasWebEdit: Boolean(target?.content?.includes(webEditMarker)),
+              starred: Boolean(target?.meta?.starred),
+              pinned: Boolean(target?.meta?.pinned),
+            };
           },
           { timeout: 25_000, intervals: [500, 1000, 1500] }
         )
@@ -330,7 +237,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
         contentType: "image/png",
       });
 
-      await webContext.close();
+      await web.context.close();
     } finally {
       if (desktopRecorder) {
         const result = await desktopRecorder.stop();
@@ -347,7 +254,626 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
       if (session) {
         await session.teardown();
       }
-      await deleteTestAccount(testLabSecret, account.userId);
+      await client.resetAccount(account.userId);
+    }
+  });
+
+  test("preserves local edits and creates a conflict copy on remote conflict without overwriting local content @full", async (
+    {},
+    testInfo
+  ) => {
+    ensureDesktopBinaryOrSkip(test.skip);
+    const testLabSecret = ensureTestLabSecretOrSkip(test.skip);
+
+    const runId = makeRunId();
+    const client = new TestLabClient({ secret: testLabSecret, origin: STAGING_CN_ORIGIN });
+    const account = await client.createAccount({ runId, suffix: "conflict" });
+
+    let session: DayNoteSession | null = null;
+    const desktopVideoPath = testInfo.outputPath("desktop-sync-conflict.mp4");
+    let desktopRecorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | null = null;
+
+    try {
+      session = await launchIsolatedDayNote({ stagingCnOrigin: STAGING_CN_ORIGIN });
+      const notePage = await session.findWindow(null, 25_000);
+      desktopRecorder = await startCdpScreencastRecorder(notePage, {
+        outputMp4Path: desktopVideoPath,
+      });
+
+      await signInDesktopViaPkce(notePage, session.authUrlFile, client, account);
+
+      // 1. Create baseline note and sync it to Staging Cloud
+      const baseMarker = `ConflictBase-${runId}`;
+      const editor = notePage.locator(".cm-content").first();
+      await expect(editor).toBeVisible();
+      await editor.click();
+      await notePage.keyboard.press("Control+A");
+      await notePage.keyboard.type(`# ${baseMarker}\n\nBaseline synced content.`);
+
+      await expect
+        .poll(() => Boolean(findLocalMdByMarker(session!.notesDir, baseMarker)), {
+          timeout: 15_000,
+          intervals: [300, 500, 800],
+        })
+        .toBe(true);
+
+      await triggerDesktopSyncNow(notePage);
+
+      let remoteNoteId = "";
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            const remoteNotes = await client.listAccountNotes(account.userId);
+            const desktopNotes = await listDesktopNotes(notePage);
+            const localNote = desktopNotes.find((n) => (n.content || "").includes(baseMarker));
+            const localTitle = localNote?.meta?.title || "";
+            const matched =
+              remoteNotes.find((r) => r.title === localTitle) ||
+              (remoteNotes.length === 1 ? remoteNotes[0] : undefined);
+            if (matched?.id) {
+              remoteNoteId = matched.id;
+              return true;
+            }
+            return false;
+          },
+          { timeout: 25_000, intervals: [500, 1000, 1500] }
+        )
+        .toBe(true);
+
+      const desktopNotesBefore = await listDesktopNotes(notePage);
+      const localNote = desktopNotesBefore.find((n) => (n.content || "").includes(baseMarker));
+      const localNoteId = localNote?.meta?.id || "";
+      expect(localNoteId, "Expected local note ID before conflict").not.toBe("");
+
+      // 2. Pause sync to deterministically create concurrent local edit + remote conflict
+      await notePage.evaluate(async () => {
+        const internals = (window as unknown as {
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        }).__TAURI_INTERNALS__;
+        await internals?.invoke?.("set_cloud_sync_enabled", { enabled: false });
+      });
+
+      const localDirtyMarker = `LocalDirtyEdit-${runId}`;
+      await editor.click();
+      await notePage.keyboard.press("End");
+      await notePage.keyboard.type(`\n\n${localDirtyMarker}`);
+
+      await expect
+        .poll(() => Boolean(findLocalMdByMarker(session!.notesDir, localDirtyMarker)), {
+          timeout: 15_000,
+          intervals: [300, 500, 800],
+        })
+        .toBe(true);
+
+      // 3. Inject remote conflict on Staging Cloud (bumps rev & appends Test Lab Conflict marker)
+      const conflictInfo = await client.injectNoteConflict(account.userId, remoteNoteId);
+      expect(conflictInfo.rev).toBeGreaterThan(conflictInfo.previousRev);
+
+      // 4. First verify active editing_dirty_notes guard defers overwrite while editing
+      await notePage.evaluate(async (noteId: string) => {
+        const internals = (window as unknown as {
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        }).__TAURI_INTERNALS__;
+        await internals?.invoke?.("set_note_editing_dirty", { noteId, dirty: true });
+        await internals?.invoke?.("set_cloud_sync_enabled", { enabled: true });
+        await internals?.invoke?.("sync_cloud_now").catch(() => {});
+      }, localNoteId);
+
+      // While marked dirty, local note content must NOT be overwritten
+      await notePage.waitForTimeout(1_500);
+      expect(
+        Boolean(findLocalMdByMarker(session.notesDir, localDirtyMarker)),
+        "Expected local dirty content to remain untouched while editing_dirty_notes is set"
+      ).toBe(true);
+
+      // 5. Clear dirty flag and sync -> verify conflict copy preserves local edit & remote update arrives
+      await notePage.evaluate(async (noteId: string) => {
+        const internals = (window as unknown as {
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        }).__TAURI_INTERNALS__;
+        await internals?.invoke?.("set_note_editing_dirty", { noteId, dirty: false });
+        await internals?.invoke?.("sync_cloud_now").catch(() => {});
+      }, localNoteId);
+
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            const mdFiles = fs
+              .readdirSync(session!.notesDir)
+              .filter((name) => name.toLowerCase().endsWith(".md"));
+            const conflictFiles = mdFiles.filter((name) => /冲突|conflict/i.test(name));
+            const localPreservedInConflictCopy = conflictFiles.some((name) =>
+              fs.readFileSync(path.join(session!.notesDir, name), "utf8").includes(localDirtyMarker)
+            );
+            const remoteArrived = mdFiles.some((name) =>
+              fs
+                .readFileSync(path.join(session!.notesDir, name), "utf8")
+                .includes("Test Lab Conflict Injected")
+            );
+            const snap = await getDesktopSyncSnapshot(notePage);
+            return {
+              hasConflictCopy: conflictFiles.length > 0,
+              localPreservedInConflictCopy,
+              remoteArrived,
+              recordedConflict: (snap.conflicts?.length || 0) > 0,
+            };
+          },
+          { timeout: 25_000, intervals: [500, 1000, 1500] }
+        )
+        .toEqual({
+          hasConflictCopy: true,
+          localPreservedInConflictCopy: true,
+          remoteArrived: true,
+          recordedConflict: true,
+        });
+
+      const shotPath = testInfo.outputPath("desktop-sync-conflict.png");
+      await notePage.screenshot({ path: shotPath });
+      await testInfo.attach("desktop-sync-conflict.png", {
+        path: shotPath,
+        contentType: "image/png",
+      });
+    } finally {
+      if (desktopRecorder) {
+        const result = await desktopRecorder.stop();
+        if (result.mode === "mp4" && fs.existsSync(result.outputPath)) {
+          await testInfo.attach("desktop-sync-conflict.mp4", {
+            path: result.outputPath,
+            contentType: "video/mp4",
+          });
+        }
+      }
+      if (session) {
+        await session.teardown();
+      }
+      await client.resetAccount(account.userId);
+    }
+  });
+
+  test("syncs note creation, color change (without leaking pinned to starred), and deletion across desktop and Web @full", async (
+    {},
+    testInfo
+  ) => {
+    ensureDesktopBinaryOrSkip(test.skip);
+    const testLabSecret = ensureTestLabSecretOrSkip(test.skip);
+
+    const runId = makeRunId();
+    const client = new TestLabClient({ secret: testLabSecret, origin: STAGING_CN_ORIGIN });
+    const account = await client.createAccount({ runId, suffix: "lifecycle" });
+
+    let session: DayNoteSession | null = null;
+    const desktopVideoPath = testInfo.outputPath("desktop-sync-lifecycle.mp4");
+    let desktopRecorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | null = null;
+    let webBrowser: Browser | null = null;
+
+    try {
+      session = await launchIsolatedDayNote({ stagingCnOrigin: STAGING_CN_ORIGIN });
+      const notePage = await session.findWindow(null, 25_000);
+      desktopRecorder = await startCdpScreencastRecorder(notePage, {
+        outputMp4Path: desktopVideoPath,
+      });
+
+      await signInDesktopViaPkce(notePage, session.authUrlFile, client, account);
+
+      // 1. Create a new note via desktop More Options -> New tab
+      const moreBtn = notePage
+        .locator('button[aria-label="更多选项"], button[aria-label="More options"]')
+        .first();
+      await expect(moreBtn).toBeVisible();
+      await moreBtn.click();
+
+      const newTabBtn = notePage
+        .locator('button:has-text("新建标签页"), button:has-text("New tab")')
+        .first();
+      await expect(newTabBtn).toBeVisible({ timeout: 10_000 });
+      await newTabBtn.click();
+
+      const lifecycleMarker = `SyncLifecycle-${runId}`;
+      const editor = notePage.locator(".cm-content").first();
+      await expect(editor).toBeVisible();
+      await editor.click();
+      await notePage.keyboard.press("Control+A");
+      await notePage.keyboard.type(`# ${lifecycleMarker}\n\nCreated on desktop for lifecycle sync.`);
+
+      await expect
+        .poll(() => Boolean(findLocalMdByMarker(session!.notesDir, lifecycleMarker)), {
+          timeout: 15_000,
+          intervals: [300, 500, 800],
+        })
+        .toBe(true);
+
+      // 2. Change note color to mint & toggle local pinned (must NOT turn into cloud starred)
+      await moreBtn.click();
+      const mintSwatch = notePage
+        .locator('button[aria-label="薄荷"], button[aria-label="Mint"]')
+        .first();
+      await expect(mintSwatch).toBeVisible({ timeout: 10_000 });
+      await mintSwatch.click();
+      await notePage.keyboard.press("Escape").catch(() => {});
+
+      const pinBtn = notePage
+        .locator(
+          'button[aria-label*="置顶"], button[aria-label*="Always on top"], button[aria-label*="Pin"], button[aria-label*="Unpin"]'
+        )
+        .first();
+      await expect(pinBtn).toBeVisible();
+      await pinBtn.click();
+
+      await notePage.waitForTimeout(1_000);
+      await triggerDesktopSyncNow(notePage);
+
+      // Verify creation and color change on cloud via Test Lab API
+      let createdTitle = "";
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            const desktopNotes = await listDesktopNotes(notePage);
+            const localCreated = desktopNotes.find((n) =>
+              (n.content || "").includes(lifecycleMarker)
+            );
+            if (!localCreated?.meta?.title) return null;
+            createdTitle = localCreated.meta.title;
+            const remoteNotes = await client.listAccountNotes(account.userId);
+            const remote = remoteNotes.find((r) => r.title === createdTitle);
+            return remote
+              ? {
+                  exists: true,
+                  color: remote.color,
+                  localStarred: Boolean(localCreated.meta.starred),
+                  localPinned: Boolean(localCreated.meta.pinned),
+                }
+              : null;
+          },
+          { timeout: 25_000, intervals: [500, 1000, 1500] }
+        )
+        .toEqual({
+          exists: true,
+          color: "mint",
+          localStarred: false,
+          localPinned: true,
+        });
+
+      // Verify Web shows the created note
+      const web = await openImpersonatedWebPage(
+        testLabSecret,
+        account.userId,
+        testInfo.outputPath("web-videos-lifecycle")
+      );
+      webBrowser = web.browser;
+      const webPage = web.page;
+
+      await expect(webPage.getByText(lifecycleMarker).first()).toBeVisible({ timeout: 25_000 });
+
+      // 3. Delete the created note on desktop (two-click custom confirm, zero window.confirm)
+      await moreBtn.click();
+      const deleteBtn = notePage
+        .locator('button:has-text("删除便签"), button:has-text("Delete note")')
+        .first();
+      await expect(deleteBtn).toBeVisible({ timeout: 10_000 });
+      await deleteBtn.click();
+
+      const confirmDeleteBtn = notePage
+        .locator('button:has-text("再次点击确认删除"), button:has-text("Click again to confirm delete")')
+        .first();
+      await expect(confirmDeleteBtn).toBeVisible({ timeout: 10_000 });
+      await confirmDeleteBtn.click();
+
+      // Verify deletion propagates to cloud and Web
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            const remoteNotes = await client.listAccountNotes(account.userId);
+            return remoteNotes.some((r) => r.title === createdTitle);
+          },
+          { timeout: 25_000, intervals: [500, 1000, 1500] }
+        )
+        .toBe(false);
+
+      await webPage.reload({ waitUntil: "domcontentloaded" });
+      await expect(webPage.getByText(lifecycleMarker)).toHaveCount(0, { timeout: 15_000 });
+
+      await web.context.close();
+    } finally {
+      if (desktopRecorder) {
+        const result = await desktopRecorder.stop();
+        if (result.mode === "mp4" && fs.existsSync(result.outputPath)) {
+          await testInfo.attach("desktop-sync-lifecycle.mp4", {
+            path: result.outputPath,
+            contentType: "video/mp4",
+          });
+        }
+      }
+      if (webBrowser) {
+        await webBrowser.close().catch(() => {});
+      }
+      if (session) {
+        await session.teardown();
+      }
+      await client.resetAccount(account.userId);
+    }
+  });
+
+  test("uploads pasted PNG via ClipboardEvent('paste') and renders image with naturalWidth > 0 on Web @full", async (
+    {},
+    testInfo
+  ) => {
+    ensureDesktopBinaryOrSkip(test.skip);
+    const testLabSecret = ensureTestLabSecretOrSkip(test.skip);
+
+    const runId = makeRunId();
+    const client = new TestLabClient({ secret: testLabSecret, origin: STAGING_CN_ORIGIN });
+    const account = await client.createAccount({ runId, suffix: "paste-img" });
+
+    let session: DayNoteSession | null = null;
+    const desktopVideoPath = testInfo.outputPath("desktop-sync-paste-image.mp4");
+    let desktopRecorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | null = null;
+    let webBrowser: Browser | null = null;
+
+    try {
+      session = await launchIsolatedDayNote({ stagingCnOrigin: STAGING_CN_ORIGIN });
+      const notePage = await session.findWindow(null, 25_000);
+      desktopRecorder = await startCdpScreencastRecorder(notePage, {
+        outputMp4Path: desktopVideoPath,
+      });
+
+      await signInDesktopViaPkce(notePage, session.authUrlFile, client, account);
+
+      const pasteMarker = `PasteImgSync-${runId}`;
+      const editor = notePage.locator(".cm-content").first();
+      await expect(editor).toBeVisible();
+      await editor.click();
+      await notePage.keyboard.press("Control+A");
+      await notePage.keyboard.type(`# ${pasteMarker}\n\nPasted image:\n\n`);
+
+      // Dispatch a synthetic PNG ClipboardEvent('paste') inside WebView2 to trigger savePastedImage
+      const dispatched = await notePage.evaluate((pngBase64: string) => {
+        const cmContent = document.querySelector(".cm-content") as HTMLElement | null;
+        if (!cmContent) return false;
+        cmContent.focus();
+
+        const binary = atob(pngBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const file = new File([bytes], "e2e-paste.png", { type: "image/png" });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+
+        const pasteEvent = new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        });
+        cmContent.dispatchEvent(pasteEvent);
+        return true;
+      }, SAMPLE_PNG_BASE64);
+      expect(dispatched).toBe(true);
+
+      // Verify local assets/ image file is created and referenced in the .md file
+      const assetsDir = path.join(session.notesDir, "assets");
+      await expect
+        .poll(
+          () => {
+            if (!fs.existsSync(assetsDir)) return false;
+            const assetFiles = fs.readdirSync(assetsDir);
+            if (assetFiles.length === 0) return false;
+            const localMd = findLocalMdByMarker(session!.notesDir, pasteMarker);
+            return Boolean(localMd?.content.includes("assets/"));
+          },
+          { timeout: 20_000, intervals: [300, 500, 800] }
+        )
+        .toBe(true);
+
+      // Sync desktop note + uploaded WebP asset to Staging Cloud
+      await notePage.waitForTimeout(1_000);
+      await triggerDesktopSyncNow(notePage);
+
+      const web = await openImpersonatedWebPage(
+        testLabSecret,
+        account.userId,
+        testInfo.outputPath("web-videos-paste-img")
+      );
+      webBrowser = web.browser;
+      const webPage = web.page;
+
+      // Retry sync while waiting for note to appear on Web
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            const visible = await webPage.getByText(pasteMarker).first().isVisible().catch(() => false);
+            if (!visible) {
+              await webPage.reload({ waitUntil: "domcontentloaded" });
+              return await webPage.getByText(pasteMarker).first().isVisible().catch(() => false);
+            }
+            return true;
+          },
+          { timeout: 30_000, intervals: [1000, 1500, 2000] }
+        )
+        .toBe(true);
+
+      await webPage.getByText(pasteMarker).first().click();
+
+      // Verify the synced image renders in Web editor with naturalWidth > 0 (ignoring .cm-widgetBuffer)
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            return await webPage.evaluate(() => {
+              const imgs = Array.from(document.querySelectorAll("main img")).filter(
+                (el) => !el.classList.contains("cm-widgetBuffer")
+              ) as HTMLImageElement[];
+              return imgs.some((img) => img.complete && img.naturalWidth > 0);
+            });
+          },
+          { timeout: 30_000, intervals: [800, 1200, 1500] }
+        )
+        .toBe(true);
+
+      const webImgShot = testInfo.outputPath("web-synced-pasted-image.png");
+      await webPage.screenshot({ path: webImgShot });
+      await testInfo.attach("web-synced-pasted-image.png", {
+        path: webImgShot,
+        contentType: "image/png",
+      });
+
+      await web.context.close();
+    } finally {
+      if (desktopRecorder) {
+        const result = await desktopRecorder.stop();
+        if (result.mode === "mp4" && fs.existsSync(result.outputPath)) {
+          await testInfo.attach("desktop-sync-paste-image.mp4", {
+            path: result.outputPath,
+            contentType: "video/mp4",
+          });
+        }
+      }
+      if (webBrowser) {
+        await webBrowser.close().catch(() => {});
+      }
+      if (session) {
+        await session.teardown();
+      }
+      await client.resetAccount(account.userId);
+    }
+  });
+
+  test("stops syncing after logout while keeping local .md files intact @full", async (
+    {},
+    testInfo
+  ) => {
+    ensureDesktopBinaryOrSkip(test.skip);
+    const testLabSecret = ensureTestLabSecretOrSkip(test.skip);
+
+    const runId = makeRunId();
+    const client = new TestLabClient({ secret: testLabSecret, origin: STAGING_CN_ORIGIN });
+    const account = await client.createAccount({ runId, suffix: "logout" });
+
+    let session: DayNoteSession | null = null;
+    const desktopVideoPath = testInfo.outputPath("desktop-sync-logout.mp4");
+    let desktopRecorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | null = null;
+    let webBrowser: Browser | null = null;
+
+    try {
+      session = await launchIsolatedDayNote({
+        stagingCnOrigin: STAGING_CN_ORIGIN,
+        skipLogoutOnTeardown: true,
+      });
+      const notePage = await session.findWindow(null, 25_000);
+      desktopRecorder = await startCdpScreencastRecorder(notePage, {
+        outputMp4Path: desktopVideoPath,
+      });
+
+      await signInDesktopViaPkce(notePage, session.authUrlFile, client, account);
+
+      // 1. Write and sync baseline note before logout
+      const beforeLogoutMarker = `BeforeLogout-${runId}`;
+      const editor = notePage.locator(".cm-content").first();
+      await expect(editor).toBeVisible();
+      await editor.click();
+      await notePage.keyboard.press("Control+A");
+      await notePage.keyboard.type(`# ${beforeLogoutMarker}\n\nSynced before logout.`);
+
+      await expect
+        .poll(() => Boolean(findLocalMdByMarker(session!.notesDir, beforeLogoutMarker)), {
+          timeout: 15_000,
+          intervals: [300, 500, 800],
+        })
+        .toBe(true);
+
+      await expect
+        .poll(
+          async () => {
+            await triggerDesktopSyncNow(notePage);
+            const remoteNotes = await client.listAccountNotes(account.userId);
+            return remoteNotes.length > 0;
+          },
+          { timeout: 25_000, intervals: [500, 1000, 1500] }
+        )
+        .toBe(true);
+
+      // 2. Log out from desktop cloud sync
+      await notePage.evaluate(async () => {
+        const internals = (window as unknown as {
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
+        }).__TAURI_INTERNALS__;
+        await internals?.invoke?.("logout_cloud");
+      });
+
+      await expect
+        .poll(
+          async () => {
+            const snap = await getDesktopSyncSnapshot(notePage);
+            return { loggedIn: Boolean(snap.loggedIn), status: snap.status || "" };
+          },
+          { timeout: 15_000, intervals: [300, 500, 800] }
+        )
+        .toEqual({ loggedIn: false, status: "logged_out" });
+
+      // 3. Verify local .md remains intact after logout
+      const intactBeforeEdit = findLocalMdByMarker(session.notesDir, beforeLogoutMarker);
+      expect(intactBeforeEdit, "Expected local .md to remain intact after logout").not.toBeNull();
+
+      // 4. Edit note offline after logout -> verify local .md saves cleanly
+      const afterLogoutMarker = `AfterLogoutLocalOnly-${runId}`;
+      await editor.click();
+      await notePage.keyboard.press("End");
+      await notePage.keyboard.type(`\n\n${afterLogoutMarker}`);
+
+      await expect
+        .poll(() => Boolean(findLocalMdByMarker(session!.notesDir, afterLogoutMarker)), {
+          timeout: 15_000,
+          intervals: [300, 500, 800],
+        })
+        .toBe(true);
+
+      // Wait briefly and verify Web does NOT receive the post-logout local edit
+      await notePage.waitForTimeout(3_000);
+
+      const web = await openImpersonatedWebPage(
+        testLabSecret,
+        account.userId,
+        testInfo.outputPath("web-videos-logout")
+      );
+      webBrowser = web.browser;
+      const webPage = web.page;
+
+      const noteItem = webPage.getByText(beforeLogoutMarker).first();
+      await expect(noteItem).toBeVisible({ timeout: 25_000 });
+      await noteItem.click();
+
+      const webEditor = webPage.locator(".cm-content, textarea").first();
+      await expect(webEditor).toContainText("Synced before logout.", { timeout: 15_000 });
+      await expect(webEditor).not.toContainText(afterLogoutMarker);
+
+      // Confirm local .md still holds both markers intact
+      const finalLocal = findLocalMdByMarker(session.notesDir, afterLogoutMarker);
+      expect(finalLocal).not.toBeNull();
+      expect(finalLocal!.content).toContain(beforeLogoutMarker);
+
+      await web.context.close();
+    } finally {
+      if (desktopRecorder) {
+        const result = await desktopRecorder.stop();
+        if (result.mode === "mp4" && fs.existsSync(result.outputPath)) {
+          await testInfo.attach("desktop-sync-logout.mp4", {
+            path: result.outputPath,
+            contentType: "video/mp4",
+          });
+        }
+      }
+      if (webBrowser) {
+        await webBrowser.close().catch(() => {});
+      }
+      if (session) {
+        await session.teardown();
+      }
+      await client.resetAccount(account.userId);
     }
   });
 });
