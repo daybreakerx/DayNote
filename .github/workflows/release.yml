@@ -10,12 +10,33 @@ on:
         description: "Version to release (e.g. 0.2.0). Leave empty for a draft placeholder."
         required: false
         default: ""
+      skip_e2e:
+        description: "EMERGENCY ONLY: Skip pre-release L2 (Mock) + L3 (Desktop Sync) Golden E2E gates"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
+  e2e-mock-gate:
+    if: ${{ inputs.skip_e2e != true }}
+    uses: ./.github/workflows/e2e-mock.yml
+    with:
+      scope: golden
+      update_baselines: false
+
+  e2e-desktop-gate:
+    if: ${{ inputs.skip_e2e != true }}
+    uses: ./.github/workflows/e2e-desktop-sync.yml
+    with:
+      scope: golden
+    secrets: inherit
+
   release-windows:
+    needs: [e2e-mock-gate, e2e-desktop-gate]
+    if: ${{ !cancelled() && (needs.e2e-mock-gate.result == 'success' || needs.e2e-mock-gate.result == 'skipped') && (needs.e2e-desktop-gate.result == 'success' || needs.e2e-desktop-gate.result == 'skipped') }}
     runs-on: windows-latest
     steps:
       - name: Checkout

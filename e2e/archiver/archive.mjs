@@ -112,6 +112,9 @@ async function main() {
   const artifactFiles = { screenshots, diffs, videos, traces };
   const gitContext = readGitContext(path.resolve(e2eRoot, ".."));
 
+  const partialNote = process.env.E2E_PARTIAL_NOTE || "";
+  const strict = process.env.E2E_STRICT === "true";
+
   let driveBasePath = opts.uploadDrive && getDriveAuthConfig() ? `${opts.suite}/${runLabel}` : "";
   const summaryMdInitial = buildSummaryMarkdown({
     suiteName: opts.suite,
@@ -121,6 +124,8 @@ async function main() {
     missingBaselines,
     driveBasePath,
     artifactFiles,
+    partialNote,
+    strict,
   });
   const indexHtml = buildIndexHtml({
     suiteName: opts.suite,
@@ -132,7 +137,16 @@ async function main() {
   writeSummaryBundle(
     outDir,
     summaryMdInitial,
-    { suite: opts.suite, runLabel, git: gitContext, tests, missingBaselines, artifacts: artifactFiles },
+    {
+      suite: opts.suite,
+      runLabel,
+      partialNote,
+      strict,
+      git: gitContext,
+      tests,
+      missingBaselines,
+      artifacts: artifactFiles,
+    },
     indexHtml
   );
 
@@ -155,6 +169,8 @@ async function main() {
   const passed = tests.filter((t) => t.status === "passed").length;
   const failed = tests.filter((t) => t.status === "failed" || t.status === "timedOut" || t.status === "interrupted").length;
   const skipped = tests.filter((t) => t.status === "skipped").length;
+  const executedCount = passed + failed;
+
   await sendArchiveNotification({
     suiteName: opts.suite,
     runLabel,
@@ -163,6 +179,13 @@ async function main() {
     skipped,
     drivePath: driveBasePath,
   });
+
+  if (strict && executedCount === 0) {
+    console.error(
+      `[archiver] ERROR: E2E_STRICT=true and executedCount === 0 for suite "${opts.suite}". Refusing empty/skipped pass.`
+    );
+    process.exitCode = 1;
+  }
 }
 
 main().catch((err) => {
