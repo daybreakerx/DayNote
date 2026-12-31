@@ -91,7 +91,12 @@ export function buildSummaryMarkdown({
           `> **Status**: **FAIL — 0 executed tests${strict ? " (E2E_STRICT=true)" : ""}**`,
           "",
         ]
-      : []),
+      : strict && skipped > 0
+        ? [
+            `> **Status**: **FAIL — ${skipped} skipped test(s) under E2E_STRICT=true**`,
+            "",
+          ]
+        : []),
     "## AI Review Protocol",
     "- Read this `SUMMARY.md` first before inspecting binary artifacts.",
     "- Check the Failed / Visual Diff / Missing Baseline tables below for exact source lines and relative artifact paths.",

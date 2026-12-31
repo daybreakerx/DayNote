@@ -151,18 +151,22 @@ async function main() {
   );
 
   if (opts.uploadDrive) {
-    const uploadResult = await uploadBundleToDrive({
-      localBundleDir: outDir,
-      suiteName: opts.suite,
-      runLabel,
-    });
-    if (uploadResult.skipped) {
-      console.warn(`[archiver] Google Drive upload skipped: ${uploadResult.reason}`);
-    } else {
-      driveBasePath = uploadResult.drivePath;
-      console.log(
-        `[archiver] Uploaded ${uploadResult.uploadedFiles} files to Drive (${driveBasePath}); pruned ${uploadResult.prunedFolders} expired folders.`
-      );
+    try {
+      const uploadResult = await uploadBundleToDrive({
+        localBundleDir: outDir,
+        suiteName: opts.suite,
+        runLabel,
+      });
+      if (uploadResult.skipped) {
+        console.warn(`[archiver] Google Drive upload skipped: ${uploadResult.reason}`);
+      } else {
+        driveBasePath = uploadResult.drivePath;
+        console.log(
+          `[archiver] Uploaded ${uploadResult.uploadedFiles} files to Drive (${driveBasePath}); pruned ${uploadResult.prunedFolders} expired folders.`
+        );
+      }
+    } catch (err) {
+      console.warn(`[archiver] Google Drive upload failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -183,6 +187,11 @@ async function main() {
   if (strict && executedCount === 0) {
     console.error(
       `[archiver] ERROR: E2E_STRICT=true and executedCount === 0 for suite "${opts.suite}". Refusing empty/skipped pass.`
+    );
+    process.exitCode = 1;
+  } else if (strict && skipped > 0) {
+    console.error(
+      `[archiver] ERROR: E2E_STRICT=true and ${skipped} test(s) were skipped for suite "${opts.suite}". Refusing partial skipped pass.`
     );
     process.exitCode = 1;
   }

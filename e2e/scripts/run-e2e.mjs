@@ -228,7 +228,7 @@ export function validatePreflight({
   }
 
   const isStrict = Boolean(strict || scope === "golden" || scope === "full" || env.E2E_STRICT === "true");
-  if (isStrict && needsDesktop && !env.TEST_LAB_SECRET) {
+  if (isStrict && needsDesktop && !String(env.TEST_LAB_SECRET || "").trim()) {
     return {
       ok: false,
       error: `E2E_STRICT is enabled for suite "${suite}" (scope "${scope}"), but TEST_LAB_SECRET is missing. Refusing silent skip.`,
@@ -259,6 +259,10 @@ function cleanArtifactsDir(e2eRoot) {
   const artifactsDir = path.join(e2eRoot, "artifacts");
   if (fs.existsSync(artifactsDir)) {
     fs.rmSync(artifactsDir, { recursive: true, force: true });
+  }
+  const staleMissingBaselines = path.join(e2eRoot, "test-results", "missing-baselines.json");
+  if (fs.existsSync(staleMissingBaselines)) {
+    fs.rmSync(staleMissingBaselines, { force: true });
   }
 }
 

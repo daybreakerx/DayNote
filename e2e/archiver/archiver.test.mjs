@@ -118,6 +118,21 @@ describe("e2e archiver", () => {
     assert.match(md, /0 executed/);
   });
 
+  it("flags unexpected skipped tests prominently in SUMMARY.md under strict mode", () => {
+    const md = buildSummaryMarkdown({
+      suiteName: "desktop",
+      runLabel: "desktop-partial-skip",
+      gitContext: { sha: "deadbee", branch: "main", recentCommits: [] },
+      tests: [
+        { title: "passed case", status: "passed", durationMs: 100, source: "a.spec.ts:1", error: "", attachments: [] },
+        { title: "skipped case", status: "skipped", durationMs: 0, source: "b.spec.ts:1", error: "", attachments: [] },
+      ],
+      strict: true,
+    });
+    assert.match(md, /FAIL — 1 skipped test\(s\) under E2E_STRICT=true/);
+    assert.match(md, /1 skipped/);
+  });
+
   it("enforces 90-day Drive retention while skipping release-gate and v* folders", () => {
     const now = Date.parse("2026-12-30T00:00:00Z");
     const oldDate = "2026-08-01T00:00:00Z";
@@ -244,6 +259,16 @@ describe("run-e2e launcher", () => {
     });
     assert.equal(res.ok, false);
     assert.match(res.error, /TEST_LAB_SECRET/);
+
+    const whitespaceRes = validatePreflight({
+      suite: "desktop",
+      scope: "golden",
+      platform: "win32",
+      env: { TEST_LAB_SECRET: "   " },
+      existsSync: (p) => String(p).endsWith("daynote-desktop.exe"),
+    });
+    assert.equal(whitespaceRes.ok, false);
+    assert.match(whitespaceRes.error, /TEST_LAB_SECRET/);
   });
 
   it("sets E2E_SKIP_BASELINES, E2E_STRICT, and E2E_PARTIAL_NOTE accurately", () => {

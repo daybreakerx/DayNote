@@ -21,14 +21,20 @@ permissions:
 
 jobs:
   e2e-mock-gate:
-    if: ${{ inputs.skip_e2e != true }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_e2e == true) }}
+    permissions:
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/e2e-mock.yml
     with:
       scope: golden
       update_baselines: false
+    secrets: inherit
 
   e2e-desktop-gate:
-    if: ${{ inputs.skip_e2e != true }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_e2e == true) }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/e2e-desktop-sync.yml
     with:
       scope: golden
@@ -36,7 +42,7 @@ jobs:
 
   release-windows:
     needs: [e2e-mock-gate, e2e-desktop-gate]
-    if: ${{ !cancelled() && (needs.e2e-mock-gate.result == 'success' || needs.e2e-mock-gate.result == 'skipped') && (needs.e2e-desktop-gate.result == 'success' || needs.e2e-desktop-gate.result == 'skipped') }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.skip_e2e == true) || (needs.e2e-mock-gate.result == 'success' && needs.e2e-desktop-gate.result == 'success')) }}
     runs-on: windows-latest
     steps:
       - name: Checkout
