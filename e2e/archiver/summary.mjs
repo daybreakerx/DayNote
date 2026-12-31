@@ -71,10 +71,13 @@ export function buildSummaryMarkdown({
   missingBaselines = [],
   driveBasePath = "",
   artifactFiles = { screenshots: [], diffs: [], videos: [], traces: [] },
+  partialNote = "",
+  strict = false,
 }) {
   const passed = tests.filter((t) => t.status === "passed").length;
   const failed = tests.filter((t) => t.status === "failed" || t.status === "timedOut" || t.status === "interrupted").length;
   const skipped = tests.filter((t) => t.status === "skipped").length;
+  const executedCount = passed + failed;
   const failedOrDiffed = tests.filter(
     (t) => t.status === "failed" || t.status === "timedOut" || t.status === "interrupted"
   );
@@ -82,6 +85,18 @@ export function buildSummaryMarkdown({
   const lines = [
     `# DayNote E2E Summary — ${suiteName}`,
     "",
+    ...(partialNote ? [`> **Coverage**: \`${partialNote}\``, ""] : []),
+    ...(executedCount === 0
+      ? [
+          `> **Status**: **FAIL — 0 executed tests${strict ? " (E2E_STRICT=true)" : ""}**`,
+          "",
+        ]
+      : strict && skipped > 0
+        ? [
+            `> **Status**: **FAIL — ${skipped} skipped test(s) under E2E_STRICT=true**`,
+            "",
+          ]
+        : []),
     "## AI Review Protocol",
     "- Read this `SUMMARY.md` first before inspecting binary artifacts.",
     "- Check the Failed / Visual Diff / Missing Baseline tables below for exact source lines and relative artifact paths.",
@@ -92,7 +107,8 @@ export function buildSummaryMarkdown({
     `- **Run**: \`${runLabel}\``,
     `- **Branch**: \`${gitContext.branch}\``,
     `- **Commit**: \`${gitContext.sha}\``,
-    `- **Totals**: ${tests.length} total | ${passed} passed | ${failed} failed | ${skipped} skipped`,
+    ...(partialNote ? [`- **Coverage**: \`${partialNote}\``] : []),
+    `- **Totals**: ${tests.length} total | ${executedCount} executed | ${passed} passed | ${failed} failed | ${skipped} skipped`,
     `- **Artifacts**: ${artifactFiles.screenshots.length} screenshots, ${artifactFiles.diffs.length} diffs, ${artifactFiles.videos.length} videos, ${artifactFiles.traces.length} traces`,
     ...(driveBasePath ? [`- **Drive Path**: \`${driveBasePath}\``] : []),
     "",

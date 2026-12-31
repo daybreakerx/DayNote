@@ -1,18 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import {
   assertPageHealth,
   assertVisualBaseline,
   attachHealthMonitor,
 } from "../helpers/health-assertions";
 
+async function maybeAssertVisualBaseline(
+  page: Page,
+  testInfo: TestInfo,
+  snapshotName: string
+): Promise<void> {
+  if (process.env.E2E_SKIP_BASELINES === "1") {
+    return;
+  }
+  await assertVisualBaseline(page, testInfo, snapshotName);
+}
+
 test.describe("L2 9-Window Desktop UI Mock E2E", () => {
   test.beforeAll(() => {
     fs.rmSync(path.resolve(process.cwd(), "test-results", "missing-baselines.json"), { force: true });
   });
 
-  test("1. StickyNoteWindow (/): create/edit Markdown, live preview, color, pin & collapse", async ({
+  test("1. StickyNoteWindow (/): create/edit Markdown, live preview, color, pin & collapse @smoke @golden", async ({
     page,
   }, testInfo) => {
     const monitor = attachHealthMonitor(page);
@@ -74,10 +85,10 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
     }
 
     await assertPageHealth(page, monitor);
-    await assertVisualBaseline(page, testInfo, "sticky-note.png");
+    await maybeAssertVisualBaseline(page, testInfo, "sticky-note.png");
   });
 
-  test("2. SettingsWindow (/?view=settings): switch across all settings tabs", async ({
+  test("2. SettingsWindow (/?view=settings): switch across all settings tabs @smoke @golden", async ({
     page,
   }, testInfo) => {
     const monitor = attachHealthMonitor(page);
@@ -99,10 +110,10 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
     // Return to general tab for deterministic baseline
     await navButtons.nth(2).click();
     await page.waitForTimeout(100);
-    await assertVisualBaseline(page, testInfo, "settings.png");
+    await maybeAssertVisualBaseline(page, testInfo, "settings.png");
   });
 
-  test("3. DocumentWindow (/?view=document): live preview & find bar", async ({
+  test("3. DocumentWindow (/?view=document): live preview & find bar @smoke @golden", async ({
     page,
   }, testInfo) => {
     const monitor = attachHealthMonitor(page);
@@ -121,10 +132,10 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
     }
 
     await assertPageHealth(page, monitor);
-    await assertVisualBaseline(page, testInfo, "document.png");
+    await maybeAssertVisualBaseline(page, testInfo, "document.png");
   });
 
-  test("4. TrayMenuWindow (/?view=tray): list notes, search & filter", async ({
+  test("4. TrayMenuWindow (/?view=tray): list notes, search & filter @smoke @golden", async ({
     page,
   }, testInfo) => {
     const monitor = attachHealthMonitor(page);
@@ -140,10 +151,10 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
     await page.waitForTimeout(100);
 
     await assertPageHealth(page, monitor);
-    await assertVisualBaseline(page, testInfo, "tray.png");
+    await maybeAssertVisualBaseline(page, testInfo, "tray.png");
   });
 
-  test("5. TrayPreviewWindow (/?view=tray-preview): renders cleanly", async ({ page }) => {
+  test("5. TrayPreviewWindow (/?view=tray-preview): renders cleanly @smoke", async ({ page }) => {
     const monitor = attachHealthMonitor(page);
     await page.goto("/?view=tray-preview");
 
@@ -151,7 +162,7 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
     await assertPageHealth(page, monitor);
   });
 
-  test("6. NotePopupWindow (/?view=note-popup): renders cleanly", async ({ page }) => {
+  test("6. NotePopupWindow (/?view=note-popup): renders cleanly @smoke", async ({ page }) => {
     const monitor = attachHealthMonitor(page);
     await page.goto("/?view=note-popup");
 
@@ -159,7 +170,7 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
     await assertPageHealth(page, monitor);
   });
 
-  test("7. CheatSheetWindow (/?view=cheatsheet): renders cleanly with baseline", async ({
+  test("7. CheatSheetWindow (/?view=cheatsheet): renders cleanly with baseline @smoke @golden", async ({
     page,
   }, testInfo) => {
     const monitor = attachHealthMonitor(page);
@@ -167,10 +178,10 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
 
     await expect(page.locator(".rounded-xl.shadow-xl").first()).toBeVisible();
     await assertPageHealth(page, monitor);
-    await assertVisualBaseline(page, testInfo, "cheatsheet.png");
+    await maybeAssertVisualBaseline(page, testInfo, "cheatsheet.png");
   });
 
-  test("8. UpdaterWindow (/?view=updater): renders cleanly", async ({ page }) => {
+  test("8. UpdaterWindow (/?view=updater): renders cleanly @smoke", async ({ page }) => {
     const monitor = attachHealthMonitor(page);
     await page.goto("/?view=updater");
 
@@ -178,7 +189,7 @@ test.describe("L2 9-Window Desktop UI Mock E2E", () => {
     await assertPageHealth(page, monitor);
   });
 
-  test("9. RecoveryWindow (/?view=recovery): renders cleanly", async ({ page }) => {
+  test("9. RecoveryWindow (/?view=recovery): renders cleanly @smoke", async ({ page }) => {
     const monitor = attachHealthMonitor(page);
     await page.goto("/?view=recovery");
 

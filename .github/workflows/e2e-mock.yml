@@ -3,13 +3,31 @@ name: E2E Mock (9-Window UI)
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
-  schedule:
-    # Weekly Sunday 05:00 CST (Saturday 21:00 UTC)
-    - cron: "0 21 * * 6"
+    paths:
+      - "src/**"
+      - "e2e/**"
+  workflow_call:
+    inputs:
+      scope:
+        description: "Test scope: smoke | golden | full"
+        required: false
+        type: string
+        default: "golden"
+      update_baselines:
+        description: "Regenerate Linux visual baseline snapshots"
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
+      scope:
+        description: "Test scope to run"
+        type: choice
+        options:
+          - smoke
+          - golden
+          - full
+        default: "golden"
       update_baselines:
         description: "Regenerate Linux visual baseline snapshots"
         type: boolean
@@ -70,16 +88,28 @@ jobs:
 
       - name: Run L2 9-Window Mock E2E
         env:
-          UPDATE_BASELINES: ${{ inputs.update_baselines == true && '1' || '0' }}
+          CI: "true"
+          E2E_SCOPE: ${{ github.event_name == 'pull_request' && 'smoke' || (inputs.scope || 'golden') }}
+          E2E_UPDATE_BASELINES: ${{ inputs.update_baselines == true && 'true' || 'false' }}
         run: |
-          if [ "${{ inputs.update_baselines }}" = "true" ]; then
-            pnpm --dir e2e test:mock:update
-          else
-            pnpm --dir e2e test:mock
+          case "$E2E_SCOPE" in
+            smoke|golden|full) ;;
+            *)
+              echo "::error::Invalid scope '$E2E_SCOPE'. Expected smoke|golden|full."
+              exit 1
+              ;;
+          esac
+          EXTRA_ARGS=""
+          if [ "$E2E_UPDATE_BASELINES" = "true" ]; then
+            EXTRA_ARGS="--update-baselines"
           fi
+          node e2e/scripts/run-e2e.mjs --suite mock --scope "$E2E_SCOPE" $EXTRA_ARGS
 
       - name: Archive test artifacts (SUMMARY.md, mp4 videos, screenshots)
         if: always()
+        env:
+          E2E_PARTIAL_NOTE: "PARTIAL (L2 only)"
+          E2E_STRICT: ${{ (github.event_name == 'pull_request' && 'false') || ((inputs.scope || 'golden') != 'smoke' && 'true' || 'false') }}
         run: node e2e/archiver/archive.mjs --suite mock
 
       - name: Upload E2E artifacts
@@ -102,10 +132,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Install e2e workspace dependencies (for undici ProxyAgent)
+        run: pnpm --dir e2e install --frozen-lockfile
 
       - name: Download E2E artifacts
         uses: actions/download-artifact@v4

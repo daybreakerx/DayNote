@@ -5,10 +5,13 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test:unit": "node --test archiver/*.test.mjs",
-    "test:mock": "playwright test --config playwright.mock.config.ts",
-    "test:mock:update": "UPDATE_BASELINES=1 playwright test --config playwright.mock.config.ts --update-snapshots",
-    "test:desktop": "playwright test --config playwright.desktop.config.ts",
+    "test:mock": "node scripts/run-e2e.mjs --suite mock",
+    "test:mock:update": "node scripts/run-e2e.mjs --suite mock --update-baselines",
+    "test:desktop": "node scripts/run-e2e.mjs --suite desktop",
     "archive": "node archiver/archive.mjs"
+  },
+  "dependencies": {
+    "undici": "^7.0.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.52.0",

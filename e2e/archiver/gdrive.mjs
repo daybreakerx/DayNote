@@ -1,19 +1,76 @@
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { ProxyAgent } from "undici";
 
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3";
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const DEFAULT_RETENTION_DAYS = 90;
 
+function normalizeProxyUrl(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+/**
+ * Parses Windows HKCU Internet Settings `ProxyServer` registry value.
+ * Supports multi-protocol strings such as:
+ *   "http=127.0.0.1:7890;https=127.0.0.1:7891;ftp=127.0.0.1:7892"
+ * Prioritizes `https=`, then `http=`, and falls back to plain `host:port` or URL.
+ */
+export function parseWindowsProxyServer(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+
+  if (trimmed.includes("=")) {
+    const map = {};
+    for (const part of trimmed.split(";")) {
+      const eqIdx = part.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const proto = part.slice(0, eqIdx).trim().toLowerCase();
+      const addr = part.slice(eqIdx + 1).trim();
+      if (proto && addr) {
+        map[proto] = addr;
+      }
+    }
+    const chosen = map.https || map.http;
+    return chosen ? normalizeProxyUrl(chosen) : null;
+  }
+
+  return normalizeProxyUrl(trimmed);
+}
+
+/**
+ * Resolves proxy URL from environment variables (case-insensitive:
+ * HTTPS_PROXY / https_proxy / HTTP_PROXY / http_proxy), optionally falling back
+ * to Windows system proxy.
+ */
+export function resolveProxyUrl(
+  env = process.env,
+  { windowsProxy = null } = {}
+) {
+  const fromEnv =
+    env.HTTPS_PROXY ||
+    env.https_proxy ||
+    env.HTTP_PROXY ||
+    env.http_proxy ||
+    "";
+  if (fromEnv.trim()) {
+    return normalizeProxyUrl(fromEnv);
+  }
+  return windowsProxy ? normalizeProxyUrl(windowsProxy) : null;
+}
+
 /**
  * Auto-detects Windows system proxy from HKCU Internet Settings when running locally
- * without explicit HTTPS_PROXY / HTTP_PROXY env vars.
+ * without explicit HTTPS_PROXY / https_proxy / HTTP_PROXY / http_proxy env vars.
  */
-export function detectWindowsSystemProxy() {
+export function detectWindowsSystemProxy(env = process.env) {
   if (process.platform !== "win32") return null;
-  if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) return null;
+  if (resolveProxyUrl(env)) return null;
   try {
     const enabled = execSync(
       'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable',
@@ -26,11 +83,19 @@ export function detectWindowsSystemProxy() {
     ).toString("utf8");
     const match = serverOut.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
     if (!match) return null;
-    const raw = match[1].trim();
-    return raw.startsWith("http://") || raw.startsWith("https://") ? raw : `http://${raw}`;
+    return parseWindowsProxyServer(match[1]);
   } catch {
     return null;
   }
+}
+
+export function resolveProxyDispatcher(env = process.env) {
+  const envProxy = resolveProxyUrl(env);
+  const proxyUrl = envProxy || detectWindowsSystemProxy(env);
+  if (!proxyUrl) {
+    return { proxyUrl: null, dispatcher: undefined };
+  }
+  return { proxyUrl, dispatcher: new ProxyAgent(proxyUrl) };
 }
 
 /**
@@ -59,7 +124,7 @@ export function getDriveAuthConfig(env = process.env) {
   return { clientId, clientSecret, refreshToken, rootFolderId };
 }
 
-async function fetchAccessToken(config) {
+async function fetchAccessToken(config, dispatcher) {
   const body = new URLSearchParams({
     client_id: config.clientId,
     client_secret: config.clientSecret,
@@ -70,6 +135,7 @@ async function fetchAccessToken(config) {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
+    ...(dispatcher ? { dispatcher } : {}),
   });
   if (!resp.ok) {
     throw new Error(`Google OAuth token refresh failed (${resp.status}): ${await resp.text()}`);
@@ -78,13 +144,16 @@ async function fetchAccessToken(config) {
   return data.access_token;
 }
 
-async function ensureDriveFolder(accessToken, name, parentId) {
+async function ensureDriveFolder(accessToken, name, parentId, dispatcher) {
   const safeName = name.replace(/'/g, "\\'");
   const parentClause = parentId ? ` and '${parentId}' in parents` : "";
   const q = `mimeType='application/vnd.google-apps.folder' and name='${safeName}' and trashed=false${parentClause}`;
   const searchResp = await fetch(
     `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=1`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      ...(dispatcher ? { dispatcher } : {}),
+    }
   );
   if (searchResp.ok) {
     const searchJson = await searchResp.json();
@@ -104,6 +173,7 @@ async function ensureDriveFolder(accessToken, name, parentId) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(meta),
+    ...(dispatcher ? { dispatcher } : {}),
   });
   if (!createResp.ok) {
     throw new Error(`Failed to create Drive folder ${name} (${createResp.status})`);
@@ -112,7 +182,7 @@ async function ensureDriveFolder(accessToken, name, parentId) {
   return created.id;
 }
 
-async function uploadSingleFile(accessToken, filePath, parentId) {
+async function uploadSingleFile(accessToken, filePath, parentId, dispatcher) {
   const fileName = path.basename(filePath);
   const content = fs.readFileSync(filePath);
   const boundary = `daynote-e2e-${Date.now().toString(36)}`;
@@ -132,6 +202,7 @@ async function uploadSingleFile(accessToken, filePath, parentId) {
       "Content-Type": `multipart/related; boundary=${boundary}`,
     },
     body: multipartBody,
+    ...(dispatcher ? { dispatcher } : {}),
   });
   if (!resp.ok) {
     throw new Error(`Drive upload failed for ${fileName} (${resp.status})`);
@@ -139,26 +210,29 @@ async function uploadSingleFile(accessToken, filePath, parentId) {
   return await resp.json();
 }
 
-async function uploadDirectoryRecursive(accessToken, localDir, parentFolderId) {
+async function uploadDirectoryRecursive(accessToken, localDir, parentFolderId, dispatcher) {
   let uploadedCount = 0;
   for (const entry of fs.readdirSync(localDir, { withFileTypes: true })) {
     const full = path.join(localDir, entry.name);
     if (entry.isDirectory()) {
-      const subId = await ensureDriveFolder(accessToken, entry.name, parentFolderId);
-      uploadedCount += await uploadDirectoryRecursive(accessToken, full, subId);
+      const subId = await ensureDriveFolder(accessToken, entry.name, parentFolderId, dispatcher);
+      uploadedCount += await uploadDirectoryRecursive(accessToken, full, subId, dispatcher);
     } else if (entry.isFile()) {
-      await uploadSingleFile(accessToken, full, parentFolderId);
+      await uploadSingleFile(accessToken, full, parentFolderId, dispatcher);
       uploadedCount += 1;
     }
   }
   return uploadedCount;
 }
 
-async function pruneOldRunFolders(accessToken, suiteFolderId, retentionDays = DEFAULT_RETENTION_DAYS) {
+async function pruneOldRunFolders(accessToken, suiteFolderId, retentionDays = DEFAULT_RETENTION_DAYS, dispatcher) {
   const q = `mimeType='application/vnd.google-apps.folder' and '${suiteFolderId}' in parents and trashed=false`;
   const resp = await fetch(
     `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name,createdTime)&pageSize=100`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      ...(dispatcher ? { dispatcher } : {}),
+    }
   );
   if (!resp.ok) return 0;
   const data = await resp.json();
@@ -172,6 +246,7 @@ async function pruneOldRunFolders(accessToken, suiteFolderId, retentionDays = DE
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ trashed: true }),
+        ...(dispatcher ? { dispatcher } : {}),
       });
       if (trashResp.ok) pruned += 1;
     }
@@ -185,24 +260,25 @@ export async function uploadBundleToDrive({ localBundleDir, suiteName, runLabel 
     return { skipped: true, reason: "GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET / GDRIVE_REFRESH_TOKEN not configured" };
   }
 
-  const detectedProxy = detectWindowsSystemProxy();
-  if (detectedProxy && !process.env.HTTPS_PROXY) {
-    process.env.HTTPS_PROXY = detectedProxy;
-    process.env.NODE_USE_ENV_PROXY = process.env.NODE_USE_ENV_PROXY || "1";
+  const { dispatcher } = resolveProxyDispatcher(process.env);
+  try {
+    const accessToken = await fetchAccessToken(config, dispatcher);
+    const rootId = config.rootFolderId || (await ensureDriveFolder(accessToken, "DayNote-E2E-Archives", null, dispatcher));
+    const suiteFolderId = await ensureDriveFolder(accessToken, suiteName, rootId, dispatcher);
+    const runFolderId = await ensureDriveFolder(accessToken, runLabel, suiteFolderId, dispatcher);
+    const uploadedFiles = await uploadDirectoryRecursive(accessToken, localBundleDir, runFolderId, dispatcher);
+    const prunedFolders = await pruneOldRunFolders(accessToken, suiteFolderId, DEFAULT_RETENTION_DAYS, dispatcher);
+
+    return {
+      skipped: false,
+      runFolderId,
+      uploadedFiles,
+      prunedFolders,
+      drivePath: `${suiteName}/${runLabel}`,
+    };
+  } finally {
+    if (dispatcher && typeof dispatcher.close === "function") {
+      await dispatcher.close();
+    }
   }
-
-  const accessToken = await fetchAccessToken(config);
-  const rootId = config.rootFolderId || (await ensureDriveFolder(accessToken, "DayNote-E2E-Archives", null));
-  const suiteFolderId = await ensureDriveFolder(accessToken, suiteName, rootId);
-  const runFolderId = await ensureDriveFolder(accessToken, runLabel, suiteFolderId);
-  const uploadedFiles = await uploadDirectoryRecursive(accessToken, localBundleDir, runFolderId);
-  const prunedFolders = await pruneOldRunFolders(accessToken, suiteFolderId, DEFAULT_RETENTION_DAYS);
-
-  return {
-    skipped: false,
-    runFolderId,
-    uploadedFiles,
-    prunedFolders,
-    drivePath: `${suiteName}/${runLabel}`,
-  };
 }

@@ -1,12 +1,23 @@
 name: E2E Desktop Sync (Windows Debug)
 
 on:
-  push:
-    branches: [main]
-  schedule:
-    # Weekly Sunday 05:15 CST (Saturday 21:15 UTC)
-    - cron: "15 21 * * 6"
+  workflow_call:
+    inputs:
+      scope:
+        description: "Test scope: smoke | golden | full"
+        required: false
+        type: string
+        default: "golden"
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Test scope to run"
+        type: choice
+        options:
+          - smoke
+          - golden
+          - full
+        default: "golden"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -45,6 +56,17 @@ jobs:
         with:
           workspaces: ". -> target"
 
+      - name: Verify required staging secret (strict mode)
+        shell: pwsh
+        env:
+          TEST_LAB_SECRET: ${{ secrets.TEST_LAB_SECRET }}
+          E2E_SCOPE: ${{ inputs.scope || 'golden' }}
+        run: |
+          if (-not $env:TEST_LAB_SECRET) {
+            Write-Error "TEST_LAB_SECRET is required for L3 Windows Desktop E2E in strict mode (scope=$env:E2E_SCOPE). Refusing silent skip."
+            exit 1
+          }
+
       - name: Install root frontend dependencies & build dist
         run: |
           pnpm install --frozen-lockfile
@@ -53,20 +75,39 @@ jobs:
       - name: Build Windows Debug DayNote binary
         run: cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 
+      - name: Verify daynote-desktop.exe exists
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "src-tauri/target/debug/daynote-desktop.exe",
+            "target/debug/daynote-desktop.exe"
+          )
+          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) {
+            Write-Error "daynote-desktop.exe not found after build. Checked: $($candidates -join ', ')"
+            exit 1
+          }
+          Write-Output "Verified binary: $found"
+
       - name: Install e2e workspace dependencies & Playwright Chromium
         run: |
           pnpm --dir e2e install --frozen-lockfile
           pnpm --dir e2e exec playwright install chromium
 
-      - name: Run L3 Windows Desktop E2E (local persistence + optional Staging cross-end sync)
+      - name: Run L3 Windows Desktop E2E (strict mode)
         env:
+          CI: "true"
+          E2E_STRICT: "true"
+          E2E_SCOPE: ${{ inputs.scope || 'golden' }}
           TEST_LAB_SECRET: ${{ secrets.TEST_LAB_SECRET }}
           DAYNOTE_CLOUD_CN_URL: ${{ vars.DAYNOTE_CLOUD_CN_URL || 'https://note-test.daybreaker.cn' }}
-        run: pnpm --dir e2e test:desktop
+        run: node e2e/scripts/run-e2e.mjs --suite desktop --scope "$env:E2E_SCOPE" --strict
 
       - name: Archive L3 artifacts & upload to Google Drive (if configured)
         if: always()
         env:
+          E2E_STRICT: "true"
+          E2E_PARTIAL_NOTE: "PARTIAL (L3 only)"
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
