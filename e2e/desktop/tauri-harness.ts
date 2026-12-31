@@ -21,6 +21,10 @@ const MAX_CAPTURED_LOG_CHARS = 8_192;
 export interface LaunchDayNoteOptions {
   stagingCnOrigin?: string;
   extraEnv?: Record<string, string>;
+  profileDir?: string;
+  notesDir?: string;
+  skipLogoutOnTeardown?: boolean;
+  preserveDirsOnTeardown?: boolean;
 }
 
 export interface DayNoteSession {
@@ -92,6 +96,10 @@ function attachChildDiagnostics(child: ChildProcess): ChildDiagnostics {
   };
 }
 
+export function isDesktopStrictMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.E2E_STRICT === "true" || env.E2E_STRICT === "1";
+}
+
 export function resolveDayNoteDebugBinary(): string {
   if (process.env.DAYNOTE_E2E_BIN) {
     return path.resolve(process.env.DAYNOTE_E2E_BIN);
@@ -106,6 +114,25 @@ export function resolveDayNoteDebugBinary(): string {
     return crateTarget;
   }
   return workspaceTarget;
+}
+
+/**
+ * Ensures `daynote-desktop.exe` (or `DAYNOTE_E2E_BIN`) exists before running L3 tests.
+ * In strict mode (`E2E_STRICT=true`), throws immediately to prevent silent skips.
+ */
+export function ensureDesktopBinaryOrSkip(
+  skipFn: (condition: boolean, description: string) => void,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const binaryPath = resolveDayNoteDebugBinary();
+  if (!fs.existsSync(binaryPath)) {
+    const message = `DayNote Debug binary missing at ${binaryPath}. Build it with "cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol" or set DAYNOTE_E2E_BIN.`;
+    if (isDesktopStrictMode(env)) {
+      throw new Error(`[E2E_STRICT] ${message}`);
+    }
+    skipFn(true, message);
+  }
+  return binaryPath;
 }
 
 async function pickFreePort(): Promise<number> {
@@ -166,6 +193,26 @@ async function terminateChildProcess(child: ChildProcess): Promise<void> {
   });
   if (!exited && child.exitCode === null) {
     child.kill("SIGKILL");
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 2_000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+}
+
+async function removeDirWithRetry(targetDir: string, attempts = 4, delayMs = 250): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      return;
+    } catch {
+      if (i + 1 < attempts) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
   }
 }
 
@@ -206,18 +253,22 @@ export async function launchIsolatedDayNote(
   }
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "daynote-e2e-"));
-  const profileDir = path.join(tempRoot, "profile");
-  const notesDir = path.join(tempRoot, "notes");
+  const profileDir = options.profileDir ? path.resolve(options.profileDir) : path.join(tempRoot, "profile");
+  const notesDir = options.notesDir ? path.resolve(options.notesDir) : path.join(tempRoot, "notes");
+  const tempRootOwnsPersistedDir = !options.profileDir || !options.notesDir;
   const authUrlFile = path.join(tempRoot, "auth-url.txt");
   fs.mkdirSync(profileDir, { recursive: true });
   fs.mkdirSync(notesDir, { recursive: true });
 
-  // Pre-seed settings.json to suppress staggered onboarding window & startup update check noise.
-  fs.writeFileSync(
-    path.join(profileDir, "settings.json"),
-    `${JSON.stringify({ onboardingAccountShown: true, autoCheckUpdates: false }, null, 2)}\n`,
-    "utf8"
-  );
+  // Pre-seed settings.json only if not already present (preserves existing profile on restart tests).
+  const settingsPath = path.join(profileDir, "settings.json");
+  if (!fs.existsSync(settingsPath)) {
+    fs.writeFileSync(
+      settingsPath,
+      `${JSON.stringify({ onboardingAccountShown: true, autoCheckUpdates: false }, null, 2)}\n`,
+      "utf8"
+    );
+  }
 
   const cdpPort = await pickFreePort();
   const stagingCnOrigin =
@@ -251,10 +302,8 @@ export async function launchIsolatedDayNote(
     browser = await connectOverCdpWithRetry(cdpPort, childDiag, 45_000);
   } catch (err) {
     await terminateChildProcess(child);
-    try {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup on Windows file locks.
+    if (!(options.preserveDirsOnTeardown && tempRootOwnsPersistedDir)) {
+      await removeDirWithRetry(tempRoot);
     }
     throw err;
   }
@@ -278,21 +327,23 @@ export async function launchIsolatedDayNote(
 
   const teardown = async () => {
     // 1. Best-effort cloud logout via Tauri IPC so Windows Keyring entry is wiped cleanly.
-    try {
-      const allPages = browser.contexts().flatMap((ctx) => ctx.pages());
-      const page = selectTargetPage(allPages, null) || allPages[0];
-      if (page) {
-        await page.evaluate(async () => {
-          const internals = (window as unknown as {
-            __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-          }).__TAURI_INTERNALS__;
-          if (internals?.invoke) {
-            await internals.invoke("logout_cloud").catch(() => {});
-          }
-        });
+    if (!options.skipLogoutOnTeardown) {
+      try {
+        const allPages = browser.contexts().flatMap((ctx) => ctx.pages());
+        const page = selectTargetPage(allPages, null) || allPages[0];
+        if (page) {
+          await page.evaluate(async () => {
+            const internals = (window as unknown as {
+              __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+            }).__TAURI_INTERNALS__;
+            if (internals?.invoke) {
+              await internals.invoke("logout_cloud").catch(() => {});
+            }
+          });
+        }
+      } catch {
+        // Ignore if already signed out or window already closed.
       }
-    } catch {
-      // Ignore if already signed out or window already closed.
     }
 
     // 2. Close Playwright CDP connection.
@@ -305,11 +356,9 @@ export async function launchIsolatedDayNote(
     // 3. Terminate child process cleanly; force-kill after 5s if still alive.
     await terminateChildProcess(child);
 
-    // 4. Delete isolated temp profile & notes directory.
-    try {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup on Windows file locks.
+    // 4. Delete isolated temp root unless preserveDirsOnTeardown is protecting a directory inside tempRoot.
+    if (!(options.preserveDirsOnTeardown && tempRootOwnsPersistedDir)) {
+      await removeDirWithRetry(tempRoot);
     }
   };
 

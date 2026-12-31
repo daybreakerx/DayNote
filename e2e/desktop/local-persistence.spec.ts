@@ -2,17 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { startCdpScreencastRecorder } from "./cdp-recorder";
-import { launchIsolatedDayNote, resolveDayNoteDebugBinary } from "./tauri-harness";
+import { ensureDesktopBinaryOrSkip, launchIsolatedDayNote } from "./tauri-harness";
 
 test.describe("L3 Desktop Offline Local Persistence", () => {
-  test("writes pure unmodified Markdown to DAYNOTE_DIR and metadata to .daynote/meta.json", async (
+  test("writes pure unmodified Markdown to DAYNOTE_DIR and metadata to .daynote/meta.json @golden", async (
     {},
     testInfo
   ) => {
-    const binaryPath = resolveDayNoteDebugBinary();
-    test.skip(!fs.existsSync(binaryPath), `Debug binary missing at ${binaryPath}`);
+    ensureDesktopBinaryOrSkip(test.skip);
 
-    const session = await launchIsolatedDayNote();
+    const session = await launchIsolatedDayNote({ skipLogoutOnTeardown: true });
     const videoPath = testInfo.outputPath("desktop-local-persistence.mp4");
     let recorder: Awaited<ReturnType<typeof startCdpScreencastRecorder>> | null = null;
 
