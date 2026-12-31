@@ -41,6 +41,13 @@ interface DesktopSyncSnapshot {
   conflicts?: Array<{ title?: string; conflictFileName?: string; reason?: string }>;
 }
 
+interface DesktopWindowState {
+  windowLabel?: string;
+  groupId?: string | null;
+  pinned?: boolean;
+  collapsed?: boolean;
+}
+
 function makeRunId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -97,6 +104,28 @@ async function getDesktopSyncSnapshot(notePage: Page): Promise<DesktopSyncSnapsh
     }).__TAURI_INTERNALS__;
     return (await internals?.invoke?.("get_sync_snapshot")) || {};
   });
+}
+
+async function getDesktopWindowState(
+  notePage: Page,
+  fallbackNoteId?: string
+): Promise<DesktopWindowState | null> {
+  return await notePage.evaluate(async (noteId: string | undefined) => {
+    const win = window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<DesktopWindowState>;
+        metadata?: { currentWindow?: { label?: string } };
+      };
+    };
+    const params = new URLSearchParams(window.location.search);
+    const windowLabel =
+      params.get("windowLabel") ||
+      win.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ||
+      noteId ||
+      "";
+    if (!windowLabel || !win.__TAURI_INTERNALS__?.invoke) return null;
+    return await win.__TAURI_INTERNALS__.invoke("get_window_state", { windowLabel });
+  }, fallbackNoteId);
 }
 
 async function revealWindowHeaderControls(notePage: Page): Promise<void> {
@@ -548,19 +577,28 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
 
       await revealWindowHeaderControls(notePage);
       const pinBtn = notePage
-        .locator(
-          'button[aria-label*="置顶"], button[aria-label*="Always on top"], button[aria-label*="Pin"], button[aria-label*="Unpin"]'
-        )
+        .locator('button[aria-label="窗口置顶"], button[aria-label="Always on top"]')
         .first();
-      await expect(pinBtn).toBeVisible();
+      await expect(pinBtn, "Expected unpinned desktop pin button to be visible").toBeVisible({
+        timeout: 10_000,
+      });
       await pinBtn.click();
+      await expect(
+        notePage
+          .locator('button[aria-label="取消置顶"], button[aria-label="Unpin window"]')
+          .first(),
+        "Expected desktop pin button to flip to pinned state after click"
+      ).toBeVisible({ timeout: 10_000 });
 
       await notePage.waitForTimeout(1_000);
       await triggerDesktopSyncNow(notePage);
 
-      // Verify creation, color change, and non-leakage of pinned -> cloud starred via authenticated Cloud API
+      // Verify creation, color change, and non-leakage of pinned -> cloud starred via authenticated Cloud API.
+      // Note: Step 1 created a 2nd tab in this window (WindowHost::Group), so window-level `pinned`
+      // is stored on TabGroupMeta and exposed via `get_window_state`, not on individual NoteMeta.
       const cloudAuth = await client.impersonate(account.userId);
       let createdTitle = "";
+      let createdNoteId = "";
       await expect
         .poll(
           async () => {
@@ -571,6 +609,8 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
             );
             if (!localCreated?.meta?.title) return null;
             createdTitle = localCreated.meta.title;
+            createdNoteId = localCreated.meta.id || "";
+            const windowState = await getDesktopWindowState(notePage, createdNoteId || undefined);
             const cloudNotes = await client.listCloudNotes(cloudAuth);
             const remote = cloudNotes.find((r) => r.title === createdTitle);
             return remote
@@ -580,7 +620,7 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
                   remoteStarred: Boolean(remote.starred),
                   remoteHasPinnedField: "pinned" in remote,
                   localStarred: Boolean(localCreated.meta.starred),
-                  localPinned: Boolean(localCreated.meta.pinned),
+                  localPinned: Boolean(windowState?.pinned),
                 }
               : null;
           },
@@ -594,6 +634,19 @@ test.describe("L3 Real Windows Debug Desktop <-> Staging Web Cross-End Sync", ()
           localStarred: false,
           localPinned: true,
         });
+
+      // Confirm .daynote/meta.json persists pinned: true on the hosting tab group (multi-tab window state)
+      const metaPath = path.join(session.notesDir, ".daynote", "meta.json");
+      const metaJson = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+        groups?: Array<{ noteIds?: string[]; pinned?: boolean }>;
+      };
+      const hostingGroup = (metaJson.groups || []).find(
+        (g) => createdNoteId !== "" && (g.noteIds || []).includes(createdNoteId)
+      );
+      expect(
+        hostingGroup?.pinned,
+        "Expected hosting tab group in .daynote/meta.json to persist pinned: true"
+      ).toBe(true);
 
       // Verify Web shows the created note
       const web = await openImpersonatedWebPage(
