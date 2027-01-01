@@ -81,11 +81,7 @@ test.describe("L2 Deep Interactions (@full)", () => {
     const editor = page.locator(".cm-content").first();
     await expect(editor).toBeVisible();
 
-    // Open more menu and create tabs so window enters multi-tab mode.
-    // Note: in mock bridge (`src/lib/bridge/index.ts`), `createTabInWindow` calls
-    // `createNote()` before `getOrInitMockWindowState()`, so on a cold page the first
-    // call initializes `tabIds` with only the newly created note (length 1). Calling it
-    // a second time adds a second tab to the existing mock window state.
+    // Open more menu and create a new tab so a cold window enters multi-tab mode on the first click.
     const moreBtn = page.locator('button[aria-label="更多选项"], button[aria-label="More options"]').first();
     await expect(moreBtn).toBeVisible();
     await moreBtn.click();
@@ -95,29 +91,61 @@ test.describe("L2 Deep Interactions (@full)", () => {
     await newTabItem.click();
 
     const tablist = page.locator('[aria-label="便签标签页"], [aria-label="Note tabs"]').first();
-    if (!(await tablist.isVisible())) {
-      await moreBtn.click();
-      await expect(newTabItem).toBeVisible();
-      await newTabItem.click();
-    }
     await expect(tablist).toBeVisible();
 
-    // Both tabs fit cleanly inside the 360px mock preview frame (a 3rd tab overflows into +N)
+    // Verify 2 tabs exist immediately on first create (either both visible or 1 visible + "+1" overflow
+    // when the default welcome title exceeds the 360px preview header's two-tab expansion threshold).
     const tabItems = tablist.locator('[role="tab"]');
-    await expect(tabItems).toHaveCount(2);
+    const overflowBtn = tablist
+      .locator('button[aria-label*="更多标签页"], button[aria-label*="More tabs"]')
+      .first();
 
-    // Switch to the first tab and verify active selection updates
-    await tabItems.first().click();
-    await expect(tabItems.first()).toHaveAttribute("aria-selected", "true");
+    // Wait for tab strip layout to settle into either 2 visible tabs or 1 visible tab + overflow button.
+    await expect
+      .poll(async () => (await tabItems.count()) === 2 || (await overflowBtn.isVisible()))
+      .toBe(true);
 
-    // Switch back to the second tab and verify active selection updates
-    await tabItems.nth(1).click();
-    await expect(tabItems.nth(1)).toHaveAttribute("aria-selected", "true");
+    if ((await tabItems.count()) === 2) {
+      await tabItems.first().click();
+      await expect(tabItems.first()).toHaveAttribute("aria-selected", "true");
+      await tabItems.nth(1).click();
+      await expect(tabItems.nth(1)).toHaveAttribute("aria-selected", "true");
+    } else {
+      await expect(tabItems).toHaveCount(1);
+      await expect(overflowBtn).toBeVisible();
+      await expect(overflowBtn).toContainText("+1");
 
-    // Close the second tab via accessible hide-tab button -> returns to single-tab mode
-    const secondTab = tabItems.nth(1);
-    await secondTab.hover();
-    const closeTabBtn = secondTab
+      const firstActiveTitle = (await tabItems.first().innerText()).trim();
+      const overflowPopover = page
+        .locator("div")
+        .filter({ hasText: /其余标签页\s*\(\d+\)|Other tabs\s*\(\d+\)/ })
+        .filter({ has: page.locator('[role="button"]') })
+        .last();
+
+      // Switch to the overflowed tab and verify active tab updates dynamically (locale-agnostic)
+      await overflowBtn.click();
+      const overflowItem = overflowPopover.locator('[role="button"]').first();
+      await expect(overflowItem).toBeVisible();
+      await overflowItem.click();
+      await expect
+        .poll(async () => (await tabItems.first().innerText()).trim())
+        .not.toBe(firstActiveTitle);
+      await expect(tabItems.first()).toHaveAttribute("aria-selected", "true");
+
+      // Switch back to the newly created tab via overflow menu
+      await overflowBtn.click();
+      await expect(overflowItem).toBeVisible();
+      await overflowItem.click();
+      await expect
+        .poll(async () => (await tabItems.first().innerText()).trim())
+        .toBe(firstActiveTitle);
+      await expect(tabItems.first()).toHaveAttribute("aria-selected", "true");
+    }
+
+    // Close the active tab via accessible hide-tab button -> returns to single-tab mode
+    const activeTab = tablist.locator('[role="tab"][aria-selected="true"]').first();
+    await activeTab.hover();
+    const closeTabBtn = activeTab
       .locator('button[aria-label*="隐藏"], button[aria-label*="Hide"], button[aria-label*="关闭"]')
       .first();
     await expect(closeTabBtn).toBeVisible();

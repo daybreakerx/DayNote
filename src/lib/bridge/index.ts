@@ -159,6 +159,13 @@ interface MockWindowState {
 }
 
 const mockWindowStates = new Map<string, MockWindowState>();
+let mockNoteIdSeq = 0;
+
+export function resetMockWindowStateForTests(): void {
+  mockWindowStates.clear();
+  mockWindowTabsListeners.clear();
+  mockNoteIdSeq = 0;
+}
 
 function promoteMockTabIntoVisibleSlots(
   tabIds: string[],
@@ -472,7 +479,13 @@ function getOrInitMockWindowState(windowLabel: string): MockWindowState {
   const noteMap = new Map(notes.map((n) => [n.meta.id, n]));
   let state = mockWindowStates.get(windowLabel);
   if (!state) {
-    const first = notes[0] ?? DEFAULT_MOCK_NOTE;
+    const labelNoteId = windowLabel.startsWith("note-")
+      ? windowLabel.slice("note-".length)
+      : null;
+    const first =
+      (labelNoteId ? noteMap.get(labelNoteId) : undefined) ??
+      notes[0] ??
+      DEFAULT_MOCK_NOTE;
     state = {
       windowLabel,
       groupId: null,
@@ -637,7 +650,7 @@ export const noteBridge = {
     const now = new Date().toISOString();
     const note: Note = {
       meta: {
-        id: `mock-${Date.now()}`,
+        id: `mock-${Date.now()}-${++mockNoteIdSeq}`,
         title: input?.title?.trim() || nextDefaultMockTitle(notes),
         x: input?.x ?? 140,
         y: input?.y ?? 140,
@@ -873,9 +886,9 @@ export const noteBridge = {
         visibleSlots: visibleSlots ?? null,
       });
     }
-    const created = await this.createNote({ color });
     const state = getOrInitMockWindowState(windowLabel);
     const prevActive = state.activeNoteId;
+    const created = await this.createNote({ color });
     if (!state.tabIds.includes(created.meta.id)) {
       state.tabIds = [...state.tabIds, created.meta.id];
     }
@@ -980,8 +993,8 @@ export const noteBridge = {
       await invoke<void>("close_tab_in_window", { windowLabel, noteId });
       return;
     }
-    await this.patchNote(noteId, { visible: false });
     const state = getOrInitMockWindowState(windowLabel);
+    await this.patchNote(noteId, { visible: false });
     state.tabIds = state.tabIds.filter((id) => id !== noteId);
     if (state.tabIds.length > 0) {
       if (state.activeNoteId === noteId) {
