@@ -130,4 +130,74 @@ describe("noteBridge mock window tab state", () => {
 
     unlisten();
   });
+
+  it("falls back to the first note when note-<id> label references an unknown note ID", async () => {
+    const seeded = [
+      makeSeedNote("seed-first", "First Note"),
+      makeSeedNote("seed-second", "Second Note"),
+    ];
+    window.localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(seeded));
+
+    const payload = await noteBridge.createTabInWindow("note-nonexistent", "lavender");
+
+    expect(payload.tabs).toHaveLength(2);
+    expect(payload.tabs[0]?.id).toBe("seed-first");
+    expect(payload.tabs[1]?.id).toBe(payload.activeNote.meta.id);
+  });
+
+  it("handles non-positive and non-finite visibleSlots safely and persists both notes", async () => {
+    const zeroSlot = await noteBridge.createTabInWindow("note-welcome-preview", "mint", 0);
+    expect(zeroSlot.tabs).toHaveLength(2);
+    expect(zeroSlot.tabs[0]?.id).toBe(zeroSlot.activeNote.meta.id);
+
+    const nanSlot = await noteBridge.createTabInWindow(
+      "note-welcome-preview",
+      "sky",
+      Number.NaN
+    );
+    expect(nanSlot.tabs).toHaveLength(3);
+    expect(nanSlot.tabs[2]?.id).toBe(nanSlot.activeNote.meta.id);
+
+    const persisted = JSON.parse(window.localStorage.getItem(MOCK_STORAGE_KEY) ?? "[]") as Note[];
+    const persistedIds = new Set(persisted.map((n) => n.meta.id));
+    expect(persistedIds.has("welcome-preview")).toBe(true);
+    expect(persistedIds.has(zeroSlot.activeNote.meta.id)).toBe(true);
+    expect(persistedIds.has(nanSlot.activeNote.meta.id)).toBe(true);
+  });
+
+  it("keeps active tab promotion consistent under concurrent createTabInWindow calls", async () => {
+    const [first, second] = await Promise.all([
+      noteBridge.createTabInWindow("note-welcome-preview", "mint", 2),
+      noteBridge.createTabInWindow("note-welcome-preview", "sky", 2),
+    ]);
+
+    expect(first.tabs).toHaveLength(2);
+    expect(second.tabs).toHaveLength(3);
+    // With 2 visible slots, the second call sees first's activeNote as prevActive and keeps both in slots 0..1.
+    expect(new Set(second.tabs.slice(0, 2).map((t) => t.id))).toEqual(
+      new Set([first.activeNote.meta.id, second.activeNote.meta.id])
+    );
+  });
+
+  it("initializes cold mock window state before patching in closeTabInWindow", async () => {
+    const seeded = [
+      makeSeedNote("seed-first", "First Note"),
+      makeSeedNote("seed-second", "Second Note"),
+    ];
+    window.localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(seeded));
+
+    const events: WindowTabsPayload[] = [];
+    const unlisten = await noteBridge.subscribeWindowTabs((payload) => {
+      events.push(payload);
+    });
+
+    // Closing the sole tab on a cold window marks it hidden and does not emit a stale multi-tab event
+    await noteBridge.closeTabInWindow("note-seed-second", "seed-second");
+    expect(events).toHaveLength(0);
+
+    const persisted = JSON.parse(window.localStorage.getItem(MOCK_STORAGE_KEY) ?? "[]") as Note[];
+    expect(persisted.find((n) => n.meta.id === "seed-second")?.meta.visible).toBe(false);
+
+    unlisten();
+  });
 });
