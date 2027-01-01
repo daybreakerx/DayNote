@@ -159,6 +159,13 @@ interface MockWindowState {
 }
 
 const mockWindowStates = new Map<string, MockWindowState>();
+let mockNoteIdSeq = 0;
+
+export function resetMockWindowStateForTests(): void {
+  mockWindowStates.clear();
+  mockWindowTabsListeners.clear();
+  mockNoteIdSeq = 0;
+}
 
 function promoteMockTabIntoVisibleSlots(
   tabIds: string[],
@@ -166,6 +173,7 @@ function promoteMockTabIntoVisibleSlots(
   targetId: string,
   visibleSlots: number
 ): void {
+  if (!Number.isFinite(visibleSlots)) return;
   const slots = Math.max(1, Math.floor(visibleSlots));
   const pos = tabIds.indexOf(targetId);
   if (pos < 0) return;
@@ -470,9 +478,16 @@ function nextDefaultMockTitle(notes: Note[]): string {
 function getOrInitMockWindowState(windowLabel: string): MockWindowState {
   const notes = loadMockNotes();
   const noteMap = new Map(notes.map((n) => [n.meta.id, n]));
+  const labelNoteId = windowLabel.startsWith("note-")
+    ? windowLabel.slice("note-".length)
+    : null;
+  const resolveAnchorNote = (): Note =>
+    (labelNoteId ? noteMap.get(labelNoteId) : undefined) ??
+    notes[0] ??
+    DEFAULT_MOCK_NOTE;
   let state = mockWindowStates.get(windowLabel);
   if (!state) {
-    const first = notes[0] ?? DEFAULT_MOCK_NOTE;
+    const first = resolveAnchorNote();
     state = {
       windowLabel,
       groupId: null,
@@ -487,7 +502,7 @@ function getOrInitMockWindowState(windowLabel: string): MockWindowState {
   }
   state.tabIds = state.tabIds.filter((id) => noteMap.has(id));
   if (state.tabIds.length === 0) {
-    const fallback = notes[0] ?? DEFAULT_MOCK_NOTE;
+    const fallback = resolveAnchorNote();
     state.tabIds = [fallback.meta.id];
     state.activeNoteId = fallback.meta.id;
     state.groupId = null;
@@ -637,7 +652,7 @@ export const noteBridge = {
     const now = new Date().toISOString();
     const note: Note = {
       meta: {
-        id: `mock-${Date.now()}`,
+        id: `mock-${Date.now()}-${++mockNoteIdSeq}`,
         title: input?.title?.trim() || nextDefaultMockTitle(notes),
         x: input?.x ?? 140,
         y: input?.y ?? 140,
@@ -873,8 +888,8 @@ export const noteBridge = {
         visibleSlots: visibleSlots ?? null,
       });
     }
-    const created = await this.createNote({ color });
     const state = getOrInitMockWindowState(windowLabel);
+    const created = await this.createNote({ color });
     const prevActive = state.activeNoteId;
     if (!state.tabIds.includes(created.meta.id)) {
       state.tabIds = [...state.tabIds, created.meta.id];
@@ -980,8 +995,8 @@ export const noteBridge = {
       await invoke<void>("close_tab_in_window", { windowLabel, noteId });
       return;
     }
-    await this.patchNote(noteId, { visible: false });
     const state = getOrInitMockWindowState(windowLabel);
+    await this.patchNote(noteId, { visible: false });
     state.tabIds = state.tabIds.filter((id) => id !== noteId);
     if (state.tabIds.length > 0) {
       if (state.activeNoteId === noteId) {
