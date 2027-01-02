@@ -7,7 +7,7 @@ import type {
   DocumentSaveResult,
   DocumentSnapshot,
 } from "../../types/document";
-import { isTauriRuntime } from "./index";
+import { isTauriRuntime } from "./runtime";
 
 export const DOCUMENT_EXTERNAL_CHANGED_EVENT = "daynote://document-external-changed";
 export const DOCUMENT_CLOSE_REQUESTED_EVENT = "daynote://document-close-requested";
