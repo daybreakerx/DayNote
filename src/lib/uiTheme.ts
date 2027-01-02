@@ -23,9 +23,9 @@ export const UTILITY_SECONDARY_BUTTON_CLASS =
   "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#E7DDB0] bg-[#F5EDC0] px-3 text-xs font-medium text-[#23201A] transition hover:bg-[#EFE5B5] active:bg-[#E8DDA9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-60";
 
 export const GHOST_BUTTON_BASE_CLASS =
-  "inline-flex items-center justify-center rounded-lg text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed";
+  "inline-flex items-center justify-center font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed";
 
-export const GHOST_BUTTON_CLASS = `${GHOST_BUTTON_BASE_CLASS} h-7 gap-1.5 px-2.5 disabled:opacity-45`;
+export const GHOST_BUTTON_CLASS = `${GHOST_BUTTON_BASE_CLASS} h-7 gap-1.5 rounded-lg px-2.5 text-xs disabled:opacity-45`;
 
 export const GROUP_TITLE_CLASS =
   "mb-1.5 mt-4 px-0.5 text-[11px] font-semibold tracking-[0.05em] text-[#A79E80] first:mt-0.5";

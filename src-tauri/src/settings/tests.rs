@@ -226,7 +226,12 @@ fn persisted_settings_round_trip_and_atomic_write() {
     };
     let json = serde_json::to_string_pretty(&persisted).unwrap();
     atomic_write_text(&path, &json).expect("atomic write settings");
-    assert!(!path.with_extension("json.tmp").exists());
+    let leftover_tmp: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftover_tmp.is_empty());
     let (loaded, corrupt_notice) = load_persisted_settings(&path);
     assert!(corrupt_notice.is_none());
     assert_eq!(loaded.notes_dir.as_deref(), Some("/custom/notes"));

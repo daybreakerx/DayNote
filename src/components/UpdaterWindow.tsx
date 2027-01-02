@@ -52,7 +52,7 @@ const PRIMARY_BUTTON_CLASS = `${PRIMARY_BUTTON_LG_CLASS} flex-1`;
 
 const SECONDARY_BUTTON_CLASS = `${UTILITY_SECONDARY_BUTTON_CLASS} flex-1`;
 
-const GHOST_BUTTON_CLASS = `${GHOST_BUTTON_BASE_CLASS} h-8 shrink-0 px-2 disabled:opacity-50`;
+const GHOST_BUTTON_CLASS = `${GHOST_BUTTON_BASE_CLASS} h-8 shrink-0 rounded-lg px-2 text-xs disabled:opacity-50`;
 
 function formatReleaseDate(value: string): string {
   const trimmed = value.trim();
