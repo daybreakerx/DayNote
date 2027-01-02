@@ -14,7 +14,6 @@ import {
   FolderOpen,
   ListTree,
   Minus,
-  PanelLeftClose,
   PencilLine,
   RefreshCw,
   Save,
@@ -79,6 +78,7 @@ import {
   MIN_DOCUMENT_FONT_SIZE,
 } from "../types/settings";
 import { DocumentFindBar } from "./DocumentFindBar";
+import { DocumentOutlineSidebar } from "./DocumentOutlineSidebar";
 import { Tooltip } from "./Tooltip";
 import { ModalShell } from "./ModalShell";
 
@@ -189,7 +189,6 @@ export function DocumentWindow() {
   // Left outline / TOC sidebar (default collapsed)
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [visibleTopLine, setVisibleTopLine] = useState(1);
-  const outlineItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const mainRef = useRef<HTMLElement | null>(null);
   const mainWidthRef = useRef(mainWidth);
@@ -775,14 +774,6 @@ export function DocumentWindow() {
     [outlineItems, visibleTopLine]
   );
 
-  useEffect(() => {
-    if (!outlineOpen || activeOutlineIdx < 0) return;
-    const el = outlineItemRefs.current.get(activeOutlineIdx);
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ block: "nearest" });
-    }
-  }, [outlineOpen, activeOutlineIdx]);
-
   const handleSelectOutlineItem = useCallback((lineNumber: number) => {
     setVisibleTopLine(lineNumber);
     editorRef.current?.scrollToLine(lineNumber);
@@ -1302,115 +1293,13 @@ export function DocumentWindow() {
         {/* Body: collapsible left outline sidebar + main document canvas */}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           {outlineOpen && (
-            <aside
-              aria-label={t("doc.outline.title")}
-              className="flex w-[228px] shrink-0 flex-col border-r select-none"
-              style={{
-                backgroundColor: "#F8F5EC",
-                borderColor: DOC_THEME.border,
-              }}
-            >
-              <div
-                className="flex h-9 shrink-0 items-center justify-between border-b px-3"
-                style={{ borderColor: DOC_THEME.border }}
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <ListTree
-                    className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: DOC_THEME.muted }}
-                  />
-                  <span
-                    className="truncate text-[11.5px] font-semibold tracking-wide"
-                    style={{ color: DOC_THEME.muted }}
-                  >
-                    {t("doc.outline.title")}
-                  </span>
-                  {outlineItems.length > 0 && (
-                    <span
-                      className="rounded-full px-1.5 font-mono text-[10px] font-medium"
-                      style={{
-                        backgroundColor: "rgba(122, 114, 90, 0.12)",
-                        color: DOC_THEME.muted,
-                      }}
-                    >
-                      {outlineItems.length}
-                    </span>
-                  )}
-                </div>
-                <Tooltip
-                  content={t("doc.outline.hide")}
-                  shortcut={outlineShortcut}
-                >
-                  <button
-                    type="button"
-                    aria-label={t("doc.outline.hide")}
-                    onClick={() => setOutlineOpen(false)}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
-                  >
-                    <PanelLeftClose className="h-3.5 w-3.5" />
-                  </button>
-                </Tooltip>
-              </div>
-
-              <nav
-                aria-label={t("doc.outline.title")}
-                className="min-h-0 flex-1 overflow-y-auto px-2 py-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-black/[0.12] hover:[&::-webkit-scrollbar-thumb]:bg-black/[0.22]"
-              >
-                {outlineItems.length === 0 ? (
-                  <div
-                    className="flex h-full min-h-[120px] items-center justify-center px-3 text-center text-[12px]"
-                    style={{ color: DOC_THEME.faint }}
-                  >
-                    {t("doc.outline.empty")}
-                  </div>
-                ) : (
-                  <ul className="space-y-0.5">
-                    {outlineItems.map((item, idx) => {
-                      const isActive = idx === activeOutlineIdx;
-                      const indentPx = 10 + Math.min(item.depth, 5) * 12;
-                      return (
-                        <li key={item.fingerprint} className="flex">
-                          <Tooltip
-                            content={item.text}
-                            side="right"
-                            align="start"
-                            shrinkable
-                            wrapperClassName="w-full"
-                          >
-                            <button
-                              type="button"
-                              ref={(el) => {
-                                if (el) outlineItemRefs.current.set(idx, el);
-                                else outlineItemRefs.current.delete(idx);
-                              }}
-                              aria-current={isActive ? "location" : undefined}
-                              onClick={() =>
-                                handleSelectOutlineItem(item.lineNumber)
-                              }
-                              className={`relative flex w-full min-w-0 items-center rounded-md py-1.5 pr-2 text-left text-[12.5px] leading-snug transition ${
-                                isActive
-                                  ? "bg-[#E8844E]/12 font-semibold text-[#23201A]"
-                                  : "text-[#5C5543] hover:bg-black/[0.045] hover:text-[#23201A]"
-                              }`}
-                              style={{ paddingLeft: `${indentPx}px` }}
-                            >
-                              {isActive && (
-                                <span
-                                  aria-hidden="true"
-                                  className="absolute bottom-1.5 left-1 top-1.5 w-[2.5px] rounded-full"
-                                  style={{ backgroundColor: DOC_THEME.accent }}
-                                />
-                              )}
-                              <span className="truncate">{item.text}</span>
-                            </button>
-                          </Tooltip>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </nav>
-            </aside>
+            <DocumentOutlineSidebar
+              items={outlineItems}
+              activeIndex={activeOutlineIdx}
+              outlineShortcut={outlineShortcut}
+              onSelectHeading={handleSelectOutlineItem}
+              onClose={() => setOutlineOpen(false)}
+            />
           )}
 
           {/* Main document canvas */}
