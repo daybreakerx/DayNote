@@ -1,6 +1,6 @@
 # Windows / WebView2 / 多窗口与浮层踩坑手册
 
-> **阅读时机**：修改 `src-tauri/src/platform/`、`dock.rs`、`windows.rs`、`tray.rs`、`note_popup.rs`、`utility_reveal.rs`、`recovery.rs`、窗口显隐/焦点/圆角/CSP 或多窗交互逻辑前阅读。
+> **阅读时机**：修改 `src-tauri/src/platform/`、`dock/`、`windows/`、`tray/`、`note_popup.rs`、`utility_reveal.rs`、`recovery.rs`、窗口显隐/焦点/圆角/CSP 或多窗交互逻辑前阅读。
 
 ---
 

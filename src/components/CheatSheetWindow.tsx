@@ -26,23 +26,22 @@ import {
   matchesSyntaxQuery,
   type SyntaxItem,
 } from "../lib/cheatsheetData";
+import { fireAndForget, getErrorMessage } from "../lib/formatters";
 import { useI18n, type TranslationKey, type TranslationParams } from "../lib/i18n";
+import {
+  SCROLLABLE_MEDIUM_CLASS as SCROLLABLE_CLASS,
+  WARM_THEME,
+} from "../lib/uiTheme";
 import {
   DEFAULT_SHORTCUTS,
   formatShortcutLabel,
   type ShortcutConfig,
 } from "../types/settings";
-import { Tooltip } from "./Tooltip";
+import { Tooltip } from "./ui/Tooltip";
 
 const THEME = {
-  background: "#FCF6CE",
-  header: "#F5EDC0",
-  border: "#E7DDB0",
-  borderStrong: "#DCCF9C",
-  text: "#23201A",
-  muted: "#7A725A",
-  faint: "#A79E80",
-  accent: "#E8844E",
+  ...WARM_THEME,
+  header: WARM_THEME.sidebar,
 } as const;
 
 type CheatSheetTab = "syntax" | "keys";
@@ -50,17 +49,6 @@ type CheatSheetTab = "syntax" | "keys";
 interface ToastState {
   message: string;
   isError: boolean;
-}
-
-const SCROLLABLE_CLASS =
-  "overflow-y-auto [&::-webkit-scrollbar]:w-[5px] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#D8CBA0] [&::-webkit-scrollbar-track]:bg-transparent";
-
-function fireAndForget(result: Promise<unknown> | void): void {
-  void Promise.resolve(result).catch(() => {});
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function KeycapSequence({ label }: { label: string }) {

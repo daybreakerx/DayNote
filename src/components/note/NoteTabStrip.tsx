@@ -12,7 +12,7 @@ import type { StickySyncAlert } from "../../lib/syncAlert";
 import type { OverflowTabItem, TopTabLayoutItem } from "../../lib/tabLayout";
 import { NOTE_THEMES, type NoteTheme } from "../../types/note";
 import { formatShortcutLabel } from "../../types/settings";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 import type { TabDragState } from "./noteUtils";
 
 export interface NoteTitleEditBinding {

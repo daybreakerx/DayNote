@@ -1,20 +1,21 @@
 import { CheckCircle2, ExternalLink, FileText, Info } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { settingsBridge } from "../lib/bridge";
-import { useI18n } from "../lib/i18n";
-import type { MarkdownFileAssocStatus } from "../types/settings";
+import { settingsBridge } from "../../lib/bridge";
+import { getErrorMessage } from "../../lib/formatters";
+import { useI18n } from "../../lib/i18n";
+import {
+  GROUP_TITLE_CLASS,
+  PRIMARY_BUTTON_CLASS as BASE_PRIMARY_BUTTON_CLASS,
+  SECONDARY_BUTTON_CLASS as BASE_SECONDARY_BUTTON_CLASS,
+  SECTION_CARD_CLASS,
+  SECTION_CARD_STYLE,
+  WARM_THEME as THEME,
+} from "../../lib/uiTheme";
+import type { MarkdownFileAssocStatus } from "../../types/settings";
 
-const THEME = {
-  border: "#E7DDB0",
-  text: "#23201A",
-  muted: "#7A725A",
-} as const;
+const PRIMARY_BUTTON_CLASS = `${BASE_PRIMARY_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
-const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0";
-
-const SECONDARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[#DCCF9C] bg-[#FFFBEA] px-2.5 text-xs font-medium text-[#23201A] shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_1px_2px_rgba(80,62,20,0.06)] transition hover:bg-[#FFF6D6] active:bg-[#F3E8BC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0";
+const SECONDARY_BUTTON_CLASS = `${BASE_SECONDARY_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
 export function MarkdownFileAssocCard() {
   const { t } = useI18n();
@@ -67,7 +68,7 @@ export function MarkdownFileAssocCard() {
       setFeedback({
         type: "error",
         message: t("settings.general.fileAssocFailed", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getErrorMessage(err),
         }),
       });
     } finally {
@@ -89,16 +90,10 @@ export function MarkdownFileAssocCard() {
 
   return (
     <>
-      <div className="mb-1.5 mt-4 px-0.5 text-[11px] font-semibold tracking-[0.05em] text-[#A79E80] first:mt-0.5">
+      <div className={GROUP_TITLE_CLASS}>
         {t("settings.general.fileAssocGroup")}
       </div>
-      <section
-        className="overflow-hidden rounded-xl border"
-        style={{
-          backgroundColor: "rgba(255, 255, 255, 0.44)",
-          borderColor: THEME.border,
-        }}
-      >
+      <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div className="flex flex-col gap-2.5 p-3.5">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">

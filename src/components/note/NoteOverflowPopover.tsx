@@ -5,7 +5,7 @@ import { useI18n } from "../../lib/i18n";
 import type { OverflowTabItem } from "../../lib/tabLayout";
 import { NOTE_THEMES, type NoteTheme } from "../../types/note";
 import { formatShortcutLabel } from "../../types/settings";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 import type { OverflowPopoverPosition } from "./useNoteOverflow";
 
 export interface NoteOverflowPopoverProps {

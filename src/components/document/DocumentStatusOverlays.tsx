@@ -1,8 +1,8 @@
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useId } from "react";
 import { useI18n } from "../../lib/i18n";
-import { ModalShell } from "../ModalShell";
-import { Tooltip } from "../Tooltip";
+import { ModalShell } from "../ui/ModalShell";
+import { Tooltip } from "../ui/Tooltip";
 import { DOC_THEME } from "./documentUtils";
 
 export interface DocumentStatusBannersProps {

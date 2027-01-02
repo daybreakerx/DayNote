@@ -4,7 +4,7 @@ import { syncBridge } from "../../../lib/bridge";
 import { useI18n } from "../../../lib/i18n";
 import type { SubscriptionNoticeState } from "../../../lib/subscriptionNotice";
 import type { SyncSnapshot } from "../../../types/sync";
-import { Tooltip } from "../../Tooltip";
+import { Tooltip } from "../../ui/Tooltip";
 import {
   ACCOUNT_THEME,
   formatDateOnly,

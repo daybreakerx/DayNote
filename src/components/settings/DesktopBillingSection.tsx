@@ -17,9 +17,22 @@ import {
   mergeDesktopPlans,
   resolveBillingViewMode,
   type DesktopPlanOption,
-} from "../lib/billingHelpers";
-import { noteBridge, syncBridge } from "../lib/bridge";
-import { useI18n, type TranslationKey } from "../lib/i18n";
+} from "../../lib/billingHelpers";
+import { noteBridge, syncBridge } from "../../lib/bridge";
+import {
+  formatBytes,
+  formatDateOnly,
+  getErrorMessage,
+} from "../../lib/formatters";
+import { useI18n, type TranslationKey } from "../../lib/i18n";
+import {
+  GROUP_TITLE_CLASS,
+  PRIMARY_BUTTON_BASE_CLASS,
+  SECONDARY_BUTTON_CLASS as BASE_SECONDARY_BUTTON_CLASS,
+  SECTION_CARD_CLASS,
+  SECTION_CARD_STYLE,
+  WARM_THEME as THEME,
+} from "../../lib/uiTheme";
 import type {
   AlipayWebPayCheckoutInfo,
   BillingCatalogResponse,
@@ -27,50 +40,13 @@ import type {
   NowPayCheckoutInfo,
   SubscriptionSummary,
   SyncSnapshot,
-} from "../types/sync";
+} from "../../types/sync";
 import { DesktopAlipayWebPayModal } from "./DesktopAlipayWebPayModal";
 import { DesktopNowPayModal } from "./DesktopNowPayModal";
 
-const THEME = {
-  border: "#E7DDB0",
-  text: "#23201A",
-  muted: "#7A725A",
-  faint: "#A79E80",
-  accent: "#E8844E",
-} as const;
+const PRIMARY_BUTTON_CLASS = `${PRIMARY_BUTTON_BASE_CLASS} h-8 px-3.5 whitespace-nowrap shrink-0`;
 
-const GROUP_TITLE_CLASS =
-  "mb-1.5 mt-4 px-0.5 text-[11px] font-semibold tracking-[0.05em] text-[#A79E80] first:mt-0.5";
-
-const SECTION_CARD_CLASS = "overflow-hidden rounded-xl border";
-const SECTION_CARD_STYLE = {
-  backgroundColor: "rgba(255, 255, 255, 0.44)",
-  borderColor: THEME.border,
-} as const;
-
-const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0";
-
-const SECONDARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[#DCCF9C] bg-[#FFFBEA] px-2.5 text-xs font-medium text-[#23201A] shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_1px_2px_rgba(80,62,20,0.06)] transition hover:bg-[#FFF6D6] active:bg-[#F3E8BC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0";
-
-function formatBytesCompact(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "1 GB";
-  const gb = 1024 * 1024 * 1024;
-  if (bytes >= gb) {
-    return `${(bytes / gb).toFixed(bytes % gb === 0 ? 0 : 1)} GB`;
-  }
-  return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
-}
-
-function formatDateOnly(iso: string | undefined): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
-}
+const SECONDARY_BUTTON_CLASS = `${BASE_SECONDARY_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
 function planNameKey(code: string): TranslationKey {
   switch (code) {
@@ -231,7 +207,7 @@ export function DesktopBillingSection({
         setCreemPending(true);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getErrorMessage(err));
     } finally {
       setCheckoutBusy(false);
     }
@@ -279,7 +255,7 @@ export function DesktopBillingSection({
       const res = await syncBridge.createCreemPortal();
       await noteBridge.openExternalUrl(res.portalUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getErrorMessage(err));
     } finally {
       setPortalBusy(false);
     }
@@ -300,7 +276,7 @@ export function DesktopBillingSection({
       onSyncChange(snap);
       await loadBillingData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getErrorMessage(err));
     } finally {
       setRedeemBusy(false);
     }
@@ -413,7 +389,7 @@ export function DesktopBillingSection({
                         })
                       : t("account.billing.proActiveDesc", {
                           notes: noteQuota,
-                          storage: formatBytesCompact(storageQuota),
+                          storage: formatBytes(storageQuota, "1 GB"),
                         })}
                   </p>
                 </div>

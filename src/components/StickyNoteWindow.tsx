@@ -12,7 +12,7 @@ import {
   type TabSummary,
 } from "../types/note";
 import { formatShortcutLabel, type ShortcutConfig } from "../types/settings";
-import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { MarkdownEditor, type MarkdownEditorHandle } from "./ui/MarkdownEditor";
 import { NoteDockHiddenOverlays, NoteStatusBanners } from "./note/NoteDragOverlays";
 import { NoteHeader } from "./note/NoteHeader";
 import {

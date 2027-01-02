@@ -8,28 +8,19 @@ import {
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { noteBridge, settingsBridge } from "../lib/bridge";
-import { useI18n } from "../lib/i18n";
-import type { UnreferencedAsset, UnreferencedAssetsScan } from "../types/settings";
-import { Tooltip } from "./Tooltip";
+import { noteBridge, settingsBridge } from "../../lib/bridge";
+import { getErrorMessage } from "../../lib/formatters";
+import { useI18n } from "../../lib/i18n";
+import {
+  GHOST_BUTTON_BASE_CLASS,
+  PRIMARY_BUTTON_CLASS,
+  SECONDARY_BUTTON_CLASS,
+  WARM_THEME as THEME,
+} from "../../lib/uiTheme";
+import type { UnreferencedAsset, UnreferencedAssetsScan } from "../../types/settings";
+import { Tooltip } from "../ui/Tooltip";
 
-const THEME = {
-  border: "#E7DDB0",
-  borderStrong: "#DCCF9C",
-  text: "#23201A",
-  muted: "#7A725A",
-  faint: "#A79E80",
-  accent: "#E8844E",
-} as const;
-
-const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60";
-
-const SECONDARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[#DCCF9C] bg-[#FFFBEA] px-2.5 text-xs font-medium text-[#23201A] shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_1px_2px_rgba(80,62,20,0.06)] transition hover:bg-[#FFF6D6] active:bg-[#F3E8BC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-50";
-
-const GHOST_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-45";
+const GHOST_BUTTON_CLASS = `${GHOST_BUTTON_BASE_CLASS} h-7 gap-1.5 px-2 disabled:opacity-45`;
 
 function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -149,7 +140,7 @@ export function UnreferencedAssetsPanel({
       setFeedback({
         type: "error",
         message: t("settings.general.assetsScanFailed", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getErrorMessage(err),
         }),
       });
     } finally {
@@ -240,7 +231,7 @@ export function UnreferencedAssetsPanel({
       setFeedback({
         type: "error",
         message: t("settings.general.assetsTrashFailed", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getErrorMessage(err),
         }),
       });
     } finally {

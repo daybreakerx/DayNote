@@ -11,7 +11,7 @@
 
 ## 2. Tooltip 统一规范
 
-- 全部悬浮提示统一使用 `src/components/Tooltip.tsx`；快捷键提示通过其 `shortcut` prop 渲染统一 `<kbd>` 样式。
+- 全部悬浮提示统一使用 `src/components/ui/Tooltip.tsx`；快捷键提示通过其 `shortcut` prop 渲染统一 `<kbd>` 样式。
 - 折叠态极矮窗口（`< 76px`）已由 `Tooltip.tsx` 自动切换为原生气泡桥接，业务组件不需要也不应再写原生 `title=` 兜底。
 - 严禁在同一触发元素上混用 `<Tooltip>` 与原生 `title=`；打开下拉/溢出菜单的按钮（如 `+N`）在菜单可悬停弹出时，不要叠加互相遮挡冲突的 Tooltip。
 
@@ -25,7 +25,7 @@
 
 - **先查后写**：新增基础交互（弹窗壳、下拉菜单、二次确认删除、开关行、提示条）前，先检查现有组件是否可复用或抽离，避免在不同窗口各自手写一遍略有不同的 Tailwind 样式。
 - **二次复用触发抽离**：同一交互或 UI 区块在两处以上出现（例如 `StickyNoteWindow` 与 `NotePopupWindow` 共享的溢出菜单/配色板/提示条，或多个支付 Modal 共享的弹窗壳），抽成共享组件并保持单一真源。
-- **大文件拆分线**：向超千行组件（如 `StickyNoteWindow`、`SettingsWindow`、`DocumentWindow`）或超大 Rust 模块（如 `dock.rs`、`sync/mod.rs`、`commands.rs`）新增独立功能时，优先拆出内聚子组件/子模块与纯函数 helper（配 Vitest / Cargo 单测），而非继续把状态与 JSX/逻辑塞进主文件。
+- **大文件拆分线**：向复杂窗口组件或 Rust 领域子系统（如 `dock/`、`sync/`、`commands/`、`platform/`）新增独立功能时，优先拆出内聚子组件/子模块与纯函数 helper（配 Vitest / Cargo 单测），避免单文件膨胀超千行。
 - **Mock 预览完整可用**：新增窗口或修改布局时，同步检查 `src/App.tsx` 非 Tauri 浏览器 Mock 容器尺寸与 `src/lib/bridge/` 降级实现，确保内容不被裁切且 L2 九窗回归通过。
 
 ## 5. `@daybreakerx/markdown-editor` 集成与滚动坑

@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
-import { RootErrorBoundary } from "./components/RootErrorBoundary";
+import { RootErrorBoundary } from "./components/ui/RootErrorBoundary";
 import { recoveryBridge, telemetryBridge } from "./lib/bridge";
 import { isWin10CssFrame } from "./lib/windowFrame";
 // 共享编辑器样式必须先于 index.css 引入：

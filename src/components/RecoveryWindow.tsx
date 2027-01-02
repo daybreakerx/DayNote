@@ -27,7 +27,7 @@ import {
   SECONDARY_BUTTON_CLASS,
 } from "./recovery/recoveryStyles";
 import { useRecoveryActions } from "./recovery/useRecoveryActions";
-import { Tooltip } from "./Tooltip";
+import { Tooltip } from "./ui/Tooltip";
 
 export function RecoveryWindow() {
   const { t } = useI18n();

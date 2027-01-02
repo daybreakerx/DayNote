@@ -16,8 +16,16 @@ import {
   useState,
 } from "react";
 import { noteBridge, updaterBridge } from "../lib/bridge";
+import { formatMegabytes, getErrorMessage } from "../lib/formatters";
 import { useI18n } from "../lib/i18n";
 import { selectLocalizedReleaseNotes } from "../lib/releaseNotes";
+import {
+  GHOST_BUTTON_BASE_CLASS,
+  PRIMARY_BUTTON_LG_CLASS,
+  SCROLLABLE_CLASS,
+  UTILITY_SECONDARY_BUTTON_CLASS,
+  WARM_THEME,
+} from "../lib/uiTheme";
 import {
   isWin10CssFrame,
   useRevealUtilityWindow,
@@ -26,15 +34,11 @@ import {
   Win10FrameWrapper,
 } from "../lib/windowFrame";
 import type { UpdateStatusPayload } from "../types/updater";
-import { Tooltip } from "./Tooltip";
+import { Tooltip } from "./ui/Tooltip";
 
 const THEME = {
-  background: "#FCF6CE",
-  header: "#F5EDC0",
-  border: "#E7DDB0",
-  text: "#23201A",
-  muted: "#7A725A",
-  accent: "#E8844E",
+  ...WARM_THEME,
+  header: WARM_THEME.sidebar,
 } as const;
 
 const RELEASES_URL = "https://github.com/daybreakerx/DayNote/releases";
@@ -44,17 +48,11 @@ const INITIAL_STATE: UpdateStatusPayload = {
   currentVersion: "0.2.3",
 };
 
-const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60";
+const PRIMARY_BUTTON_CLASS = `${PRIMARY_BUTTON_LG_CLASS} flex-1`;
 
-const SECONDARY_BUTTON_CLASS =
-  "inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#E7DDB0] bg-[#F5EDC0] px-3 text-xs font-medium text-[#23201A] transition hover:bg-[#EFE5B5] active:bg-[#E8DDA9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-60";
+const SECONDARY_BUTTON_CLASS = `${UTILITY_SECONDARY_BUTTON_CLASS} flex-1`;
 
-const GHOST_BUTTON_CLASS =
-  "inline-flex h-8 shrink-0 items-center justify-center rounded-lg px-2 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-50";
-
-const SCROLLABLE_CLASS =
-  "overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#D8CBA0] [&::-webkit-scrollbar-track]:bg-transparent";
+const GHOST_BUTTON_CLASS = `${GHOST_BUTTON_BASE_CLASS} h-8 shrink-0 px-2 disabled:opacity-50`;
 
 function formatReleaseDate(value: string): string {
   const trimmed = value.trim();
@@ -66,15 +64,6 @@ function formatReleaseDate(value: string): string {
   const month = String(parsed.getMonth() + 1).padStart(2, "0");
   const day = String(parsed.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
-}
-
-function formatMegabytes(bytes: number): string {
-  const safeBytes = Number.isFinite(bytes) ? Math.max(0, bytes) : 0;
-  return `${(safeBytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export function UpdaterWindow() {

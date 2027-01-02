@@ -25,7 +25,7 @@ import {
   type ShortcutConfig,
 } from "../../types/settings";
 import type { SyncSnapshot } from "../../types/sync";
-import type { MarkdownEditorHandle } from "../MarkdownEditor";
+import type { MarkdownEditorHandle } from "../ui/MarkdownEditor";
 import { fireAndForget, getErrorMessage } from "./noteUtils";
 import { useNoteEditorBindings } from "./useNoteEditorBindings";
 

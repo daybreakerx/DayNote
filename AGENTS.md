@@ -28,7 +28,7 @@
 
 | 文档 | 作用 | 阅读时机 |
 | --- | --- | --- |
-| [docs/dev/windows-and-ui-pitfalls.md](docs/dev/windows-and-ui-pitfalls.md) | Win32、WebView2、多窗口生命周期、贴边（Dock）与无激活浮层踩坑手册 | 修改 `platform/`、`dock.rs`、`windows.rs`、`tray.rs`、`note_popup.rs`、`utility_reveal.rs`、窗口显隐/焦点/圆角/CSP 前 |
+| [docs/dev/windows-and-ui-pitfalls.md](docs/dev/windows-and-ui-pitfalls.md) | Win32、WebView2、多窗口生命周期、贴边（Dock）与无激活浮层踩坑手册 | 修改 `platform/`、`dock/`、`windows/`、`tray/`、`note_popup.rs`、`utility_reveal.rs`、窗口显隐/焦点/圆角/CSP 前 |
 | [docs/dev/sync-and-storage-invariants.md](docs/dev/sync-and-storage-invariants.md) | 纯净 `.md` 存储、云同步/认证状态机、SSE 与资产上传不变量 | 修改 `crates/daynote-core/`、`src-tauri/src/sync/`、`watcher.rs` 或账号/同步/付费交互前 |
 | [docs/dev/ui-and-reuse-guidelines.md](docs/dev/ui-and-reuse-guidelines.md) | UI 一致性硬规则、组件复用边界、双主题与 `@daybreakerx/markdown-editor` 集成约束 | 新增或修改 `src/components/`、`src/index.css`、弹层/Tooltip 或编辑器集成前 |
 | [docs/dev/dev-testing-and-release.md](docs/dev/dev-testing-and-release.md) | `.daynote-dev` 隔离、Windows 工具链避坑、L2/L3 E2E 与多渠道发版流水线 | 修改脚本、CI、E2E、更新器、打包配置或执行发版前 |

@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   formatMinorAmount,
   isDirectImageUrl,
-} from "../lib/billingHelpers";
-import { noteBridge, syncBridge } from "../lib/bridge";
-import { useI18n, type TranslationKey } from "../lib/i18n";
-import type { NowPayCheckoutInfo, SubscriptionSummary } from "../types/sync";
-import { ModalShell } from "./ModalShell";
+} from "../../lib/billingHelpers";
+import { noteBridge, syncBridge } from "../../lib/bridge";
+import { getErrorMessage } from "../../lib/formatters";
+import { useI18n, type TranslationKey } from "../../lib/i18n";
+import type { NowPayCheckoutInfo, SubscriptionSummary } from "../../types/sync";
+import { ModalShell } from "../ui/ModalShell";
 
 interface DesktopNowPayModalProps {
   checkout: NowPayCheckoutInfo;
@@ -181,7 +182,7 @@ export function DesktopNowPayModal({
         }
       } catch (err) {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = getErrorMessage(err);
         if (msg.includes("HTTP_429") || msg.includes("429")) {
           stopped = true;
           clearTimer();
@@ -237,7 +238,7 @@ export function DesktopNowPayModal({
       }
       setCheckHint(t("account.billing.nowpay.notPaidYet"));
     } catch (err) {
-      setCheckHint(err instanceof Error ? err.message : String(err));
+      setCheckHint(getErrorMessage(err));
     } finally {
       setChecking(false);
     }

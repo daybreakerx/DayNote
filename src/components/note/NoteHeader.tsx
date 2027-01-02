@@ -16,7 +16,7 @@ import type { OverflowOpenMode } from "../../lib/hoverIntent";
 import { useI18n } from "../../lib/i18n";
 import type { OverflowTabItem, TopTabLayoutItem } from "../../lib/tabLayout";
 import type { DockEdge, MergePreviewPayload, NoteColor, NoteTheme } from "../../types/note";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 import { NoteMoreMenuContent } from "./NoteMoreMenuContent";
 import { NoteOverflowPopover } from "./NoteOverflowPopover";
 import { NoteSyncAlertCard } from "./NoteSyncAlertCard";

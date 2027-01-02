@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { noteBridge, recoveryBridge, telemetryBridge } from "../lib/bridge";
+import { noteBridge, recoveryBridge, telemetryBridge } from "../../lib/bridge";
 
 interface RootErrorBoundaryProps {
   children: ReactNode;

@@ -2,7 +2,7 @@ import { AlertCircle, X } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
 import type { StickySyncAlert } from "../../lib/syncAlert";
 import type { NoteTheme } from "../../types/note";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 
 export interface NoteSyncAlertCardProps {
   alert: StickySyncAlert;

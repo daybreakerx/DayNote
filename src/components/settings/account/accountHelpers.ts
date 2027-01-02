@@ -1,31 +1,31 @@
+import { formatBytes, formatDateOnly } from "../../../lib/formatters";
 import type { TranslationKey, TranslationParams } from "../../../lib/i18n";
+import {
+  GHOST_BUTTON_CLASS as BASE_GHOST_BUTTON_CLASS,
+  GROUP_TITLE_CLASS,
+  PRIMARY_BUTTON_CLASS as BASE_PRIMARY_BUTTON_CLASS,
+  SECONDARY_BUTTON_CLASS as BASE_SECONDARY_BUTTON_CLASS,
+  SECTION_CARD_CLASS,
+  SECTION_CARD_STYLE,
+  WARM_THEME,
+} from "../../../lib/uiTheme";
 import type { SyncSnapshot } from "../../../types/sync";
 
-export const ACCOUNT_THEME = {
-  border: "#E7DDB0",
-  text: "#23201A",
-  muted: "#7A725A",
-  faint: "#A79E80",
-  accent: "#E8844E",
-} as const;
+export const ACCOUNT_THEME = WARM_THEME;
 
-export const GROUP_TITLE_CLASS =
-  "mb-1.5 mt-4 px-0.5 text-[11px] font-semibold tracking-[0.05em] text-[#A79E80] first:mt-0.5";
+export {
+  formatBytes,
+  formatDateOnly,
+  GROUP_TITLE_CLASS,
+  SECTION_CARD_CLASS,
+  SECTION_CARD_STYLE,
+};
 
-export const SECTION_CARD_CLASS = "overflow-hidden rounded-xl border";
-export const SECTION_CARD_STYLE = {
-  backgroundColor: "rgba(255, 255, 255, 0.44)",
-  borderColor: ACCOUNT_THEME.border,
-} as const;
+export const PRIMARY_BUTTON_CLASS = `${BASE_PRIMARY_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
-export const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/45 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0";
+export const SECONDARY_BUTTON_CLASS = `${BASE_SECONDARY_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
-export const SECONDARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[#DCCF9C] bg-[#FFFBEA] px-2.5 text-xs font-medium text-[#23201A] shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_1px_2px_rgba(80,62,20,0.06)] transition hover:bg-[#FFF6D6] active:bg-[#F3E8BC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0";
-
-export const GHOST_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8844E]/35 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0";
+export const GHOST_BUTTON_CLASS = `${BASE_GHOST_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
 export type AutoSyncBadgeKind =
   | "pausedDeletion"
@@ -56,25 +56,6 @@ export function resolveAutoSyncBadge(
   if (!sync.syncEnabled) return "paused";
   if (!sync.lastSyncedAt) return "pending";
   return "synced";
-}
-
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
-  const gb = 1024 * 1024 * 1024;
-  const mb = 1024 * 1024;
-  if (bytes >= gb) {
-    return `${(bytes / gb).toFixed(bytes % gb === 0 ? 0 : 1)} GB`;
-  }
-  return `${Math.max(1, Math.round(bytes / mb))} MB`;
-}
-
-export function formatDateOnly(iso: string | undefined): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
 }
 
 export function formatSyncTime(

@@ -16,7 +16,7 @@ import {
 import { isTauriRuntime } from "../../lib/bridge";
 import { useI18n } from "../../lib/i18n";
 import type { DocumentSnapshot } from "../../types/document";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 import { DOC_THEME } from "./documentUtils";
 
 export interface DocumentHeaderProps {

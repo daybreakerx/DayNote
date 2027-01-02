@@ -23,9 +23,14 @@ import {
   useState,
 } from "react";
 import { isTauriRuntime, syncBridge, trayBridge } from "../lib/bridge";
+import { fireAndForget } from "../lib/formatters";
 import { useI18n, type TranslationKey } from "../lib/i18n";
 import { isAuthExpiredDismissed } from "../lib/syncAlert";
 import { useDelayedSyncing } from "../lib/syncHelpers";
+import {
+  SCROLLABLE_THIN_CLASS as SCROLLABLE_CLASS,
+  WARM_THEME,
+} from "../lib/uiTheme";
 import type { SyncSnapshot } from "../types/sync";
 import {
   isWin10CssFrame,
@@ -40,23 +45,17 @@ import {
   type TrayNoteStatus,
   type TraySnapshot,
 } from "../types/settings";
-import { AppIcon } from "./AppIcon";
-import { Tooltip } from "./Tooltip";
 import {
   formatTrayNoteTime,
   TRAY_PREVIEW_CHANNEL,
   type TrayPreviewChannelMessage,
 } from "./TrayPreviewWindow";
+import { AppIcon } from "./ui/AppIcon";
+import { Tooltip } from "./ui/Tooltip";
 
 const THEME = {
-  background: "#FCF6CE",
-  header: "#F5EDC0",
-  border: "#E7DDB0",
-  borderStrong: "#DCCF9C",
-  text: "#23201A",
-  muted: "#7A725A",
-  faint: "#A79E80",
-  accent: "#E8844E",
+  ...WARM_THEME,
+  header: WARM_THEME.sidebar,
   accentBorder: "#D9733D",
   hover: "#F1E7B2",
 } as const;
@@ -87,13 +86,6 @@ const STATUS_META: Record<
     className: "border border-dashed border-[#DCCF9C] bg-transparent text-[#7A725A]",
   },
 };
-
-const SCROLLABLE_CLASS =
-  "overflow-y-auto [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#D8CBA0] [&::-webkit-scrollbar-track]:bg-transparent";
-
-function fireAndForget(result: Promise<unknown> | void): void {
-  void Promise.resolve(result).catch(() => {});
-}
 
 export function TrayMenuWindow() {
   const { t } = useI18n();

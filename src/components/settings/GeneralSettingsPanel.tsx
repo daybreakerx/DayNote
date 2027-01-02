@@ -8,8 +8,8 @@ import type {
   SettingsSnapshot,
   UnreadableFile,
 } from "../../types/settings";
-import { MarkdownFileAssocCard } from "../MarkdownFileAssocCard";
-import { UnreferencedAssetsPanel } from "../UnreferencedAssetsPanel";
+import { MarkdownFileAssocCard } from "./MarkdownFileAssocCard";
+import { UnreferencedAssetsPanel } from "./UnreferencedAssetsPanel";
 import { PrivacySettingsSection } from "./PrivacySettingsSection";
 import {
   fireAndForget,

@@ -18,9 +18,9 @@ import {
   Win10FrameWrapper,
 } from "../lib/windowFrame";
 import { formatShortcutLabel } from "../types/settings";
-import { DocumentFindBar } from "./DocumentFindBar";
-import { DocumentOutlineSidebar } from "./DocumentOutlineSidebar";
+import { DocumentFindBar } from "./document/DocumentFindBar";
 import { DocumentHeader } from "./document/DocumentHeader";
+import { DocumentOutlineSidebar } from "./document/DocumentOutlineSidebar";
 import {
   DocumentFloatingBadge,
   DocumentStatusBanners,

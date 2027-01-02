@@ -16,8 +16,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import { useI18n } from "../lib/i18n";
-import { Tooltip } from "./Tooltip";
+import { useI18n } from "../../lib/i18n";
+import { Tooltip } from "../ui/Tooltip";
 
 interface DocumentFindBarProps {
   query: string;

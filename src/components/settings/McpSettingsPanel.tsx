@@ -8,36 +8,26 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { noteBridge, syncBridge } from "../lib/bridge";
-import { useI18n } from "../lib/i18n";
-import { NOTE_THEMES, type Note } from "../types/note";
-import type { McpEndpoints, SyncSnapshot } from "../types/sync";
+import { noteBridge, syncBridge } from "../../lib/bridge";
+import { getErrorMessage } from "../../lib/formatters";
+import { useI18n } from "../../lib/i18n";
+import {
+  GHOST_BUTTON_BASE_CLASS,
+  GROUP_TITLE_CLASS,
+  PRIMARY_BUTTON_CLASS as BASE_PRIMARY_BUTTON_CLASS,
+  SECONDARY_BUTTON_CLASS as BASE_SECONDARY_BUTTON_CLASS,
+  SECTION_CARD_CLASS,
+  SECTION_CARD_STYLE,
+  WARM_THEME as THEME,
+} from "../../lib/uiTheme";
+import { NOTE_THEMES, type Note } from "../../types/note";
+import type { McpEndpoints, SyncSnapshot } from "../../types/sync";
 
-const THEME = {
-  border: "#E7DDB0",
-  text: "#23201A",
-  muted: "#7A725A",
-  faint: "#A79E80",
-  accent: "#E8844E",
-} as const;
+const PRIMARY_BUTTON_CLASS = `${BASE_PRIMARY_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
-const GROUP_TITLE_CLASS =
-  "mb-1.5 mt-4 px-0.5 text-[11px] font-semibold tracking-[0.05em] text-[#A79E80] first:mt-0.5";
+const SECONDARY_BUTTON_CLASS = `${BASE_SECONDARY_BUTTON_CLASS} whitespace-nowrap shrink-0`;
 
-const SECTION_CARD_CLASS = "overflow-hidden rounded-xl border";
-const SECTION_CARD_STYLE = {
-  backgroundColor: "rgba(255, 255, 255, 0.44)",
-  borderColor: THEME.border,
-} as const;
-
-const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-[#E8844E] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#DD763F] active:bg-[#D06D38] whitespace-nowrap shrink-0";
-
-const SECONDARY_BUTTON_CLASS =
-  "inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-[#DCCF9C] bg-[#FFFBEA] px-2.5 text-xs font-medium text-[#23201A] shadow-[inset_0_1px_0_rgba(255,255,255,0.8),0_1px_2px_rgba(80,62,20,0.06)] transition hover:bg-[#FFF6D6] active:bg-[#F3E8BC] whitespace-nowrap shrink-0";
-
-const GHOST_BUTTON_CLASS =
-  "inline-flex h-6 items-center justify-center gap-1 rounded-md px-2 text-[11px] font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] whitespace-nowrap shrink-0";
+const GHOST_BUTTON_CLASS = `${GHOST_BUTTON_BASE_CLASS} h-6 gap-1 rounded-md px-2 text-[11px] whitespace-nowrap shrink-0`;
 
 type VisibilityFilter = "all" | "visible" | "hidden";
 
@@ -143,7 +133,7 @@ export function McpSettingsPanel({
       const next = await syncBridge.setMcpEnabled(!sync.mcpEnabled);
       onSyncChange(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getErrorMessage(err));
     } finally {
       setToggleBusy(false);
     }

@@ -14,19 +14,19 @@ import {
   useMemo,
   useRef,
 } from "react";
-import type { InsertMarkdownPayload } from "../lib/bridge";
-import { toSharedInsertPayload } from "../lib/insertMarkdownPayload";
-import { adaptResolvedImageSrc } from "../lib/resolveImageSrc";
+import type { InsertMarkdownPayload } from "../../lib/bridge";
+import { toSharedInsertPayload } from "../../lib/insertMarkdownPayload";
+import { adaptResolvedImageSrc } from "../../lib/resolveImageSrc";
 import {
   createSelectionHoldController,
   type SelectionHoldController,
-} from "../lib/selectionHold";
-import { formatShortcutLabel } from "../types/settings";
+} from "../../lib/selectionHold";
+import { formatShortcutLabel } from "../../types/settings";
 import {
   MAX_LOCAL_IMAGE_BYTES,
   runWithImagePasteLimit,
-} from "../lib/imagePaste";
-import { getEditorLabels, useI18n } from "../lib/i18n";
+} from "../../lib/imagePaste";
+import { getEditorLabels, useI18n } from "../../lib/i18n";
 import { Tooltip } from "./Tooltip";
 
 /**

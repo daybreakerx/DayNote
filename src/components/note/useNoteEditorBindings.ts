@@ -22,7 +22,7 @@ import {
   MAX_NOTE_FONT_SIZE,
   MIN_NOTE_FONT_SIZE,
 } from "../../types/settings";
-import type { MarkdownEditorHandle } from "../MarkdownEditor";
+import type { MarkdownEditorHandle } from "../ui/MarkdownEditor";
 import { fireAndForget, getErrorMessage } from "./noteUtils";
 
 interface UseNoteEditorBindingsParams {

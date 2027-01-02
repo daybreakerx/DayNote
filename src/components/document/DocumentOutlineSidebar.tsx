@@ -1,8 +1,8 @@
 import { ListTree, PanelLeftClose } from "lucide-react";
 import { useEffect, useRef } from "react";
-import type { OutlineItem } from "../lib/documentOutline";
-import { useI18n } from "../lib/i18n";
-import { Tooltip } from "./Tooltip";
+import type { OutlineItem } from "../../lib/documentOutline";
+import { useI18n } from "../../lib/i18n";
+import { Tooltip } from "../ui/Tooltip";
 
 const OUTLINE_THEME = {
   bg: "#F8F5EC",

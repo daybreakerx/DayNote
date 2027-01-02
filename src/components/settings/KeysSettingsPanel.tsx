@@ -10,7 +10,7 @@ import {
   type ShortcutAction,
   type ShortcutRegistrationStatus,
 } from "../../types/settings";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 import {
   fireAndForget,
   getErrorMessage,

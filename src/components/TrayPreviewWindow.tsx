@@ -1,6 +1,7 @@
 import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { isTauriRuntime, trayBridge } from "../lib/bridge";
+import { fireAndForget } from "../lib/formatters";
 import { useI18n } from "../lib/i18n";
 import {
   isWin10CssFrame,
@@ -87,10 +88,6 @@ function parsePreviewLines(raw: string): ParsedPreviewLine[] {
 
 export function formatPreviewLines(raw: string): string[] {
   return parsePreviewLines(raw).map((item) => item.text);
-}
-
-function fireAndForget(result: Promise<unknown> | void): void {
-  void Promise.resolve(result).catch(() => {});
 }
 
 export function TrayPreviewWindow() {

@@ -32,13 +32,7 @@ export const DOCK_EDGE_LABEL_KEY = {
 export const TAB_DRAG_THRESHOLD_PX = 6;
 export const TAB_DETACH_OUTSIDE_MARGIN_PX = 24;
 
-export function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-export function fireAndForget(result: unknown): void {
-  void Promise.resolve(result).catch(() => {});
-}
+export { fireAndForget, getErrorMessage } from "../../lib/formatters";
 
 export function toDefaultTabs(note: Note): TabSummary[] {
   return [

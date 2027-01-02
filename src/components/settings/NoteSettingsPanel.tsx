@@ -12,7 +12,7 @@ import {
   type NewNoteMode,
   type SettingsSnapshot,
 } from "../../types/settings";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 import {
   getErrorMessage,
   GROUP_TITLE_CLASS,

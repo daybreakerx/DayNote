@@ -1,24 +1,25 @@
 import { useEffect, useState } from "react";
-import { noteBridge, syncBridge, telemetryBridge } from "../lib/bridge";
-import { useI18n } from "../lib/i18n";
+import { noteBridge, syncBridge, telemetryBridge } from "../../lib/bridge";
+import { getErrorMessage } from "../../lib/formatters";
+import { useI18n } from "../../lib/i18n";
 import {
   dismissSubscriptionNotice,
   evaluateSubscriptionNotice,
   isSubscriptionNoticeDismissed,
-} from "../lib/subscriptionNotice";
-import { useDelayedSyncing } from "../lib/syncHelpers";
-import type { BillingCatalogResponse, SyncSnapshot } from "../types/sync";
+} from "../../lib/subscriptionNotice";
+import { useDelayedSyncing } from "../../lib/syncHelpers";
+import type { BillingCatalogResponse, SyncSnapshot } from "../../types/sync";
+import { AccountLoggedOutCard } from "./account/AccountLoggedOutCard";
+import { AccountProfileCard } from "./account/AccountProfileCard";
+import { AccountSyncStatusCard } from "./account/AccountSyncStatusCard";
+import { ACCOUNT_THEME } from "./account/accountHelpers";
 import { DesktopBillingSection } from "./DesktopBillingSection";
-import { AccountLoggedOutCard } from "./settings/account/AccountLoggedOutCard";
-import { AccountProfileCard } from "./settings/account/AccountProfileCard";
-import { AccountSyncStatusCard } from "./settings/account/AccountSyncStatusCard";
-import { ACCOUNT_THEME } from "./settings/account/accountHelpers";
 
 export {
   type AutoSyncBadgeKind,
   resolveAutoSyncBadge,
   shouldStackAccountMeta,
-} from "./settings/account/accountHelpers";
+} from "./account/accountHelpers";
 
 interface AccountSettingsPanelProps {
   sync: SyncSnapshot | null;
@@ -102,7 +103,7 @@ export function AccountSettingsPanel({
       const next = await fn();
       onSyncChange(next);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(getErrorMessage(err));
     } finally {
       setBusy(false);
     }

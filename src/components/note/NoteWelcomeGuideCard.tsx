@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { telemetryBridge } from "../../lib/bridge";
 import { useI18n } from "../../lib/i18n";
 import type { NoteTheme } from "../../types/note";
-import { Tooltip } from "../Tooltip";
+import { Tooltip } from "../ui/Tooltip";
 
 export interface NoteWelcomeGuideCardProps {
   theme: NoteTheme;

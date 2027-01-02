@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react";
 import { settingsBridge, syncBridge, updaterBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey } from "../lib/i18n";
 import { shouldShowSettingsAccountDot } from "../lib/syncAlert";
+import { SCROLLABLE_CLASS } from "../lib/uiTheme";
 import {
   isWin10CssFrame,
   useRevealUtilityWindow,
@@ -27,20 +28,20 @@ import {
   shouldShowAboutUpdateDot,
   type UpdateStatusPayload,
 } from "../types/updater";
-import { AccountSettingsPanel } from "./AccountSettingsPanel";
-import { AppIcon } from "./AppIcon";
-import { McpSettingsPanel } from "./McpSettingsPanel";
 import { AboutSettingsPanel } from "./settings/AboutSettingsPanel";
+import { AccountSettingsPanel } from "./settings/AccountSettingsPanel";
 import { DockSettingsPanel } from "./settings/DockSettingsPanel";
 import { GeneralSettingsPanel } from "./settings/GeneralSettingsPanel";
 import { KeysSettingsPanel } from "./settings/KeysSettingsPanel";
+import { McpSettingsPanel } from "./settings/McpSettingsPanel";
 import { NoteSettingsPanel } from "./settings/NoteSettingsPanel";
 import {
   fireAndForget,
   getErrorMessage,
   SETTINGS_THEME,
 } from "./settings/settingsUi";
-import { Tooltip } from "./Tooltip";
+import { AppIcon } from "./ui/AppIcon";
+import { Tooltip } from "./ui/Tooltip";
 
 type SettingsSectionId =
   | "account"
@@ -67,9 +68,6 @@ const SIDEBAR_ITEMS: SidebarNavItem[] = [
   { id: "keys", labelKey: "settings.nav.keys", icon: Keyboard },
   { id: "about", labelKey: "settings.nav.about", icon: Info },
 ];
-
-const SCROLLABLE_CLASS =
-  "overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[#D8CBA0] [&::-webkit-scrollbar-track]:bg-transparent";
 
 function isSettingsSectionId(value: string | null): value is SettingsSectionId {
   return (

@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isTauriRuntime, tooltipBridge } from "../lib/bridge";
+import { isTauriRuntime, tooltipBridge } from "../../lib/bridge";
 
 export type TooltipAlign = "start" | "center" | "end";
 export type TooltipSide = "bottom" | "top" | "left" | "right";

@@ -21,8 +21,8 @@ import {
   isUpdateVersionSkipped,
   type UpdateStatusPayload,
 } from "../../types/updater";
-import { AppIcon } from "../AppIcon";
-import { Tooltip } from "../Tooltip";
+import { AppIcon } from "../ui/AppIcon";
+import { Tooltip } from "../ui/Tooltip";
 import {
   fireAndForget,
   getErrorMessage,
