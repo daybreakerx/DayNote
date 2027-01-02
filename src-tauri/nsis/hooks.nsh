@@ -1,5 +1,10 @@
 ﻿; DayNote NSIS installer hooks
-; Registers per-user Markdown (.md / .markdown) file type association under HKCU.
+; - Customizes welcome page copy without the obsolete "close all other apps" warning.
+; - Registers per-user Markdown (.md / .markdown) file type association under HKCU.
+
+!define MUI_WELCOMEPAGE_TEXT "$(daynoteWelcomeText)"
+LangString daynoteWelcomeText 1033 "Setup will guide you through the installation of $(^NameDA).$\r$\n$\r$\n$(^ClickNext)"
+LangString daynoteWelcomeText 2052 "此程序将引导你完成 $(^NameDA) 的安装。$\r$\n$\r$\n$(^ClickNext)"
 
 !macro NSIS_HOOK_PREINSTALL
 !macroend

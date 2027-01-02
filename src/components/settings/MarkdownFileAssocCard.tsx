@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, FileText, Info } from "lucide-react";
+import { CheckCircle2, ExternalLink, FileText } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { settingsBridge } from "../../lib/bridge";
 import { getErrorMessage } from "../../lib/formatters";
@@ -145,18 +145,8 @@ export function MarkdownFileAssocCard() {
             className="text-[11.5px] leading-relaxed"
             style={{ color: THEME.muted }}
           >
-            {t("settings.general.fileAssocDesc")}
+            {hintText}
           </p>
-
-          <div className="h-px" style={{ backgroundColor: THEME.border }} />
-
-          <div
-            className="flex items-start gap-1.5 text-[11px] leading-relaxed"
-            style={{ color: THEME.muted }}
-          >
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{hintText}</span>
-          </div>
 
           {feedback && (
             <div

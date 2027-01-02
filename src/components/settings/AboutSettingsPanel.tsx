@@ -255,13 +255,12 @@ export function AboutSettingsPanel({
       case "storeManaged":
         return (
           <span
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+            className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
             style={{
               backgroundColor: "rgba(80, 62, 20, 0.06)",
               color: SETTINGS_THEME.muted,
             }}
           >
-            <Store className="h-3 w-3 shrink-0" />
             <span>{t("settings.about.statusStoreManaged")}</span>
           </span>
         );
@@ -518,25 +517,12 @@ export function AboutSettingsPanel({
         )}
       </section>
 
-      <div className={GROUP_TITLE_CLASS}>
-        {t("settings.about.autoUpdateGroup")}
-      </div>
-      <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
-        {isStoreManaged ? (
-          <div className="flex items-start gap-2.5 p-3.5">
-            <Store
-              className="mt-0.5 h-4 w-4 shrink-0"
-              style={{ color: SETTINGS_THEME.accent }}
-            />
-            <p
-              className="text-[11.5px] leading-relaxed"
-              style={{ color: SETTINGS_THEME.muted }}
-            >
-              {t("settings.about.msixAutoDesc")}
-            </p>
+      {!isStoreManaged && (
+        <>
+          <div className={GROUP_TITLE_CLASS}>
+            {t("settings.about.autoUpdateGroup")}
           </div>
-        ) : (
-          <>
+          <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
             <div className="flex items-center justify-between gap-3.5 px-3.5 py-3">
               <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-semibold">
@@ -621,9 +607,9 @@ export function AboutSettingsPanel({
                 {updatePrefsError}
               </div>
             )}
-          </>
-        )}
-      </section>
+          </section>
+        </>
+      )}
 
       <div className={GROUP_TITLE_CLASS}>{t("settings.about.linksGroup")}</div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>

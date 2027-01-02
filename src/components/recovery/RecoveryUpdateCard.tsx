@@ -74,7 +74,6 @@ export function RecoveryUpdateCard({
               className={PRIMARY_BUTTON_CLASS}
               onClick={() => void updaterBridge.openStorePage()}
             >
-              <Store className="h-3.5 w-3.5" />
               {t("recovery.update.openStore")}
             </button>
           </div>

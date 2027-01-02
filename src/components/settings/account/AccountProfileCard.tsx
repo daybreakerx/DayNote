@@ -1,4 +1,4 @@
-import { ExternalLink, RefreshCw, ShieldAlert, X } from "lucide-react";
+import { ExternalLink, ShieldAlert, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { syncBridge } from "../../../lib/bridge";
 import { useI18n } from "../../../lib/i18n";
@@ -121,7 +121,6 @@ interface AccountProfileCardProps {
   isExpired: boolean;
   isSyncing: boolean;
   isDeletionPending: boolean;
-  showSyncSpinner: boolean;
   subscriptionNotice: SubscriptionNoticeState | null;
   showSubscriptionNotice: boolean;
   onDismissSubscriptionNotice: () => void;
@@ -135,7 +134,6 @@ export function AccountProfileCard({
   isExpired,
   isSyncing,
   isDeletionPending,
-  showSyncSpinner,
   subscriptionNotice,
   showSubscriptionNotice,
   onDismissSubscriptionNotice,
@@ -282,22 +280,24 @@ export function AccountProfileCard({
                 <span className="min-w-0 truncate text-[13px] font-semibold">
                   {accountTitle}
                 </span>
-                <span
-                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                    isExpired
-                      ? "bg-[#503E14]/[0.08] text-[#7A725A]"
-                      : sync.subscription?.status === "canceled"
-                        ? "bg-[#E8844E]/15 text-[#9A4A1C]"
-                        : "bg-emerald-600/10 text-emerald-700"
-                  }`}
-                >
-                  {planLabel(
-                    sync.subscription?.planCode,
-                    sync.subscription?.status,
-                    isExpired,
-                    t
-                  )}
-                </span>
+                {(!isExpired || !subtitleExpiry) && (
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                      isExpired
+                        ? "bg-[#503E14]/[0.08] text-[#7A725A]"
+                        : sync.subscription?.status === "canceled"
+                          ? "bg-[#E8844E]/15 text-[#9A4A1C]"
+                          : "bg-emerald-600/10 text-emerald-700"
+                    }`}
+                  >
+                    {planLabel(
+                      sync.subscription?.planCode,
+                      sync.subscription?.status,
+                      isExpired,
+                      t
+                    )}
+                  </span>
+                )}
               </div>
               <AccountMetaSubtitle
                 emailText={subtitleEmail}
@@ -371,37 +371,22 @@ export function AccountProfileCard({
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                {subscriptionNotice.kind === "expired" && (
+                {subscriptionNotice.kind !== "expired" && (
                   <button
                     type="button"
-                    className={`${GHOST_BUTTON_CLASS} h-7 px-2 text-[11px]`}
-                    disabled={busy || isSyncing}
-                    onClick={() => void runAction(() => syncBridge.syncNow())}
+                    className={`${SECONDARY_BUTTON_CLASS} h-7 px-2.5 text-[11px]`}
+                    onClick={() => onOpenExternal("/?tab=billing")}
                   >
-                    <RefreshCw
-                      className={`h-3 w-3 ${showSyncSpinner ? "animate-spin" : ""}`}
-                    />
                     <span>
-                      {isSyncing
-                        ? t("account.syncingBtn")
-                        : t("account.refreshEntitlementBtn")}
+                      {subscriptionNotice.kind === "trial_ending"
+                        ? t("account.notice.viewPlans")
+                        : subscriptionNotice.kind === "pass_ending"
+                          ? t("account.notice.renewNow")
+                          : t("account.notice.viewBilling")}
                     </span>
+                    <ExternalLink className="h-3 w-3" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  className={`${SECONDARY_BUTTON_CLASS} h-7 px-2.5 text-[11px]`}
-                  onClick={() => onOpenExternal("/?tab=billing")}
-                >
-                  <span>
-                    {subscriptionNotice.kind === "trial_ending"
-                      ? t("account.notice.viewPlans")
-                      : subscriptionNotice.kind === "pass_ending"
-                        ? t("account.notice.renewNow")
-                        : t("account.notice.viewBilling")}
-                  </span>
-                  <ExternalLink className="h-3 w-3" />
-                </button>
                 <button
                   type="button"
                   aria-label={t("account.dismissNotice")}

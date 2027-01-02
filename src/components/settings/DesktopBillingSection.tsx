@@ -14,6 +14,7 @@ import {
   computeEarlyBirdCountdown,
   formatMinorAmount,
   formatMonthlyEquivalent,
+  isActiveTrialSubscription,
   mergeDesktopPlans,
   resolveBillingViewMode,
   type DesktopPlanOption,
@@ -283,7 +284,7 @@ export function DesktopBillingSection({
   };
 
   const isCanceled = sync.subscription?.status === "canceled";
-  const isTrial = sync.subscription?.status === "trial";
+  const isTrial = isActiveTrialSubscription(sync);
   const editionMismatch =
     Boolean(plansRes?.editionMismatch) ||
     plansRes?.blockedReason === "EDITION_MISMATCH";

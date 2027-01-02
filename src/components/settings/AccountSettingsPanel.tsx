@@ -144,7 +144,6 @@ export function AccountSettingsPanel({
         isExpired={isExpired}
         isSyncing={isSyncing}
         isDeletionPending={isDeletionPending}
-        showSyncSpinner={showSyncSpinner}
         subscriptionNotice={subscriptionNotice}
         showSubscriptionNotice={showSubscriptionNotice}
         onDismissSubscriptionNotice={handleDismissSubscriptionNotice}

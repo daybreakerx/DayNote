@@ -83,6 +83,19 @@ export function computeEarlyBirdCountdown(
   return { days, hours };
 }
 
+export function isActiveTrialSubscription(
+  sync: Pick<SyncSnapshot, "status" | "subscription"> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  const sub = sync?.subscription;
+  if (!sub) return false;
+  if (sync.status === "expired_readonly" || !sub.writable) return false;
+  if (sub.status !== "trial") return false;
+  const endMs = Date.parse(sub.currentPeriodEnd);
+  if (Number.isNaN(endMs)) return true;
+  return endMs > nowMs;
+}
+
 export function isActivePaidSubscription(
   sub: SubscriptionSummary | null | undefined,
   nowMs: number = Date.now()

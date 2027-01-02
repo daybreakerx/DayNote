@@ -8,6 +8,7 @@ import {
   computeEarlyBirdCountdown,
   formatMinorAmount,
   formatMonthlyEquivalent,
+  isActiveTrialSubscription,
   isDirectImageUrl,
   mergeDesktopPlans,
   pickCatalogAnchorPlan,
@@ -135,6 +136,63 @@ describe("billingHelpers", () => {
         now
       )
     ).toBe("upgrade_eligible");
+  });
+
+  it("distinguishes active trials from expired trial subscriptions", () => {
+    const now = Date.parse("2026-12-30T00:00:00.000Z");
+    expect(
+      isActiveTrialSubscription(
+        makeSync({
+          status: "synced",
+          subscription: {
+            status: "trial",
+            planCode: "trial",
+            provider: "trial",
+            storageQuotaBytes: 1024,
+            noteQuotaCount: 2000,
+            currentPeriodEnd: "2027-01-03T00:00:00.000Z",
+            writable: true,
+          },
+        }),
+        now
+      )
+    ).toBe(true);
+
+    expect(
+      isActiveTrialSubscription(
+        makeSync({
+          status: "expired_readonly",
+          subscription: {
+            status: "trial",
+            planCode: "trial",
+            provider: "trial",
+            storageQuotaBytes: 1024,
+            noteQuotaCount: 2000,
+            currentPeriodEnd: "2026-12-29T00:00:00.000Z",
+            writable: false,
+          },
+        }),
+        now
+      )
+    ).toBe(false);
+
+    expect(
+      isActiveTrialSubscription(
+        makeSync({
+          status: "synced",
+          subscription: {
+            status: "trial",
+            planCode: "trial",
+            provider: "trial",
+            storageQuotaBytes: 1024,
+            noteQuotaCount: 2000,
+            currentPeriodEnd: "2026-12-29T00:00:00.000Z",
+            writable: true,
+          },
+        }),
+        now
+      )
+    ).toBe(false);
   });
 
   it("merges server catalog pricing with authenticated plans and picks anchor plan", () => {
