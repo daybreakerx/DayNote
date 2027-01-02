@@ -4127,16 +4127,17 @@ export function StickyNoteWindow({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                title={t("note.syncAlert.dismiss")}
-                aria-label={t("note.syncAlert.dismiss")}
-                onClick={() => handleSyncAlertDismiss(syncAlert.alertKey)}
-                className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
-                style={{ color: theme.muted }}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <Tooltip content={t("note.syncAlert.dismiss")} align="end">
+                <button
+                  type="button"
+                  aria-label={t("note.syncAlert.dismiss")}
+                  onClick={() => handleSyncAlertDismiss(syncAlert.alertKey)}
+                  className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
+                  style={{ color: theme.muted }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
             </div>
             <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
               <button
@@ -4189,16 +4190,17 @@ export function StickyNoteWindow({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                title={t("note.welcomeGuide.dismiss")}
-                aria-label={t("note.welcomeGuide.dismiss")}
-                onClick={handleWelcomeGuideDismiss}
-                className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
-                style={{ color: theme.muted }}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <Tooltip content={t("note.welcomeGuide.dismiss")} align="end">
+                <button
+                  type="button"
+                  aria-label={t("note.welcomeGuide.dismiss")}
+                  onClick={handleWelcomeGuideDismiss}
+                  className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
+                  style={{ color: theme.muted }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
             </div>
             <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
               <button
@@ -4387,18 +4389,17 @@ export function StickyNoteWindow({
       {(titleError || unsavedErrorsByNote[note.meta.id]) && (
         <div
           role="alert"
-          title={titleError ?? unsavedErrorsByNote[note.meta.id] ?? undefined}
-          className="absolute left-2 right-2 top-10 z-40 flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50/95 px-2.5 py-1 text-[11px] font-medium text-red-600 shadow-md"
+          className="absolute left-2 right-2 top-10 z-40 flex items-start gap-1.5 rounded-md border border-red-300 bg-red-50/95 px-2.5 py-1 text-[11px] font-medium text-red-600 shadow-md"
           style={{
             animation: "daynote-title-error-in 140ms ease-out",
           }}
         >
           {unsavedErrorsByNote[note.meta.id] && (
-            <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[10px] font-semibold leading-none text-white">
+            <span className="mt-[1px] shrink-0 rounded bg-red-600 px-1 py-0.5 text-[10px] font-semibold leading-none text-white">
               {t("note.unsavedBadge")}
             </span>
           )}
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 flex-1 break-words leading-snug">
             {titleError ?? unsavedErrorsByNote[note.meta.id]}
           </span>
         </div>

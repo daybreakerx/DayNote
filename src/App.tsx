@@ -11,8 +11,13 @@ import { UpdaterWindow } from "./components/UpdaterWindow";
 import {
   isTauriRuntime,
   noteBridge,
+  notePopupBridge,
   type WindowBootstrapPayload,
 } from "./lib/bridge";
+import {
+  parseMockNotePopupWidth,
+  resolveMockNotePopupState,
+} from "./lib/bridge/notePopupBridge";
 import { useI18n } from "./lib/i18n";
 import type { DockStatePayload, Note, TabSummary } from "./types/note";
 
@@ -230,6 +235,71 @@ function NoteApp() {
   );
 }
 
+function NotePopupMockFrame() {
+  const search = typeof window !== "undefined" ? window.location.search : "";
+  const hasMockState = resolveMockNotePopupState(search) !== null;
+  const requestedWidth = parseMockNotePopupWidth(search);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280
+  );
+
+  useEffect(() => {
+    if (!hasMockState && requestedWidth === null) return;
+    const unsubResize = notePopupBridge.subscribeMockResize((height) => {
+      setMeasuredHeight(height);
+    });
+    const handleResize = () => {
+      setViewportWidth(window.innerWidth);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => {
+      unsubResize();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [hasMockState, requestedWidth]);
+
+  if (!hasMockState && requestedWidth === null) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+        <div className="h-[260px] w-[240px] overflow-hidden rounded-xl shadow-xl">
+          <NotePopupWindow />
+        </div>
+      </div>
+    );
+  }
+
+  const targetWidth = requestedWidth ?? 240;
+  const flushViewport = viewportWidth <= targetWidth + 16;
+
+  if (flushViewport) {
+    return (
+      <div className="min-h-screen w-full overflow-hidden bg-transparent">
+        <div
+          className="w-full overflow-hidden rounded-xl shadow-xl"
+          style={measuredHeight ? { height: `${measuredHeight}px` } : undefined}
+        >
+          <NotePopupWindow />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
+      <div
+        className="overflow-hidden rounded-xl shadow-xl"
+        style={{
+          width: `${targetWidth}px`,
+          height: measuredHeight ? `${measuredHeight}px` : undefined,
+        }}
+      >
+        <NotePopupWindow />
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const view = readQueryView();
 
@@ -315,13 +385,7 @@ export function App() {
     if (isTauriRuntime()) {
       return <NotePopupWindow />;
     }
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-neutral-100 p-6">
-        <div className="h-[260px] w-[240px] overflow-hidden rounded-xl shadow-xl">
-          <NotePopupWindow />
-        </div>
-      </div>
-    );
+    return <NotePopupMockFrame />;
   }
 
   if (view === "cheatsheet") {

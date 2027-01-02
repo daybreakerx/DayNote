@@ -1369,34 +1369,41 @@ export function DocumentWindow() {
                       const isActive = idx === activeOutlineIdx;
                       const indentPx = 10 + Math.min(item.depth, 5) * 12;
                       return (
-                        <li key={item.fingerprint}>
-                          <button
-                            type="button"
-                            ref={(el) => {
-                              if (el) outlineItemRefs.current.set(idx, el);
-                              else outlineItemRefs.current.delete(idx);
-                            }}
-                            title={item.text}
-                            aria-current={isActive ? "location" : undefined}
-                            onClick={() =>
-                              handleSelectOutlineItem(item.lineNumber)
-                            }
-                            className={`relative flex w-full items-center rounded-md py-1.5 pr-2 text-left text-[12.5px] leading-snug transition ${
-                              isActive
-                                ? "bg-[#E8844E]/12 font-semibold text-[#23201A]"
-                                : "text-[#5C5543] hover:bg-black/[0.045] hover:text-[#23201A]"
-                            }`}
-                            style={{ paddingLeft: `${indentPx}px` }}
+                        <li key={item.fingerprint} className="flex">
+                          <Tooltip
+                            content={item.text}
+                            side="right"
+                            align="start"
+                            shrinkable
+                            wrapperClassName="w-full"
                           >
-                            {isActive && (
-                              <span
-                                aria-hidden="true"
-                                className="absolute bottom-1.5 left-1 top-1.5 w-[2.5px] rounded-full"
-                                style={{ backgroundColor: DOC_THEME.accent }}
-                              />
-                            )}
-                            <span className="truncate">{item.text}</span>
-                          </button>
+                            <button
+                              type="button"
+                              ref={(el) => {
+                                if (el) outlineItemRefs.current.set(idx, el);
+                                else outlineItemRefs.current.delete(idx);
+                              }}
+                              aria-current={isActive ? "location" : undefined}
+                              onClick={() =>
+                                handleSelectOutlineItem(item.lineNumber)
+                              }
+                              className={`relative flex w-full min-w-0 items-center rounded-md py-1.5 pr-2 text-left text-[12.5px] leading-snug transition ${
+                                isActive
+                                  ? "bg-[#E8844E]/12 font-semibold text-[#23201A]"
+                                  : "text-[#5C5543] hover:bg-black/[0.045] hover:text-[#23201A]"
+                              }`}
+                              style={{ paddingLeft: `${indentPx}px` }}
+                            >
+                              {isActive && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute bottom-1.5 left-1 top-1.5 w-[2.5px] rounded-full"
+                                  style={{ backgroundColor: DOC_THEME.accent }}
+                                />
+                              )}
+                              <span className="truncate">{item.text}</span>
+                            </button>
+                          </Tooltip>
                         </li>
                       );
                     })}
@@ -1473,40 +1480,60 @@ export function DocumentWindow() {
           {showResizeHandles && (
             <>
               <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={t("doc.resizeWidthHint")}
-                title={t("doc.resizeWidthHint")}
-                onPointerDown={(e) => handleWidthResizePointerDown("left", e)}
-                onDoubleClick={handleWidthResizeReset}
-                className="group absolute bottom-6 top-6 z-20 flex w-3.5 -translate-x-1/2 cursor-ew-resize items-center justify-center select-none"
-                style={{ left: `${leftHandleCenter}px` }}
+                className="absolute bottom-6 top-6 z-20 flex w-3.5"
+                style={{ left: `calc(${leftHandleCenter}px - 0.4375rem)` }}
               >
-                <div
-                  className={`h-14 w-[3px] rounded-full transition-all duration-150 ${
-                    widthDragging
-                      ? "bg-[#E8844E] opacity-90"
-                      : "bg-[#B5AC94] opacity-0 group-hover:opacity-75"
-                  }`}
-                />
+                <Tooltip
+                  content={t("doc.resizeWidthHint")}
+                  side="right"
+                  disabled={widthDragging !== null}
+                  wrapperClassName="h-full w-full"
+                >
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={t("doc.resizeWidthHint")}
+                    onPointerDown={(e) => handleWidthResizePointerDown("left", e)}
+                    onDoubleClick={handleWidthResizeReset}
+                    className="group flex h-full w-full cursor-ew-resize items-center justify-center select-none"
+                  >
+                    <div
+                      className={`h-14 w-[3px] rounded-full transition-all duration-150 ${
+                        widthDragging
+                          ? "bg-[#E8844E] opacity-90"
+                          : "bg-[#B5AC94] opacity-0 group-hover:opacity-75"
+                      }`}
+                    />
+                  </div>
+                </Tooltip>
               </div>
               <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={t("doc.resizeWidthHint")}
-                title={t("doc.resizeWidthHint")}
-                onPointerDown={(e) => handleWidthResizePointerDown("right", e)}
-                onDoubleClick={handleWidthResizeReset}
-                className="group absolute bottom-6 top-6 z-20 flex w-3.5 -translate-x-1/2 cursor-ew-resize items-center justify-center select-none"
-                style={{ left: `${rightHandleCenter}px` }}
+                className="absolute bottom-6 top-6 z-20 flex w-3.5"
+                style={{ left: `calc(${rightHandleCenter}px - 0.4375rem)` }}
               >
-                <div
-                  className={`h-14 w-[3px] rounded-full transition-all duration-150 ${
-                    widthDragging
-                      ? "bg-[#E8844E] opacity-90"
-                      : "bg-[#B5AC94] opacity-0 group-hover:opacity-75"
-                  }`}
-                />
+                <Tooltip
+                  content={t("doc.resizeWidthHint")}
+                  side="left"
+                  disabled={widthDragging !== null}
+                  wrapperClassName="h-full w-full"
+                >
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label={t("doc.resizeWidthHint")}
+                    onPointerDown={(e) => handleWidthResizePointerDown("right", e)}
+                    onDoubleClick={handleWidthResizeReset}
+                    className="group flex h-full w-full cursor-ew-resize items-center justify-center select-none"
+                  >
+                    <div
+                      className={`h-14 w-[3px] rounded-full transition-all duration-150 ${
+                        widthDragging
+                          ? "bg-[#E8844E] opacity-90"
+                          : "bg-[#B5AC94] opacity-0 group-hover:opacity-75"
+                      }`}
+                    />
+                  </div>
+                </Tooltip>
               </div>
             </>
           )}

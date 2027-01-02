@@ -30,6 +30,7 @@ import {
   Win10FrameWrapper,
 } from "../lib/windowFrame";
 import { NOTE_COLORS, NOTE_THEMES, type NoteColor } from "../types/note";
+import { Tooltip } from "./Tooltip";
 
 export function NotePopupWindow() {
   const { t, locale } = useI18n();
@@ -38,6 +39,7 @@ export function NotePopupWindow() {
 
   const [state, setState] = useState<NotePopupStatePayload | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [hoveredColor, setHoveredColor] = useState<NoteColor | null>(null);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const lastRequestedHeightRef = useRef<number | null>(null);
@@ -56,6 +58,7 @@ export function NotePopupWindow() {
       .subscribeState((next) => {
         if (!active) return;
         setConfirmDelete(false);
+        setHoveredColor(null);
         if (confirmTimerRef.current) {
           clearTimeout(confirmTimerRef.current);
           confirmTimerRef.current = null;
@@ -171,18 +174,33 @@ export function NotePopupWindow() {
       return (
         <div className="flex flex-col p-2">
           <div
-            className="px-1 pb-1.5 text-[10px] font-medium"
+            className="flex items-center justify-between gap-2 px-1 pb-1.5 text-[10px] font-medium"
             style={{ color: theme.muted }}
           >
-            {t("note.themeColor")}
+            <span className="shrink-0">{t("note.themeColor")}</span>
+            <span
+              data-testid="note-popup-color-label"
+              className="min-w-0 truncate text-right font-medium transition-colors"
+              style={{ color: hoveredColor ? theme.text : theme.muted }}
+            >
+              {getNoteColorLabel(hoveredColor ?? payload.color, locale)}
+            </span>
           </div>
           <div className="flex items-center justify-between gap-1 px-1 pb-2">
             {NOTE_COLORS.map((c) => (
               <button
                 key={c}
                 type="button"
-                title={getNoteColorLabel(c, locale)}
                 aria-label={getNoteColorLabel(c, locale)}
+                aria-pressed={c === payload.color}
+                onMouseEnter={() => setHoveredColor(c)}
+                onMouseLeave={() =>
+                  setHoveredColor((prev) => (prev === c ? null : prev))
+                }
+                onFocus={() => setHoveredColor(c)}
+                onBlur={() =>
+                  setHoveredColor((prev) => (prev === c ? null : prev))
+                }
                 onClick={() => sendAction({ type: "change-color", color: c })}
                 className="h-5 w-5 rounded-full transition hover:scale-110"
                 style={{
@@ -407,29 +425,30 @@ export function NotePopupWindow() {
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              title={t("note.welcomeGuide.dismiss")}
-              aria-label={t("note.welcomeGuide.dismiss")}
-              onClick={() => sendAction({ type: "welcome-guide-dismiss" })}
-              className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${hoverBg}`}
-              style={{ color: theme.muted }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <Tooltip content={t("note.welcomeGuide.dismiss")} align="end">
+              <button
+                type="button"
+                aria-label={t("note.welcomeGuide.dismiss")}
+                onClick={() => sendAction({ type: "welcome-guide-dismiss" })}
+                className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${hoverBg}`}
+                style={{ color: theme.muted }}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
           </div>
-          <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <button
               type="button"
               onClick={() => sendAction({ type: "welcome-guide-login" })}
-              className="inline-flex h-6 items-center justify-center rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
+              className="inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
             >
               {t("note.welcomeGuide.action")}
             </button>
             <button
               type="button"
               onClick={() => sendAction({ type: "welcome-guide-dismiss" })}
-              className={`inline-flex h-6 items-center justify-center rounded-md px-2 text-[11px] font-medium transition ${hoverBg}`}
+              className={`inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition ${hoverBg}`}
               style={{ color: theme.muted }}
             >
               {t("note.welcomeGuide.dismiss")}
@@ -458,23 +477,24 @@ export function NotePopupWindow() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            title={t("note.syncAlert.dismiss")}
-            aria-label={t("note.syncAlert.dismiss")}
-            onClick={() =>
-              sendAction({
-                type: "sync-alert-dismiss",
-                alertKey: alert.alertKey,
-              })
-            }
-            className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${hoverBg}`}
-            style={{ color: theme.muted }}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <Tooltip content={t("note.syncAlert.dismiss")} align="end">
+            <button
+              type="button"
+              aria-label={t("note.syncAlert.dismiss")}
+              onClick={() =>
+                sendAction({
+                  type: "sync-alert-dismiss",
+                  alertKey: alert.alertKey,
+                })
+              }
+              className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${hoverBg}`}
+              style={{ color: theme.muted }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
         </div>
-        <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <button
             type="button"
             onClick={() =>
@@ -483,7 +503,7 @@ export function NotePopupWindow() {
                 action: alert.primaryAction,
               })
             }
-            className="inline-flex h-6 items-center justify-center rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
+            className="inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
           >
             {alert.primaryActionLabel}
           </button>
@@ -495,7 +515,7 @@ export function NotePopupWindow() {
                 alertKey: alert.alertKey,
               })
             }
-            className={`inline-flex h-6 items-center justify-center rounded-md px-2 text-[11px] font-medium transition ${hoverBg}`}
+            className={`inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition ${hoverBg}`}
             style={{ color: theme.muted }}
           >
             {t("note.syncAlert.dismiss")}

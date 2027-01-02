@@ -27,7 +27,7 @@
   - 非 Windows 环境传入 `--suite desktop` 或 `--suite all` 会直接预检报错退出，拒绝静默跳过；仅跑 `--suite mock` 的归档报告标注为 `PARTIAL (L2 only)`，不可作为全量或发版放行证据。
 - **L2 Mock 回归边界（零密钥）**：
   - 托盘桥接中的 `openSettings` / `openCheatSheet` / `quitApp` / `hideTrayMenu` 在浏览器 Mock 下为 no-op，L2 仅验证列表、搜索与状态过滤闭环，不断言跨窗跳转；`localStorage` 保存仅验证 Mock 状态闭环，真实持久化与 OS Keyring 归属 L3。
-  - 独立 `note-popup` 浮层在非 Tauri 预览下无宿主推送状态（返回 `null`），L2 仅校验零报错与容器无溢出。
+  - 独立 `note-popup` 浮层默认无宿主状态（`/?view=note-popup` 返回 `null`），通过 `?view=note-popup&mockKind=more-menu|welcome-guide|sync-alert|overflow-tabs&theme=light|dark` 可在浏览器 Mock / L2 中注入四种业务状态并校验窄窗边界与交互。
 - **L3 真 Windows Debug 桌面同步**：
   - 先构建带自定义协议特性的 Debug 二进制：`cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol`，再通过启动器执行 `--suite desktop`（或 `pnpm --dir e2e test:desktop`）。
   - 离线本地持久化用例零密钥可跑；跨端云同步用例需 Staging 测试环境变量。
