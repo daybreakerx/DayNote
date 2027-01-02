@@ -446,6 +446,7 @@ pub fn run() {
             commands::tray_hide_note,
             commands::tray_show_preview,
             commands::tray_hide_preview,
+            commands::tray_get_latest_preview,
             commands::tray_check_updates,
             commands::tray_quit_app,
             commands::hide_tray_menu,

@@ -485,10 +485,12 @@ pub fn show_note_popup_blocking(
         platform::set_window_no_activate(&popup, !should_focus);
         if should_focus {
             let _ = popup.show();
+            let _ = popup.unminimize();
             platform::apply_tool_window_style(&popup);
+            platform::raise_window_topmost_on_main_thread(&popup);
             let _ = popup.set_focus();
         } else {
-            platform::show_window_no_activate_on_main_thread(&popup);
+            platform::show_topmost_window_no_activate_on_main_thread(&popup);
         }
     });
 

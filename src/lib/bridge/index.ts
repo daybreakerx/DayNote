@@ -1682,6 +1682,13 @@ export const trayBridge = {
     }
   },
 
+  async getLatestPreview(): Promise<TrayNoteSummary | null> {
+    if (isTauriRuntime()) {
+      return invoke<TrayNoteSummary | null>("tray_get_latest_preview");
+    }
+    return null;
+  },
+
   async subscribePreview(
     onPreview: (summary: TrayNoteSummary) => void
   ): Promise<() => void> {

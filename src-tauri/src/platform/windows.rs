@@ -1484,6 +1484,55 @@ pub fn show_window_no_activate_sync(window: &WebviewWindow) {
     apply_tool_window_style_sync(window);
 }
 
+/// Shows a topmost floating window on the UI main thread without activating or stealing focus.
+/// Restores any minimized/iconic state via `SW_SHOWNOACTIVATE` and unconditionally reasserts
+/// `HWND_TOPMOST` so the window always renders above competing topmost or maximized apps.
+pub fn show_topmost_window_no_activate_sync(window: &WebviewWindow) {
+    apply_tool_window_style_sync(window);
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            if !hwnd.0.is_null() && IsWindow(hwnd.0) != 0 {
+                ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+                SetWindowPos(
+                    hwnd.0,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+                return;
+            }
+        }
+    }
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+    apply_tool_window_style_sync(window);
+}
+
+/// Unconditionally reasserts `HWND_TOPMOST` without stealing focus (for callers already on
+/// the Win32 UI main thread).
+pub fn raise_window_topmost_sync(window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            if !hwnd.0.is_null() && IsWindow(hwnd.0) != 0 {
+                SetWindowPos(
+                    hwnd.0,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+                return;
+            }
+        }
+    }
+    let _ = window.set_always_on_top(true);
+}
+
 pub fn show_window_no_activate(window: &WebviewWindow) {
     let win = window.clone();
     if window

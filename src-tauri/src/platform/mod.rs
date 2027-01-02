@@ -769,6 +769,7 @@ pub fn show_window_no_activate(window: &WebviewWindow) {
 }
 
 /// Same as `show_window_no_activate`, for callers already running on the main UI thread.
+#[allow(dead_code)]
 pub fn show_window_no_activate_on_main_thread(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
     windows::show_window_no_activate_sync(window);
@@ -778,6 +779,32 @@ pub fn show_window_no_activate_on_main_thread(window: &WebviewWindow) {
 
     #[cfg(target_os = "linux")]
     linux::show_window_no_activate(window);
+}
+
+/// Shows a topmost popup window without stealing focus and unconditionally reasserts topmost
+/// Z-order, for callers already running on the main UI thread.
+pub fn show_topmost_window_no_activate_on_main_thread(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    windows::show_topmost_window_no_activate_sync(window);
+
+    #[cfg(target_os = "macos")]
+    macos::show_topmost_window_no_activate(window);
+
+    #[cfg(target_os = "linux")]
+    linux::show_topmost_window_no_activate(window);
+}
+
+/// Unconditionally reasserts topmost Z-order without stealing focus, for callers already running
+/// on the main UI thread.
+pub fn raise_window_topmost_on_main_thread(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    windows::raise_window_topmost_sync(window);
+
+    #[cfg(target_os = "macos")]
+    macos::raise_window_topmost(window);
+
+    #[cfg(target_os = "linux")]
+    linux::raise_window_topmost(window);
 }
 
 /// Hides a window reliably across platforms, syncing framework state and native visibility.

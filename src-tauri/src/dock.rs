@@ -514,15 +514,59 @@ pub fn nearest_dock_edge(
         .unwrap_or(DockEdge::Top)
 }
 
+/// Returns true when `win` has degenerate size or Windows' minimized sentinel coordinates
+/// (`(-32000, -32000)`), which must never trigger dock detach or overwrite persisted geometry.
+pub fn is_minimized_or_degenerate_rect(win: RectPx) -> bool {
+    const MINIMIZED_SENTINEL_BOUND: i32 = -30_000;
+    win.width <= 0
+        || win.height <= 0
+        || win.x <= MINIMIZED_SENTINEL_BOUND
+        || win.y <= MINIMIZED_SENTINEL_BOUND
+}
+
+/// Returns true when `win` and `work` have valid positive geometry, `win` is not minimized,
+/// and `win` intersects `work` by at least 1 pixel.
+pub fn is_valid_onscreen_rect(win: RectPx, work: RectPx) -> bool {
+    !is_minimized_or_degenerate_rect(win)
+        && work.width > 0
+        && work.height > 0
+        && win.x < work.right()
+        && win.right() > work.x
+        && win.y < work.bottom()
+        && win.bottom() > work.y
+}
+
 /// Checks if the docked side of the window has been dragged far enough away from the edge to undock.
-/// Measures only the docked side so resizing the opposite border does not falsely detach.
+/// Measures only the docked side so resizing the opposite border does not falsely detach, and rejects
+/// minimized sentinel (`(-32000, -32000)`) or completely off-screen coordinates.
 pub fn should_detach_dock(win: RectPx, work: RectPx, edge: DockEdge, scale: f64) -> bool {
-    let thresh = (DETACH_THRESHOLD_LOGICAL * scale).round() as i32;
+    if !is_valid_onscreen_rect(win, work) {
+        return false;
+    }
+    let safe_scale = if scale.is_finite() && scale > 0.1 {
+        scale
+    } else {
+        1.0
+    };
+    let thresh = (DETACH_THRESHOLD_LOGICAL * safe_scale).round() as i32;
     match edge {
         DockEdge::Left => (win.x - work.x) > thresh,
         DockEdge::Right => (work.right() - win.right()) > thresh,
         DockEdge::Top => (win.y - work.y) > thresh,
     }
+}
+
+/// Decides whether a settled geometry update on a docked window should auto-undock.
+/// Requires an explicit user drag gesture (`user_drag_detected`) so passive OS-initiated moves
+/// (e.g. Windows account switch, lock screen, DPI/display topology changes) never cancel docking.
+pub fn should_auto_detach_dock(
+    user_drag_detected: bool,
+    win: RectPx,
+    work: RectPx,
+    edge: DockEdge,
+    scale: f64,
+) -> bool {
+    user_drag_detected && should_detach_dock(win, work, edge, scale)
 }
 
 pub fn compute_expanded_position(win: RectPx, work: RectPx, edge: DockEdge) -> (i32, i32) {
@@ -1160,6 +1204,7 @@ struct NoteWindowRuntime {
     anim_gen: u64,
     ignore_moved_until: Option<Instant>,
     last_user_move_at: Option<Instant>,
+    user_drag_detected: bool,
     mouse_left_at: Option<Instant>,
     hover_entered_at: Option<Instant>,
     last_typing_at: Option<Instant>,
@@ -1702,6 +1747,7 @@ impl DockManager {
                         Instant::now() + Duration::from_millis(POST_REVEAL_IGNORE_MS),
                     ),
                     last_user_move_at: None,
+                    user_drag_detected: false,
                     mouse_left_at: None,
                     hover_entered_at: None,
                     last_typing_at: None,
@@ -1806,6 +1852,7 @@ impl DockManager {
                     rt.ignore_moved_until =
                         Some(Instant::now() + Duration::from_millis(POST_REVEAL_IGNORE_MS));
                     rt.last_user_move_at = None;
+                    rt.user_drag_detected = false;
                     rt.latest_moved_pos = None;
                     rt.mouse_left_at = None;
                     rt.hover_entered_at = None;
@@ -2067,6 +2114,22 @@ impl DockManager {
     }
 
     pub fn on_window_moved(&self, window_label: &str, pos: PhysicalPosition<i32>) {
+        // On Windows, verify the primary mouse button is held so passive OS moves (account switch,
+        // lock screen, display topology/DPI shifts) never masquerade as an intentional user drag.
+        let mouse_down = if cfg!(target_os = "windows") {
+            platform::is_primary_mouse_down()
+        } else {
+            true
+        };
+        self.on_window_moved_with_mouse_state(window_label, pos, mouse_down);
+    }
+
+    pub(crate) fn on_window_moved_with_mouse_state(
+        &self,
+        window_label: &str,
+        pos: PhysicalPosition<i32>,
+        mouse_down: bool,
+    ) {
         let now = Instant::now();
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(rt) = guard.windows.get_mut(window_label) {
@@ -2080,10 +2143,11 @@ impl DockManager {
                     if now < until {
                         // Record real user drags during post-animation/reveal ignore windows
                         // and defer settlement evaluation until the ignore window expires.
-                        if platform::is_primary_mouse_down() {
+                        if mouse_down {
                             rt.latest_moved_pos = Some(pos);
                             rt.last_move_event_at = Some(until);
                             rt.last_user_move_at = Some(until);
+                            rt.user_drag_detected = true;
                         }
                         return;
                     }
@@ -2091,6 +2155,9 @@ impl DockManager {
                 rt.latest_moved_pos = Some(pos);
                 rt.last_move_event_at = Some(now);
                 rt.last_user_move_at = Some(now);
+                if mouse_down {
+                    rt.user_drag_detected = true;
+                }
             }
         }
     }
@@ -3167,6 +3234,7 @@ impl DockManager {
                 rt.hidden_work_area = None;
             }
             rt.last_user_move_at = None;
+            rt.user_drag_detected = false;
             rt.latest_moved_pos = None;
             rt.mouse_left_at = None;
             rt.hover_entered_at = None;
@@ -3246,6 +3314,7 @@ impl DockManager {
                     if rt.anim_gen == my_gen {
                         rt.animating = false;
                         rt.last_user_move_at = None;
+                        rt.user_drag_detected = false;
                         rt.latest_moved_pos = None;
                         if let Some(r) = final_rect {
                             rt.last_known_rect = Some(r);
@@ -3478,6 +3547,7 @@ impl DockManager {
                             let target = entry.active_merge_target.take();
                             entry.latest_moved_pos = None;
                             entry.last_user_move_at = None;
+                            entry.user_drag_detected = false;
                             target
                         } else {
                             None
@@ -3548,23 +3618,30 @@ impl DockManager {
                                 .inner
                                 .lock()
                                 .ok()
-                                .map(|mut guard| {
+                                .and_then(|mut guard| {
                                     if let Some(entry) = guard.windows.get_mut(&window_label) {
                                         if entry.last_user_move_at == Some(moved_at)
                                             && entry.revealed
                                             && !entry.animating
                                             && entry.visual_state != DockVisualState::Hidden
                                         {
+                                            let was_user_drag = entry.user_drag_detected;
                                             entry.last_user_move_at = None;
+                                            entry.user_drag_detected = false;
                                             entry.latest_moved_pos = None;
-                                            return true;
+                                            return Some(was_user_drag);
                                         }
                                     }
-                                    false
-                                })
-                                .unwrap_or(false);
-                            if claimed {
-                                manager.handle_settled_geometry(&app, &win, &window_label, &rt);
+                                    None
+                                });
+                            if let Some(user_drag_detected) = claimed {
+                                manager.handle_settled_geometry(
+                                    &app,
+                                    &win,
+                                    &window_label,
+                                    &rt,
+                                    user_drag_detected,
+                                );
                                 continue;
                             }
                         }
@@ -3972,16 +4049,24 @@ impl DockManager {
         win: &WebviewWindow,
         window_label: &str,
         rt: &NoteWindowRuntime,
+        user_drag_detected: bool,
     ) {
         let Some((win_rect, work_rect, scale)) = read_window_and_work_area(win) else {
             return;
         };
+        if win.is_minimized().unwrap_or(false)
+            || is_minimized_or_degenerate_rect(win_rect)
+            || work_rect.width <= 0
+            || work_rect.height <= 0
+        {
+            return;
+        }
         self.set_scale_factor(window_label, scale);
         let all_full_monitors = read_all_monitor_full_rects(app);
         let current_full = read_monitor_full_rect(&win).unwrap_or(work_rect);
 
         if let Some(edge) = rt.dock_edge {
-            if should_detach_dock(win_rect, work_rect, edge, scale) {
+            if should_auto_detach_dock(user_drag_detected, win_rect, work_rect, edge, scale) {
                 // User dragged the docked window away from the screen edge -> auto-undock.
                 platform::remove_dock_handle(app, window_label);
                 platform::set_window_no_activate(win, false);
@@ -4073,7 +4158,8 @@ impl DockManager {
                 );
                 self.recompute_stagger_slots(app, Some(edge));
             }
-        } else if let Some(edge) = is_user_drag_move(rt.last_known_rect, win_rect)
+        } else if let Some(edge) = (user_drag_detected
+            && is_user_drag_move(rt.last_known_rect, win_rect))
             .then(|| detect_snap_edge(win_rect, work_rect, current_full, &all_full_monitors, scale))
             .flatten()
         {
@@ -5590,6 +5676,160 @@ mod tests {
             let rt = guard.windows.get("note-win-sel").unwrap();
             assert!(!rt.selection_hold);
             assert!(rt.hold_open);
+        }
+    }
+
+    #[test]
+    fn should_detach_dock_rejects_minimized_and_offscreen_rects_on_all_edges() {
+        let work = work_1080p();
+        let minimized = RectPx {
+            x: -32000,
+            y: -32000,
+            width: 320,
+            height: 360,
+        };
+        let offscreen_right = RectPx {
+            x: 32000,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        let offscreen_bottom = RectPx {
+            x: 200,
+            y: 32000,
+            width: 320,
+            height: 360,
+        };
+        let offscreen_left = RectPx {
+            x: -600,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        let degenerate_zero = RectPx {
+            x: 500,
+            y: 200,
+            width: 0,
+            height: 360,
+        };
+
+        for edge in [DockEdge::Left, DockEdge::Right, DockEdge::Top] {
+            assert!(!should_detach_dock(minimized, work, edge, 1.0));
+            assert!(!should_detach_dock(offscreen_right, work, edge, 1.0));
+            assert!(!should_detach_dock(offscreen_bottom, work, edge, 1.0));
+            assert!(!should_detach_dock(offscreen_left, work, edge, 1.0));
+            assert!(!should_detach_dock(degenerate_zero, work, edge, 1.0));
+        }
+
+        // Valid onscreen drag on a negative-coordinate secondary monitor still detaches normally.
+        let left_monitor = RectPx {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let dragged_on_left_mon = RectPx {
+            x: -1800,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        assert!(should_detach_dock(
+            dragged_on_left_mon,
+            left_monitor,
+            DockEdge::Left,
+            1.0
+        ));
+    }
+
+    #[test]
+    fn passive_os_move_never_auto_detaches_while_user_drag_detaches() {
+        let work = work_1080p();
+        let initial_rect = RectPx {
+            x: 1600,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+        let shifted_rect = RectPx {
+            x: 1400,
+            y: 200,
+            width: 320,
+            height: 360,
+        };
+
+        // Pure OS-initiated shift beyond detach threshold must not auto-detach.
+        assert!(!should_auto_detach_dock(
+            false,
+            shifted_rect,
+            work,
+            DockEdge::Right,
+            1.0
+        ));
+        // Real user drag beyond detach threshold must auto-detach.
+        assert!(should_auto_detach_dock(
+            true,
+            shifted_rect,
+            work,
+            DockEdge::Right,
+            1.0
+        ));
+
+        let mgr = DockManager::new();
+        mgr.register_window(
+            "note-win-os",
+            "note-os",
+            1,
+            Some(DockEdge::Right),
+            false,
+            false,
+            Some(initial_rect),
+        );
+        mgr.mark_revealed("note-win-os", Some(initial_rect), 1.0);
+        // Clear post-reveal ignore window to simulate steady-state desktop session.
+        {
+            let mut guard = mgr.inner.lock().unwrap();
+            guard.windows.get_mut("note-win-os").unwrap().ignore_moved_until = None;
+        }
+
+        // 1. Passive OS move (mouse_down = false) records geometry settle without user_drag_detected.
+        mgr.on_window_moved_with_mouse_state("note-win-os", PhysicalPosition::new(1400, 200), false);
+        {
+            let guard = mgr.inner.lock().unwrap();
+            let rt = &guard.windows["note-win-os"];
+            assert!(rt.last_user_move_at.is_some());
+            assert!(!rt.user_drag_detected);
+            assert!(!should_auto_detach_dock(
+                rt.user_drag_detected,
+                shifted_rect,
+                work,
+                DockEdge::Right,
+                1.0
+            ));
+        }
+
+        // 2. Passive OS resize also never sets user_drag_detected.
+        mgr.on_window_resized("note-win-os");
+        {
+            let guard = mgr.inner.lock().unwrap();
+            assert!(!guard.windows["note-win-os"].user_drag_detected);
+        }
+
+        // 3. Real user drag (mouse_down = true) sets user_drag_detected and survives a trailing
+        //    Moved event arriving right after button release (mouse_down = false).
+        mgr.on_window_moved_with_mouse_state("note-win-os", PhysicalPosition::new(1500, 200), true);
+        mgr.on_window_moved_with_mouse_state("note-win-os", PhysicalPosition::new(1400, 200), false);
+        {
+            let guard = mgr.inner.lock().unwrap();
+            let rt = &guard.windows["note-win-os"];
+            assert!(rt.user_drag_detected);
+            assert!(should_auto_detach_dock(
+                rt.user_drag_detected,
+                shifted_rect,
+                work,
+                DockEdge::Right,
+                1.0
+            ));
         }
     }
 }

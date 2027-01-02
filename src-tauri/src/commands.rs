@@ -2130,6 +2130,13 @@ pub async fn tray_hide_preview(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn tray_get_latest_preview(
+    state: State<'_, tray::TrayMenuState>,
+) -> Result<Option<tray::TrayNoteSummary>, String> {
+    Ok(state.latest_preview())
+}
+
+#[tauri::command]
 pub async fn tray_focus_note(app: AppHandle, note_id: String) -> Result<(), String> {
     tray::hide_tray_menu_and_wait(&app).await;
     let app_handle = app.clone();

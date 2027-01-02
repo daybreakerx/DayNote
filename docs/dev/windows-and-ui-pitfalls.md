@@ -9,10 +9,10 @@
 - **根因**：在窗口已经显示后再补设 `WS_EX_TOOLWINDOW`，或直接调用 `tao` 的 `window.show()`，会导致任务栏闪出空白幽灵图标，并意外激活窗口抢走当前前台焦点。
 - **正确做法**：非独立文档类的工具窗与浮窗（便签、托盘菜单、托盘预览、`note-popup`）必须在显示前于主线程同步设置 `WS_EX_TOOLWINDOW` 并清除 `WS_EX_APPWINDOW`，随后通过 Win32 `SW_SHOWNOACTIVATE`（`show_window_no_activate_sync`）显示。
 
-## 2. 无激活浮窗不抢焦与防主线程嵌套派发
+## 2. 无激活浮窗不抢焦、置顶恢复与防主线程嵌套派发
 
-- **根因**：`note-popup`、`tray-preview`、`dock` 句柄等浮窗如果抢走焦点，会导致主便签失焦触发意外隐藏或打断输入；此外，已在主线程执行 Win32 回调时再次调用 `app.run_on_main_thread(...)` 会引发嵌套派发死锁或时序倒挂。
-- **正确做法**：辅助浮窗统一启用 `WS_EX_NOACTIVATE` + 拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE` + 移动/置顶带 `SWP_NOACTIVATE`；内部已经处于主线程路径时直接调用 `*_sync` 变体，不要再次嵌套 `run_on_main_thread`。
+- **根因**：`note-popup`、`tray-preview`、`dock` 句柄等浮窗如果抢走焦点，会导致主便签失焦触发意外隐藏或打断输入；`tray-preview`/`note-popup` 若仅调 `ShowWindow(SW_SHOWNOACTIVATE)` 而不重申 `HWND_TOPMOST`，在隐藏/锁屏/竞争置顶窗后会被微信或最大化窗口遮挡；已在主线程执行 Win32 回调时再次调用 `app.run_on_main_thread(...)` 会引发嵌套派发死锁或时序倒挂。
+- **正确做法**：辅助浮窗统一启用 `WS_EX_NOACTIVATE`（需可点击的预览窗除外）+ 移动/置顶带 `SWP_NOACTIVATE`；显示置顶无激活浮窗统一走 `show_topmost_window_no_activate_on_main_thread`（同步施加 `WS_EX_TOOLWINDOW`、`SW_SHOWNOACTIVATE` 与无条件 `SetWindowPos(HWND_TOPMOST, ..., SWP_NOACTIVATE)`），并拦截 `CloseRequested` 改为隐藏；主线程路径直接调用 `*_sync` 变体，不要嵌套 `run_on_main_thread`。
 
 ## 3. 折叠态 `note-popup` 二次点击重开竞态
 
@@ -26,8 +26,8 @@
 
 ## 5. 贴边（Dock）锁顺序、自愈与 Z-Order
 
-- **根因**：在持有 dock mutex 期间同步读取或修改系统窗口几何（move/resize），会与系统窗口事件回调形成 AB-BA 死锁；系统切换全屏、桌面切换或最小化也会破坏贴边隐藏坐标与置顶 Z-Order。
-- **正确做法**：始终在释放 dock mutex 后再读取窗口几何；贴边隐藏位置与置顶 Z-Order 自愈采用指数退避与节流恢复；识别窗口最小化状态，禁止在最小化过程中误触发贴边自动展开；悬停展开结合安全三角（hover intent）与选区保持（active selection hold），避免用户划过或框选文字时窗体抽搐收起。
+- **根因**：在持有 dock mutex 期间同步读取或修改系统窗口几何（move/resize），会与系统窗口事件回调形成 AB-BA 死锁；系统切换全屏、桌面/账户切换或最小化会触发被动 `Moved`/`Resized` 与 `(-32000, -32000)` 坐标，若不区分用户拖拽与系统移动，会永久清除贴边状态或破坏置顶 Z-Order。
+- **正确做法**：始终在释放 dock mutex 后再读取窗口几何；自动脱离贴边必须同时满足显式鼠标拖拽标记（`user_drag_detected`）与有效在屏坐标，被动系统移动仅贴回当前工作区边缘、最小化/退化坐标直接忽略；贴边隐藏位置与置顶 Z-Order 自愈采用指数退避与节流恢复；悬停展开结合安全三角（hover intent）与选区保持（active selection hold），避免划过或框选文字时抽搐收起。
 
 ## 6. Win10 与 Win11 透明圆角差异
 

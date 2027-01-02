@@ -129,7 +129,15 @@ export function TrayPreviewWindow() {
       })
     );
 
-    if (!isTauriRuntime()) {
+    if (isTauriRuntime()) {
+      fireAndForget(
+        Promise.resolve(trayBridge.getLatestPreview()).then((latest) => {
+          if (active && latest) {
+            setNote((prev) => prev ?? latest);
+          }
+        })
+      );
+    } else {
       fireAndForget(
         Promise.resolve(trayBridge.getSnapshot()).then((snapshot) => {
           if (active && snapshot?.notes?.length) {

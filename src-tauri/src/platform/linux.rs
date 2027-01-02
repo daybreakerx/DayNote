@@ -56,6 +56,16 @@ pub fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.show();
 }
 
+pub fn show_topmost_window_no_activate(window: &WebviewWindow) {
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_always_on_top(true);
+    let _ = window.show();
+}
+
+pub fn raise_window_topmost(window: &WebviewWindow) {
+    let _ = window.set_always_on_top(true);
+}
+
 pub fn hide_window(window: &WebviewWindow) {
     let _ = window.hide();
 }

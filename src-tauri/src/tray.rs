@@ -52,6 +52,7 @@ pub struct TrayMenuState {
     blur_gen: Arc<Mutex<u64>>,
     menu_session_gen: Arc<AtomicU64>,
     preview_gen: Arc<AtomicU64>,
+    latest_preview: Arc<Mutex<Option<TrayNoteSummary>>>,
 }
 
 impl TrayMenuState {
@@ -92,6 +93,43 @@ impl TrayMenuState {
 
     fn is_preview_current(&self, expected: u64) -> bool {
         self.preview_gen.load(Ordering::Acquire) == expected
+    }
+
+    fn set_latest_preview_if_current(
+        &self,
+        expected_session: u64,
+        expected_preview: u64,
+        summary: TrayNoteSummary,
+    ) -> bool {
+        if !self.is_session_current(expected_session)
+            || !self.is_preview_current(expected_preview)
+        {
+            return false;
+        }
+        if let Ok(mut guard) = self.latest_preview.lock() {
+            if !self.is_session_current(expected_session)
+                || !self.is_preview_current(expected_preview)
+            {
+                return false;
+            }
+            *guard = Some(summary);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_latest_preview(&self) {
+        if let Ok(mut guard) = self.latest_preview.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn latest_preview(&self) -> Option<TrayNoteSummary> {
+        self.latest_preview
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     fn next_blur_gen(&self) -> u64 {
@@ -441,6 +479,7 @@ pub fn emit_tray_refresh(app: &AppHandle) {
 pub fn hide_tray_preview(app: &AppHandle) {
     if let Some(state) = app.try_state::<TrayMenuState>() {
         state.next_preview_gen();
+        state.clear_latest_preview();
     }
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -453,6 +492,7 @@ pub fn hide_tray_preview(app: &AppHandle) {
 pub fn hide_tray_menu(app: &AppHandle) {
     if let Some(state) = app.try_state::<TrayMenuState>() {
         state.bump_session_gen();
+        state.clear_latest_preview();
     }
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -470,6 +510,7 @@ pub fn hide_tray_menu(app: &AppHandle) {
 pub async fn hide_tray_menu_and_wait(app: &AppHandle) {
     if let Some(state) = app.try_state::<TrayMenuState>() {
         state.bump_session_gen();
+        state.clear_latest_preview();
     }
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let app_handle = app.clone();
@@ -669,11 +710,19 @@ pub fn ensure_tray_preview_window(app: &AppHandle) -> Result<(), String> {
         platform::apply_rounded_window_corners(&window);
     }
 
-    let blur_app = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
-            handle_tray_menu_blur(&blur_app);
+    let event_app = app.clone();
+    let close_win = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Focused(false) => {
+            handle_tray_menu_blur(&event_app);
         }
+        WindowEvent::CloseRequested { api, .. } => {
+            if !is_app_exiting(&event_app) {
+                api.prevent_close();
+                platform::hide_window(&close_win);
+            }
+        }
+        _ => {}
     });
     Ok(())
 }
@@ -746,6 +795,12 @@ pub fn show_tray_preview_blocking(
         return Ok(());
     }
 
+    if let Some(state) = app.try_state::<TrayMenuState>() {
+        if !state.set_latest_preview_if_current(session_gen, preview_gen, summary.clone()) {
+            return Ok(());
+        }
+    }
+
     let pad = platform::popup_shadow_pad_logical();
     let preview_w = TRAY_PREVIEW_WIDTH + 2.0 * pad;
     let preview_h = TRAY_PREVIEW_HEIGHT + 2.0 * pad;
@@ -783,7 +838,7 @@ pub fn show_tray_preview_blocking(
         let _ = preview_win.set_size(LogicalSize::new(preview_w, preview_h));
         let _ = preview_win.set_position(PhysicalPosition::new(px, py));
         let _ = app_handle.emit_to(TRAY_PREVIEW_LABEL, TRAY_PREVIEW_EVENT, &summary);
-        platform::show_window_no_activate_on_main_thread(&preview_win);
+        platform::show_topmost_window_no_activate_on_main_thread(&preview_win);
     });
     Ok(())
 }
@@ -960,6 +1015,7 @@ fn show_tray_menu_blocking(app: &AppHandle, position: PhysicalPosition<f64>, rec
         let _ = window.show();
         let _ = window.unminimize();
         platform::apply_tool_window_style(&window);
+        platform::raise_window_topmost_on_main_thread(&window);
         let _ = window.set_focus();
     });
 }
@@ -1429,6 +1485,46 @@ mod tests {
         assert!(!state.is_session_current(initial_session));
         assert!(state.is_session_current(next_session));
         assert!(!state.is_preview_current(preview_b));
+    }
+
+    #[test]
+    fn tray_menu_state_latest_preview_respects_generations_and_clears_on_hide() {
+        let state = TrayMenuState::new();
+        assert!(state.latest_preview().is_none());
+
+        let session = state.current_session_gen();
+        let gen_a = state.next_preview_gen();
+        let summary_a = TrayNoteSummary {
+            id: "note-a".to_string(),
+            title: "Note A".to_string(),
+            color: NoteColor::Yellow,
+            status: TrayNoteStatus::Desktop,
+            preview: "alpha".to_string(),
+            updated_at: "2027-01-01T00:00:00Z".to_string(),
+        };
+        assert!(state.set_latest_preview_if_current(session, gen_a, summary_a.clone()));
+        assert_eq!(state.latest_preview().map(|s| s.id), Some("note-a".to_string()));
+
+        // A newer preview generation rejects late writes from an earlier preview generation.
+        let gen_b = state.next_preview_gen();
+        assert!(!state.set_latest_preview_if_current(session, gen_a, summary_a));
+        let summary_b = TrayNoteSummary {
+            id: "note-b".to_string(),
+            title: "Note B".to_string(),
+            color: NoteColor::Mint,
+            status: TrayNoteStatus::Docked,
+            preview: "beta".to_string(),
+            updated_at: "2027-01-02T00:00:00Z".to_string(),
+        };
+        assert!(state.set_latest_preview_if_current(session, gen_b, summary_b.clone()));
+        assert_eq!(state.latest_preview().map(|s| s.id), Some("note-b".to_string()));
+
+        // Clearing + bumping session prevents stale updates from re-populating latest_preview.
+        state.bump_session_gen();
+        state.clear_latest_preview();
+        assert!(state.latest_preview().is_none());
+        assert!(!state.set_latest_preview_if_current(session, gen_b, summary_b));
+        assert!(state.latest_preview().is_none());
     }
 
     #[test]
