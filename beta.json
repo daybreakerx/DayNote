@@ -1,0 +1,15 @@
+{
+  "version": "0.2.7",
+  "notes": "## 中文更新说明\n- 新增应用内「提交反馈」入口（位于「设置 → 关于 → 分享与反馈」），免登录即可直接反馈问题或建议，并支持按需附带匿名诊断信息与脱敏后的最近崩溃日志摘要。\n- 新增「接收测试版更新」开关（独立安装版可见），开启后可提前体验 RC / Beta 预发布版本，关闭后将在下个正式版自动切回稳定通道。\n- 优化「关于」页「分享与反馈」入口，提供 GitHub Issues、Microsoft Store 好评支持与 WinGet / Scoop 命令一键复制；商店版自动隐藏多余的自动更新区块与重复图标。\n- 精简安装引导、清理未引用图片、默认 Markdown 打开方式与订阅到期态界面文案，移除重复提示与按钮。\n\n## English\nWhat's Changed\n- Added an in-app **Send Feedback** modal under **Settings → About → Feedback & Share** so you can report bugs or request features without signing in, with optional anonymous diagnostics and redacted recent crash log excerpts.\n- Added a **Receive beta updates** toggle (standalone edition) to opt in to RC / Beta prereleases and smoothly return to stable on the next full release when turned off.\n- Refined the **About → Feedback & Share** links with GitHub Issues, native Microsoft Store rating, and one-click WinGet / Scoop commands, while hiding redundant auto-update controls on the Store edition.\n- Streamlined NSIS installer welcome text, unused image cleanup, default `.md` handler settings, and expired subscription notices to remove duplicate badges and actions.",
+  "pub_date": "2027-01-02T18:20:17.728Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSUW5zT1VSQTFRcjArdnNENkl0SGNSK2JDUm1YYzZQMGRKS3BPUm9sa2Z1WVB6M1ZDaUduWXZodjB6dEpsUEN5U2FXSHNPb1VvZVVvdHFveEQ5eXhQRERVR1JHandlS1FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4OTE0MDE0CWZpbGU6RGF5Tm90ZV8wLjIuN194NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjcKOEoyVXBRVUxVV2R3QXFMemE3bFNJRDREL2V5bjZuUGRGK3VTeHZzVUN2czI2QnkrYmtldnprRE1INFhXQmhaRVh0cXZrcFlkZ1R1QnNHakJ2Rkk5Qnc9PQo=",
+      "url": "https://github.com/daybreakerx/DayNote/releases/download/v0.2.7/DayNote_0.2.7_x64-setup.exe"
+    },
+    "windows-x86_64-nsis": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSUW5zT1VSQTFRcjArdnNENkl0SGNSK2JDUm1YYzZQMGRKS3BPUm9sa2Z1WVB6M1ZDaUduWXZodjB6dEpsUEN5U2FXSHNPb1VvZVVvdHFveEQ5eXhQRERVR1JHandlS1FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4OTE0MDE0CWZpbGU6RGF5Tm90ZV8wLjIuN194NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjcKOEoyVXBRVUxVV2R3QXFMemE3bFNJRDREL2V5bjZuUGRGK3VTeHZzVUN2czI2QnkrYmtldnprRE1INFhXQmhaRVh0cXZrcFlkZ1R1QnNHakJ2Rkk5Qnc9PQo=",
+      "url": "https://github.com/daybreakerx/DayNote/releases/download/v0.2.7/DayNote_0.2.7_x64-setup.exe"
+    }
+  }
+}
