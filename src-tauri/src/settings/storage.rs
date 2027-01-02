@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::Shortcut;
 
+use crate::runtime_env::{env_profile_dir, is_dev_isolated_mode};
+
 use super::types::{PersistedSettings, ShortcutAction, ShortcutConfig};
 
 /// Resolves initial onboarding & welcome-cloud-guide flags cleanly without disturbing
@@ -132,61 +134,6 @@ pub(super) fn load_persisted_settings(path: &Path) -> (PersistedSettings, Option
             (PersistedSettings::default(), Some(notice))
         }
     }
-}
-
-pub(super) fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
-    use std::io::Write;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp_path = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-        file.write_all(contents.as_bytes())
-            .map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-    }
-    let mut last_error = None;
-    for attempt in 0..3 {
-        match fs::rename(&tmp_path, path) {
-            Ok(()) => return Ok(()),
-            Err(err)
-                if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < 2 =>
-            {
-                last_error = Some(err);
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(err) => {
-                last_error = Some(err);
-                break;
-            }
-        }
-    }
-    let _ = fs::remove_file(&tmp_path);
-    Err(last_error
-        .map(|err| err.to_string())
-        .unwrap_or_else(|| {
-            crate::i18n::pick("替换 settings.json 失败", "Failed to replace settings.json")
-                .to_string()
-        }))
-}
-
-fn is_dev_isolated_mode() -> bool {
-    if !cfg!(debug_assertions) {
-        return false;
-    }
-    !matches!(
-        std::env::var("DAYNOTE_USE_PROD_DATA").ok().as_deref(),
-        Some("1" | "true" | "TRUE")
-    )
-}
-
-fn env_profile_dir() -> Option<PathBuf> {
-    std::env::var("DAYNOTE_PROFILE_DIR")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 fn dev_profile_root(app: &AppHandle) -> PathBuf {

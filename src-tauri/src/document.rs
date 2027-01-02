@@ -589,64 +589,21 @@ pub fn get_document_state(app: &AppHandle, window_label: &str) -> Result<Documen
     build_snapshot(window_label, &canonical)
 }
 
-/// Atomically writes `bytes` to `target` via a same-directory hidden temp file
-/// (`.daynote-tmp-<uuid>`), `sync_all()`, and atomic replace (`ReplaceFileW` / `MoveFileExW` on
-/// Windows, `rename` on Unix) without ever leaving a `.bak` file.
+/// Atomically writes `bytes` to `target` via a same-directory hidden temp file,
+/// `sync_all()`, and atomic replace (`ReplaceFileW` / `MoveFileExW` on Windows, `rename` on Unix)
+/// without ever leaving a `.bak` file.
 /// Falls back to direct write only if creating/replacing the temp file hits `PermissionDenied`.
 fn atomic_write_document_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = target.parent().ok_or_else(|| {
-        std::io::Error::new(ErrorKind::InvalidInput, "target path has no parent")
-    })?;
-    let tmp_path = parent.join(format!(".daynote-tmp-{}", Uuid::new_v4().simple()));
-
-    let write_tmp = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp_path)?;
-        platform::set_hidden_file_attribute(&tmp_path);
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_tmp {
-        let _ = fs::remove_file(&tmp_path);
-        if err.kind() == ErrorKind::PermissionDenied {
+    match crate::runtime_env::atomic_write_bytes_io(target, bytes) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
             let mut file = File::create(target)?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            return Ok(());
+            Ok(())
         }
-        return Err(err);
+        Err(err) => Err(err),
     }
-
-    let mut last_err = None;
-    for attempt in 0..3 {
-        match platform::atomic_replace_file(&tmp_path, target) {
-            Ok(()) => return Ok(()),
-            Err(err) if err.kind() == ErrorKind::PermissionDenied && attempt < 2 => {
-                last_err = Some(err);
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => {
-                last_err = Some(err);
-                break;
-            }
-        }
-    }
-
-    let _ = fs::remove_file(&tmp_path);
-    if last_err
-        .as_ref()
-        .is_some_and(|e| e.kind() == ErrorKind::PermissionDenied)
-    {
-        let mut file = File::create(target)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        return Ok(());
-    }
-
-    Err(last_err.unwrap_or_else(|| {
-        std::io::Error::new(ErrorKind::Other, "failed to replace document file")
-    }))
 }
 
 pub fn save_document_file(

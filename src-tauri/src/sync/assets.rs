@@ -7,7 +7,9 @@ pub use daynote_core::{extract_markdown_image_refs, normalize_asset_ref};
 use daynote_core::sha256_hex;
 use serde::Deserialize;
 
-use super::state::{atomic_write_file, SyncStateFile, SyncedAssetEntry};
+use crate::runtime_env::atomic_write_bytes;
+
+use super::state::{SyncStateFile, SyncedAssetEntry};
 
 pub const MAX_CLOUD_ASSET_BYTES: usize = 5 * 1024 * 1024;
 const ASSET_CACHE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
@@ -185,7 +187,7 @@ pub async fn download_missing_assets(
         };
 
         let _ = fs::create_dir_all(&assets_dir);
-        atomic_write_file(&final_path, &bytes)?;
+        atomic_write_bytes(&final_path, &bytes)?;
         sync_state.assets.insert(
             final_ref,
             SyncedAssetEntry {

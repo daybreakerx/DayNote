@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use tauri::window::Color;
 use tauri::{AppHandle, WebviewUrl};
 
+use crate::runtime_env::{atomic_write_text, env_profile_dir, is_dev_isolated_mode};
+
 pub const RECOVERY_WINDOW_LABEL: &str = "recovery";
 pub const CRASH_LOOP_THRESHOLD: u32 = 2;
 pub const MAX_CONSECUTIVE_CRASHES: u32 = 99;
@@ -189,24 +191,6 @@ fn current_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn is_dev_isolated_mode() -> bool {
-    if !cfg!(debug_assertions) {
-        return false;
-    }
-    !matches!(
-        std::env::var("DAYNOTE_USE_PROD_DATA").ok().as_deref(),
-        Some("1" | "true" | "TRUE")
-    )
-}
-
-fn env_profile_dir() -> Option<PathBuf> {
-    std::env::var("DAYNOTE_PROFILE_DIR")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
 fn os_standard_config_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -294,29 +278,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-pub(crate) fn atomic_write_json(path: &Path, contents: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp_path = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-        file.write_all(contents.as_bytes())
-            .map_err(|e| e.to_string())?;
-        let _ = file.sync_all();
-    }
-    if crate::platform::atomic_replace_file(&tmp_path, path).is_ok() {
-        return Ok(());
-    }
-    match fs::rename(&tmp_path, path) {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(err.to_string())
-        }
-    }
-}
-
 pub fn load_boot_guard(config_dir: &Path) -> Option<BootGuardState> {
     let path = boot_guard_path_for(config_dir);
     let raw = fs::read_to_string(path).ok()?;
@@ -326,7 +287,7 @@ pub fn load_boot_guard(config_dir: &Path) -> Option<BootGuardState> {
 fn save_boot_guard_locked(config_dir: &Path, state: &BootGuardState) -> Result<(), String> {
     let path = boot_guard_path_for(config_dir);
     let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    atomic_write_json(&path, &json)
+    atomic_write_text(&path, &json)
 }
 
 /// Evaluates startup boot-loop protection and writes updated `boot-guard.json` with

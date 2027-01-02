@@ -58,7 +58,7 @@ impl PersistedTelemetryState {
     pub(super) fn save(&self, config_dir: &Path) -> Result<(), String> {
         let path = Self::path_for(config_dir);
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        crate::recovery::atomic_write_json(&path, &json)
+        crate::runtime_env::atomic_write_text(&path, &json)
     }
 
     pub(super) fn ensure_install_id(&mut self, edition: CloudRegion) -> (String, bool) {

@@ -111,6 +111,7 @@ pub fn status_is_ready_to_install(status: &UpdateStatusPayload) -> bool {
     matches!(status, UpdateStatusPayload::ReadyToInstall { .. })
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn localize_updater_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("timed out") || lower.contains("timeout") {

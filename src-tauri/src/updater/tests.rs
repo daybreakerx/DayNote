@@ -1,3 +1,4 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::types::localize_updater_error;
 use super::*;
 
@@ -367,15 +368,18 @@ fn localizes_and_classifies_common_updater_errors() {
     assert!(is_network_error("connection reset by peer"));
     assert!(!is_network_error("invalid signature for pubkey"));
 
-    let timeout_msg = localize_updater_error("operation timed out");
-    assert_ne!(timeout_msg, "operation timed out");
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let timeout_msg = localize_updater_error("operation timed out");
+        assert_ne!(timeout_msg, "operation timed out");
 
-    let dns_msg = localize_updater_error("error sending request for url: dns error");
-    assert_ne!(dns_msg, "error sending request for url: dns error");
+        let dns_msg = localize_updater_error("error sending request for url: dns error");
+        assert_ne!(dns_msg, "error sending request for url: dns error");
 
-    let sig_msg = localize_updater_error("invalid signature for pubkey");
-    assert_ne!(sig_msg, "invalid signature for pubkey");
+        let sig_msg = localize_updater_error("invalid signature for pubkey");
+        assert_ne!(sig_msg, "invalid signature for pubkey");
 
-    let passthrough = localize_updater_error("some custom unexpected error");
-    assert_eq!(passthrough, "some custom unexpected error");
+        let passthrough = localize_updater_error("some custom unexpected error");
+        assert_eq!(passthrough, "some custom unexpected error");
+    }
 }

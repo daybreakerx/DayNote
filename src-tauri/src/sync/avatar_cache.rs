@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::state::atomic_write_file;
+use crate::runtime_env::{atomic_write_bytes, atomic_write_text};
 
 pub const AVATAR_CACHE_DIR_NAME: &str = "avatar-cache";
 pub const MAX_AVATAR_BYTES: usize = 512 * 1024;
@@ -138,13 +138,13 @@ pub fn save_cached_avatar(
         return Err("Avatar payload is not a supported image format".to_string());
     };
     let (bin_path, meta_path) = cache_paths(config_dir, account_id);
-    atomic_write_file(&bin_path, bytes)?;
+    atomic_write_bytes(&bin_path, bytes)?;
     let meta = AvatarCacheMeta {
         mime: mime.to_string(),
         source_key: source_key.to_string(),
     };
     let meta_json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
-    atomic_write_file(&meta_path, meta_json.as_bytes())?;
+    atomic_write_text(&meta_path, &meta_json)?;
     Ok(CachedAvatar {
         data_url: encode_avatar_data_url(mime, bytes),
         source_key: meta.source_key,

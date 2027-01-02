@@ -9,6 +9,7 @@ use tauri::{
 use crate::commands::AppState;
 use crate::dock::{read_window_and_work_area, RectPx};
 use crate::platform;
+use crate::runtime_env::is_app_exiting;
 use crate::settings::SettingsManager;
 use crate::updater::UpdaterManager;
 use crate::windows::webview_window_builder;
@@ -219,11 +220,6 @@ pub fn handle_tray_menu_blur(app: &AppHandle) {
             hide_tray_menu(&app_handle);
         }
     });
-}
-
-fn is_app_exiting(app: &AppHandle) -> bool {
-    app.try_state::<crate::sync::SyncManager>()
-        .is_some_and(|sync| sync.is_exiting())
 }
 
 pub fn ensure_tray_menu_window(app: &AppHandle) -> Result<(), String> {

@@ -6,6 +6,7 @@ mod i18n;
 mod note_popup;
 mod platform;
 mod recovery;
+mod runtime_env;
 mod settings;
 mod sync;
 mod telemetry;
@@ -197,13 +198,12 @@ fn should_skip_single_instance_for(is_debug: bool, has_profile_dir: bool) -> boo
     is_debug || has_profile_dir
 }
 
-fn has_non_empty_profile_dir_env() -> bool {
-    std::env::var_os("DAYNOTE_PROFILE_DIR").is_some_and(|v| !v.is_empty())
-}
-
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn should_skip_single_instance() -> bool {
-    should_skip_single_instance_for(cfg!(debug_assertions), has_non_empty_profile_dir_env())
+    should_skip_single_instance_for(
+        cfg!(debug_assertions),
+        runtime_env::env_profile_dir().is_some(),
+    )
 }
 
 fn should_skip_file_association_registration_for(has_profile_dir: bool) -> bool {
@@ -211,7 +211,7 @@ fn should_skip_file_association_registration_for(has_profile_dir: bool) -> bool 
 }
 
 fn should_skip_file_association_registration() -> bool {
-    should_skip_file_association_registration_for(has_non_empty_profile_dir_env())
+    should_skip_file_association_registration_for(runtime_env::env_profile_dir().is_some())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -248,10 +248,7 @@ pub fn run() {
             }
             let cwd_path = (!cwd.trim().is_empty()).then(|| Path::new(&cwd));
             let files = document::extract_markdown_file_args(argv.iter(), cwd_path);
-            if app
-                .try_state::<sync::SyncManager>()
-                .is_some_and(|sync| sync.is_exiting())
-            {
+            if runtime_env::is_app_exiting(app) {
                 if let Some(relaunch) = app.try_state::<PendingExitRelaunch>() {
                     relaunch.record(files);
                 }

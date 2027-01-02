@@ -110,10 +110,7 @@ pub fn schedule_startup_check(app: AppHandle) {
                 if crate::platform::is_packaged_msix() {
                     break;
                 }
-                if app
-                    .try_state::<crate::sync::SyncManager>()
-                    .is_some_and(|sync| sync.is_exiting())
-                {
+                if crate::runtime_env::is_app_exiting(&app) {
                     break;
                 }
                 let auto_enabled = app

@@ -1,6 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::i18n::ResolvedLanguage;
+use crate::runtime_env::{env_profile_dir, is_dev_isolated_mode};
 use crate::sync::state::{
     CloudRegion, PersistedAccountConfig, DEFAULT_CN_CLOUD_ORIGIN, DEFAULT_GLOBAL_CLOUD_ORIGIN,
 };
@@ -10,20 +11,6 @@ use super::schema::{
     TelemetryErrorCode, WireTelemetryEvent, TELEMETRY_MAX_BODY_BYTES,
     TELEMETRY_MAX_EVENTS_PER_BATCH, TELEMETRY_SCHEMA_VERSION,
 };
-
-fn is_dev_isolated_mode() -> bool {
-    if !cfg!(debug_assertions) {
-        return false;
-    }
-    !matches!(
-        std::env::var("DAYNOTE_USE_PROD_DATA").ok().as_deref(),
-        Some("1" | "true" | "TRUE")
-    )
-}
-
-fn has_profile_dir_env() -> bool {
-    std::env::var_os("DAYNOTE_PROFILE_DIR").is_some_and(|v| !v.is_empty())
-}
 
 pub fn validate_telemetry_debug_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -61,7 +48,7 @@ pub fn resolve_telemetry_origin(edition: CloudRegion) -> Option<String> {
         edition,
         cfg!(debug_assertions),
         is_dev_isolated_mode(),
-        has_profile_dir_env(),
+        env_profile_dir().is_some(),
         debug_override.as_deref(),
     )
 }

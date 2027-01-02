@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewU
 
 use crate::dock::{read_window_and_work_area, DockManager, RectPx};
 use crate::platform;
+use crate::runtime_env::is_app_exiting;
 use crate::windows::webview_window_builder;
 
 pub const NOTE_POPUP_LABEL: &str = "note-popup";
@@ -202,11 +203,6 @@ impl NotePopupManager {
             Some(remaining)
         })
     }
-}
-
-fn is_app_exiting(app: &AppHandle) -> bool {
-    app.try_state::<crate::sync::SyncManager>()
-        .is_some_and(|sync| sync.is_exiting())
 }
 
 /// Computes the physical `(x, y)` outer position for the `note-popup` window so its visible card

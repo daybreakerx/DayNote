@@ -1,12 +1,11 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+
+use crate::runtime_env::atomic_write_text;
 
 pub const SYNC_STATE_VERSION: u32 = 1;
 pub const SYNC_STATE_FILE_NAME: &str = "sync-state.json";
@@ -166,7 +165,7 @@ impl PersistedAccountConfig {
         fs::create_dir_all(config_dir).map_err(|e| e.to_string())?;
         let path = config_dir.join(ACCOUNT_CONFIG_FILE_NAME);
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        atomic_write_file(&path, json.as_bytes())
+        atomic_write_text(&path, &json)
     }
 }
 
@@ -259,7 +258,7 @@ impl SyncStateFile {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        atomic_write_file(&path, json.as_bytes())
+        atomic_write_text(&path, &json)
     }
 }
 
@@ -419,51 +418,6 @@ pub fn run_directory_preflight(notes_dir: &Path) -> SyncPreflightReport {
     report
 }
 
-pub fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| "target path has no parent".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let tmp = parent.join(format!(
-        ".{name}.{}.tmp",
-        &Uuid::new_v4().simple().to_string()[..8]
-    ));
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_result {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.to_string());
-    }
-
-    let mut last_err = None;
-    for attempt in 0..3 {
-        match fs::rename(&tmp, target) {
-            Ok(()) => return Ok(()),
-            Err(err) if err.kind() == ErrorKind::PermissionDenied && attempt < 2 => {
-                last_err = Some(err);
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => {
-                last_err = Some(err);
-                break;
-            }
-        }
-    }
-
-    let _ = fs::remove_file(&tmp);
-    Err(last_err
-        .map(|e| e.to_string())
-        .unwrap_or_else(|| "failed to rename temporary file".to_string()))
-}
-
 fn backup_corrupt_file(path: &Path) {
     let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
         return;
@@ -477,6 +431,7 @@ fn backup_corrupt_file(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn detects_supported_cloud_drive_providers_case_insensitively() {

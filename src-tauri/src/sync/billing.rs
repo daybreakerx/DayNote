@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::runtime_env::atomic_write_text;
+
 use super::auth::SubscriptionSummary;
-use super::state::{atomic_write_file, CloudRegion};
+use super::state::CloudRegion;
 
 const BILLING_CATALOG_TIMEOUT_SECS: u64 = 8;
 const BILLING_REQUEST_TIMEOUT_SECS: u64 = 15;
@@ -228,7 +230,7 @@ pub fn save_cached_catalog(
 ) -> Result<(), String> {
     let path = catalog_cache_path(config_dir, region);
     let json = serde_json::to_string_pretty(catalog).map_err(|e| e.to_string())?;
-    atomic_write_file(&path, json.as_bytes())
+    atomic_write_text(&path, &json)
 }
 
 pub fn fallback_billing_catalog(region: CloudRegion) -> BillingCatalogResponse {

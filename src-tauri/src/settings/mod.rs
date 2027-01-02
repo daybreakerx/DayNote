@@ -11,14 +11,15 @@ use std::sync::Mutex;
 
 use daynote_core::NoteColor;
 use tauri::{AppHandle, Emitter, Manager};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::Shortcut;
 
 use crate::i18n::AppLanguage;
+use crate::runtime_env::atomic_write_text;
 
 use storage::{
-    atomic_write_text, has_existing_cloud_account_history, load_persisted_settings,
-    resolve_profile_paths,
+    has_existing_cloud_account_history, load_persisted_settings, resolve_profile_paths,
 };
 use types::{PersistedSettings, ShortcutConflictState};
 
