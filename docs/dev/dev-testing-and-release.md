@@ -42,7 +42,7 @@
 - **分发渠道与关键标识**：
   - GitHub 远端：`https://github.com/daybreakerx/DayNote.git`（Public）
   - Microsoft Store：MSIX（Product Identity `Daybreaker.DayNote`，Store ID `9P3XSNWM5Q2J`），商店版由 Microsoft Store 托管更新，不走应用内更新器。
-  - 应用内更新（NSIS 独立版）：`tauri-plugin-updater` 双端点顺序回退——优先 R2 公开镜像 `https://releases-note.daybreaker.cn/latest.json`，回退 GitHub Releases `latest.json`；minisign 公钥在 `src-tauri/tauri.conf.json`，私钥仅存本地仓外及 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`（严禁入库）。
+  - 应用内更新（NSIS 独立版）：`tauri-plugin-updater` 按设置中的通道动态选源——稳定通道依次请求 R2 `https://releases-note.daybreaker.cn/latest.json` 与 GitHub Releases `latest.json`；测试版通道（`receiveBetaUpdates=true`）依次请求 R2 `beta.json`、`https://daybreakerx.github.io/DayNote/beta.json` 与 R2 `latest.json`。含 `-` 的 SemVer tag（如 `v0.2.7-rc.1`）自动走 GitHub Prerelease 且跳过 MSIX / WinGet / Scoop 与 `gh-pages` 安装包，仅更新 `beta.json`；正式版同步刷新 `latest.json` 与 `beta.json`。minisign 公钥在 `src-tauri/tauri.conf.json`，私钥仅存本地仓外及 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`（严禁入库）。
 - **发版前门禁与紧急开关**：
   - 正式发版流水线前置执行 L2 Mock 与 L3 真 Windows 桌面同步的 Golden 门禁（`@smoke|@golden`），全量回归仅在手动触发或本地按需运行。
   - 如遇非阻断环境故障或紧急热修，可在 `workflow_dispatch` 手动触发发版时开启 `skip_e2e` 紧急开关跳过前置 E2E 门禁（常规 tag 发版禁止跳过）。

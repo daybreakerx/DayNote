@@ -57,6 +57,19 @@ export type UpdateStatusPayload =
       lastCheckedAt?: string | null;
     };
 
+export function isPrereleaseVersion(version: string | null | undefined): boolean {
+  const v = version?.trim();
+  return Boolean(v && v.includes("-"));
+}
+
+export function formatPrereleaseBadge(version: string | null | undefined): "RC" | "Beta" | null {
+  const trimmed = version?.trim();
+  if (!trimmed?.includes("-")) return null;
+  const prerelease = trimmed.split("-").slice(1).join("-").toLowerCase();
+  if (prerelease.startsWith("rc")) return "RC";
+  return "Beta";
+}
+
 export function isUpdateVersionSkipped(
   version: string | null | undefined,
   skippedVersion: string | null | undefined

@@ -260,6 +260,8 @@ pub struct SettingsSnapshot {
     #[serde(default)]
     pub auto_download_updates: bool,
     #[serde(default)]
+    pub receive_beta_updates: bool,
+    #[serde(default)]
     pub notified_update_version: Option<String>,
     #[serde(default)]
     pub skipped_update_version: Option<String>,
@@ -327,6 +329,8 @@ pub(super) struct PersistedSettings {
     pub(super) auto_check_updates: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) auto_download_updates: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) receive_beta_updates: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) notified_update_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

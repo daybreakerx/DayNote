@@ -101,6 +101,11 @@ pub async fn open_store_page() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_store_review() -> Result<(), String> {
+    crate::platform::open_microsoft_store_review()
+}
+
+#[tauri::command]
 pub async fn get_settings(
     app: AppHandle,
     manager: State<'_, SettingsManager>,
@@ -128,6 +133,17 @@ pub async fn set_auto_download_updates(
 ) -> Result<SettingsSnapshot, String> {
     ensure_privileged_window(&window)?;
     manager.set_auto_download_updates(&app, enabled)
+}
+
+#[tauri::command]
+pub async fn set_receive_beta_updates(
+    app: AppHandle,
+    window: WebviewWindow,
+    manager: State<'_, SettingsManager>,
+    enabled: bool,
+) -> Result<SettingsSnapshot, String> {
+    ensure_privileged_window(&window)?;
+    manager.set_receive_beta_updates(&app, enabled)
 }
 
 #[tauri::command]

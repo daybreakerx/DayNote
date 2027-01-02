@@ -138,6 +138,10 @@ pub fn open_microsoft_store_page() -> Result<(), String> {
     Ok(())
 }
 
+pub fn open_microsoft_store_review() -> Result<(), String> {
+    open_external_url("https://apps.microsoft.com/detail/9P3XSNWM5Q2J")
+}
+
 pub fn detect_system_language_is_chinese() -> bool {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(key) {

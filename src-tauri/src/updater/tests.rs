@@ -383,3 +383,31 @@ fn localizes_and_classifies_common_updater_errors() {
         assert_eq!(passthrough, "some custom unexpected error");
     }
 }
+
+#[test]
+fn resolves_distinct_endpoints_for_stable_and_beta_channels() {
+    let stable: Vec<String> = super::types::resolve_updater_endpoints(false)
+        .into_iter()
+        .map(|u| u.to_string())
+        .collect();
+    assert_eq!(
+        stable,
+        vec![
+            "https://releases-note.daybreaker.cn/latest.json",
+            "https://github.com/daybreakerx/DayNote/releases/latest/download/latest.json",
+        ]
+    );
+
+    let beta: Vec<String> = super::types::resolve_updater_endpoints(true)
+        .into_iter()
+        .map(|u| u.to_string())
+        .collect();
+    assert_eq!(
+        beta,
+        vec![
+            "https://releases-note.daybreaker.cn/beta.json",
+            "https://daybreakerx.github.io/DayNote/beta.json",
+            "https://releases-note.daybreaker.cn/latest.json",
+        ]
+    );
+}

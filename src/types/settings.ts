@@ -50,6 +50,7 @@ export interface SettingsSnapshot {
   resolvedLanguage: ResolvedLocale;
   autoCheckUpdates: boolean;
   autoDownloadUpdates: boolean;
+  receiveBetaUpdates?: boolean;
   notifiedUpdateVersion: string | null;
   skippedUpdateVersion: string | null;
   welcomeCloudGuideDismissed?: boolean;
@@ -100,6 +101,33 @@ export interface MarkdownFileAssocStatus {
 export interface SetDefaultMarkdownResult {
   status: MarkdownFileAssocStatus;
   openedSystemSettings: boolean;
+}
+
+export type FeedbackCategory = "bug" | "feature" | "other";
+
+export interface FeedbackContextPayload {
+  appVersion: string;
+  platform: string;
+  osVersion: string;
+  installChannel: string;
+  locale: string;
+  receiveBetaUpdates: boolean;
+  hasCrashLog: boolean;
+  crashLogExcerpt: string | null;
+  defaultContact: string | null;
+}
+
+export interface SubmitFeedbackInput {
+  category: FeedbackCategory;
+  content: string;
+  contact?: string | null;
+  includeDiagnostics: boolean;
+  includeCrashLog: boolean;
+}
+
+export interface SubmitFeedbackResponse {
+  id: string;
+  createdAt: string;
 }
 
 export type TrayNoteStatus = "desktop" | "docked" | "hidden";

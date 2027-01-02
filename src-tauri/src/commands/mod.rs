@@ -5,6 +5,7 @@ use daynote_core::NoteStore;
 use tauri::WebviewWindow;
 
 pub mod document;
+pub mod feedback;
 pub mod note;
 pub mod settings;
 pub mod sync;
@@ -13,6 +14,7 @@ pub mod telemetry;
 pub mod window;
 
 pub use document::*;
+pub use feedback::*;
 pub use note::*;
 pub use settings::*;
 pub use sync::*;

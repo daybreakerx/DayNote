@@ -179,6 +179,10 @@ pub fn open_microsoft_store_page() -> Result<(), String> {
     shell_open(&to_wide_null("ms-windows-store://pdp/?ProductId=9P3XSNWM5Q2J"))
 }
 
+pub fn open_microsoft_store_review() -> Result<(), String> {
+    shell_open(&to_wide_null("ms-windows-store://review/?ProductId=9P3XSNWM5Q2J"))
+}
+
 pub fn detect_system_language_is_chinese() -> bool {
     // Primary language ID for Chinese (LANG_CHINESE) is 0x04.
     let lang_id = unsafe { GetUserDefaultUILanguage() };

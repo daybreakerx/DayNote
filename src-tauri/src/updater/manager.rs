@@ -9,9 +9,9 @@ use tauri_plugin_updater::UpdaterExt;
 use super::scheduler::{now_wall_secs, AutoCheckScheduler};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::types::{
-    is_network_error, is_version_skipped, localize_updater_error, should_auto_popup_for_version,
-    DownloadedUpdate, CHECK_TIMEOUT_SECS, DOWNLOAD_TIMEOUT_SECS, PROGRESS_EMIT_STEP_BYTES,
-    UPDATER_WINDOW_LABEL,
+    is_network_error, is_version_skipped, localize_updater_error, resolve_updater_endpoints,
+    should_auto_popup_for_version, DownloadedUpdate, CHECK_TIMEOUT_SECS, DOWNLOAD_TIMEOUT_SECS,
+    PROGRESS_EMIT_STEP_BYTES, UPDATER_WINDOW_LABEL,
 };
 use super::types::{
     status_has_badge_update, status_is_ready_to_install, CheckTrigger, UpdateStatusPayload,
@@ -206,15 +206,24 @@ impl UpdaterManager {
         };
 
         // Pass long download timeout to updater_builder (tauri-plugin-updater binds this timeout
-        // to the returned Update instance), and enforce the 30s check cap via tokio::time::timeout.
+        // to the returned Update instance), select endpoints for the active release channel,
+        // and enforce the 30s check cap via tokio::time::timeout.
+        let receive_beta = app
+            .try_state::<crate::settings::SettingsManager>()
+            .is_some_and(|manager| manager.receive_beta_updates());
+        let endpoints = resolve_updater_endpoints(receive_beta);
         let app_for_before_exit = app.clone();
         let updater_build = app
             .updater_builder()
-            .timeout(std::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
-            .on_before_exit(move || {
-                crate::tray::remove_tray_icon(&app_for_before_exit);
-            })
-            .build();
+            .endpoints(endpoints)
+            .and_then(|builder| {
+                builder
+                    .timeout(std::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
+                    .on_before_exit(move || {
+                        crate::tray::remove_tray_icon(&app_for_before_exit);
+                    })
+                    .build()
+            });
 
         let check_result: Result<Option<tauri_plugin_updater::Update>, (String, String)> =
             match updater_build {

@@ -33,7 +33,10 @@ import {
   WIN10_FRAME_CARD_CLASSES,
   Win10FrameWrapper,
 } from "../lib/windowFrame";
-import type { UpdateStatusPayload } from "../types/updater";
+import {
+  formatPrereleaseBadge,
+  type UpdateStatusPayload,
+} from "../types/updater";
 import { Tooltip } from "./ui/Tooltip";
 
 const THEME = {
@@ -339,13 +342,27 @@ export function UpdaterWindow() {
       const releaseDate = state.date ? formatReleaseDate(state.date) : null;
       const localizedNotes = selectLocalizedReleaseNotes(state.body, locale);
       const releaseNotes = localizedNotes || t("updater.defaultNotes");
+      const prereleaseBadge = formatPrereleaseBadge(state.version);
       content = (
         <>
           <div className="shrink-0 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="text-[15px] font-semibold tracking-tight">
-                {t("updater.availableTitle")}
-              </h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-[15px] font-semibold tracking-tight">
+                  {t("updater.availableTitle")}
+                </h1>
+                {prereleaseBadge && (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    style={{
+                      backgroundColor: "rgba(232, 132, 78, 0.16)",
+                      color: "#C45F27",
+                    }}
+                  >
+                    {prereleaseBadge}
+                  </span>
+                )}
+              </div>
               <span
                 className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                 style={{
@@ -506,6 +523,7 @@ export function UpdaterWindow() {
     case "readyToInstall": {
       const localizedNotes = selectLocalizedReleaseNotes(state.body, locale);
       const releaseNotes = localizedNotes || t("updater.defaultNotes");
+      const prereleaseBadge = formatPrereleaseBadge(state.version);
       content = (
         <>
           <div className="shrink-0 space-y-1.5">
@@ -518,6 +536,17 @@ export function UpdaterWindow() {
                 <h1 className="text-[15px] font-semibold tracking-tight">
                   {t("updater.readyTitle")}
                 </h1>
+                {prereleaseBadge && (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    style={{
+                      backgroundColor: "rgba(232, 132, 78, 0.16)",
+                      color: "#C45F27",
+                    }}
+                  >
+                    {prereleaseBadge}
+                  </span>
+                )}
               </div>
               <span
                 className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"

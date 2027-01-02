@@ -619,7 +619,10 @@ pub fn format_fatal_build_error_dialog(
     }
 }
 
-fn extract_recent_crash_excerpt(config_dir: &Path, fallback_message: Option<&str>) -> Option<String> {
+pub fn extract_recent_crash_excerpt(
+    config_dir: &Path,
+    fallback_message: Option<&str>,
+) -> Option<String> {
     let log_path = crash_log_path_for(config_dir);
     if let Ok(raw) = fs::read_to_string(&log_path) {
         let trimmed = raw.trim();

@@ -87,8 +87,10 @@ jobs:
           } else {
             $tag = "v$pkgVersion"
           }
+          $isPrerelease = $pkgVersion.Contains("-")
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "release_name=DayNote $tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -122,7 +124,7 @@ jobs:
             - **已安装旧版本**：右键系统托盘 DayNote 图标 → 点击「检查更新」，即可在应用内一键更新并重启（本地便签数据完整保留）。
             - **首次安装（Windows）**：下载下方 `DayNote_*_x64-setup.exe` 安装包运行即可。
           releaseDraft: true
-          prerelease: false
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
           args: --bundles nsis
 
       - name: Package and upload NSIS installer ZIP to release
@@ -145,6 +147,7 @@ jobs:
           }
 
       - name: Stage NSIS installer for GitHub Pages
+        if: steps.meta.outputs.is_prerelease != 'true'
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
@@ -161,6 +164,7 @@ jobs:
           }
 
       - name: Sync installer to gh-pages
+        if: steps.meta.outputs.is_prerelease != 'true'
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -171,10 +175,12 @@ jobs:
           commit_message: "chore: publish DayNote ${{ steps.meta.outputs.tag }} installer"
 
       - name: Build Microsoft Store MSIX package
+        if: steps.meta.outputs.is_prerelease != 'true'
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/build-msix.ps1 -SkipBuild
 
       - name: Upload MSIX artifact
+        if: steps.meta.outputs.is_prerelease != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: DayNote-MSIX-${{ steps.meta.outputs.tag }}

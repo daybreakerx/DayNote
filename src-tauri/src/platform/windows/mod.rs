@@ -18,9 +18,9 @@ pub use native_tooltip::{
 };
 pub use shell::{
     atomic_replace_file, detect_system_language_is_chinese, is_packaged_msix, open_external_url,
-    open_microsoft_store_page, open_path, open_system_default_apps_settings,
-    open_system_startup_settings, reveal_file_in_folder, set_hidden_file_attribute,
-    show_fatal_error_dialog,
+    open_microsoft_store_page, open_microsoft_store_review, open_path,
+    open_system_default_apps_settings, open_system_startup_settings, reveal_file_in_folder,
+    set_hidden_file_attribute, show_fatal_error_dialog,
 };
 pub use window_style::{
     apply_rounded_window_corners, apply_sticky_window_style, apply_tool_window_style,

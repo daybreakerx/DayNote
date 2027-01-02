@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  MessageSquarePlus,
   RotateCw,
   Store,
 } from "lucide-react";
@@ -18,11 +19,14 @@ import {
 import { useI18n } from "../../lib/i18n";
 import type { SettingsSnapshot } from "../../types/settings";
 import {
+  formatPrereleaseBadge,
+  isPrereleaseVersion,
   isUpdateVersionSkipped,
   type UpdateStatusPayload,
 } from "../../types/updater";
 import { AppIcon } from "../ui/AppIcon";
 import { Tooltip } from "../ui/Tooltip";
+import { FeedbackModal } from "./FeedbackModal";
 import {
   fireAndForget,
   getErrorMessage,
@@ -35,8 +39,7 @@ import {
   SettingsSwitch,
 } from "./settingsUi";
 
-const GITHUB_URL = "https://github.com/daybreakerx/DayNote";
-const STORE_URL = "https://apps.microsoft.com/detail/9P3XSNWM5Q2J";
+const GITHUB_ISSUES_URL = "https://github.com/daybreakerx/DayNote/issues";
 const WINGET_CMD = "winget install Daybreaker.DayNote";
 const SCOOP_PREVIEW_CMD = "scoop install daynote/daynote";
 const SCOOP_FULL_CMD =
@@ -55,12 +58,14 @@ interface AboutSettingsPanelProps {
   settings: SettingsSnapshot;
   onSettingsChange: (next: SettingsSnapshot) => void;
   updateStatus: UpdateStatusPayload | null;
+  onModalOpenChange?: (open: boolean) => void;
 }
 
 export function AboutSettingsPanel({
   settings,
   onSettingsChange,
   updateStatus,
+  onModalOpenChange,
 }: AboutSettingsPanelProps) {
   const { t } = useI18n();
   const mountedRef = useRef(true);
@@ -76,6 +81,14 @@ export function AboutSettingsPanel({
   const [copiedPkgKey, setCopiedPkgKey] = useState<"winget" | "scoop" | null>(
     null
   );
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+
+  useEffect(() => {
+    onModalOpenChange?.(feedbackOpen);
+    return () => {
+      onModalOpenChange?.(false);
+    };
+  }, [feedbackOpen, onModalOpenChange]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -179,6 +192,31 @@ export function AboutSettingsPanel({
     }
   };
 
+  const handleToggleReceiveBetaUpdates = async () => {
+    const current = settingsRef.current;
+    if (!current || updatePrefsBusy) return;
+    const nextEnabled = !(current.receiveBetaUpdates ?? false);
+    setUpdatePrefsBusy(true);
+    setUpdatePrefsError(null);
+    try {
+      const updated = await settingsBridge.setReceiveBetaUpdates(nextEnabled);
+      if (!mountedRef.current) return;
+      onSettingsChange(updated);
+      if (
+        nextEnabled ||
+        (updateStatus?.status === "available" &&
+          isPrereleaseVersion(updateStatus.version))
+      ) {
+        fireAndForget(updaterBridge.checkForUpdates());
+      }
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setUpdatePrefsError(getErrorMessage(error));
+    } finally {
+      if (mountedRef.current) setUpdatePrefsBusy(false);
+    }
+  };
+
   const handleClearSkippedVersion = async () => {
     if (updatePrefsBusy) return;
     setUpdatePrefsBusy(true);
@@ -199,8 +237,15 @@ export function AboutSettingsPanel({
     fireAndForget(noteBridge.openExternalUrl(url));
   };
 
+  const handleOpenStoreReview = () => {
+    fireAndForget(updaterBridge.openStoreReview());
+  };
+
   const isStoreManaged =
     updateStatus?.status === "storeManaged" || settings.autostartMode === "msix";
+  const currentPrereleaseBadge = formatPrereleaseBadge(
+    updateStatus?.currentVersion
+  );
   const checkedClock = formatCheckedClock(updateStatus?.lastCheckedAt);
   const availableSkipped =
     updateStatus?.status === "available" &&
@@ -488,6 +533,17 @@ export function AboutSettingsPanel({
                   v{updateStatus.currentVersion}
                 </span>
               )}
+              {currentPrereleaseBadge && (
+                <span
+                  className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                  style={{
+                    backgroundColor: "rgba(232, 132, 78, 0.16)",
+                    color: "#C45F27",
+                  }}
+                >
+                  {currentPrereleaseBadge}
+                </span>
+              )}
             </div>
             <p
               className="mt-1 text-[12px]"
@@ -571,6 +627,29 @@ export function AboutSettingsPanel({
               />
             </div>
 
+            <div
+              className="flex items-center justify-between gap-3.5 border-t px-3.5 py-3"
+              style={{ borderColor: SETTINGS_THEME.border }}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-semibold">
+                  {t("settings.about.receiveBetaTitle")}
+                </div>
+                <p
+                  className="mt-0.5 text-[11.5px] leading-relaxed"
+                  style={{ color: SETTINGS_THEME.muted }}
+                >
+                  {t("settings.about.receiveBetaDesc")}
+                </p>
+              </div>
+              <SettingsSwitch
+                checked={Boolean(settings.receiveBetaUpdates)}
+                ariaLabel={t("settings.about.receiveBetaTitle")}
+                disabled={updatePrefsBusy}
+                onClick={() => void handleToggleReceiveBetaUpdates()}
+              />
+            </div>
+
             {settings.skippedUpdateVersion && (
               <div
                 className="flex items-center justify-between gap-3 border-t px-3.5 py-2 text-[11.5px]"
@@ -614,14 +693,39 @@ export function AboutSettingsPanel({
       <div className={GROUP_TITLE_CLASS}>{t("settings.about.linksGroup")}</div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">
+              {t("settings.about.inAppFeedbackLabel")}
+            </div>
+            <p
+              className="mt-0.5 text-[11px] leading-snug"
+              style={{ color: SETTINGS_THEME.muted }}
+            >
+              {t("settings.about.inAppFeedbackDesc")}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackOpen(true)}
+            className={`${SECONDARY_BUTTON_CLASS} shrink-0`}
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+            <span>{t("settings.about.inAppFeedbackBtn")}</span>
+          </button>
+        </div>
+
+        <div
+          className="flex items-center justify-between gap-3 border-t px-3.5 py-2.5 text-[12.5px]"
+          style={{ borderColor: SETTINGS_THEME.border }}
+        >
           <span className="font-medium">GitHub</span>
           <button
             type="button"
-            onClick={() => handleOpenExternal(GITHUB_URL)}
+            onClick={() => handleOpenExternal(GITHUB_ISSUES_URL)}
             className="inline-flex items-center gap-1 text-[12px] font-medium transition hover:underline"
             style={{ color: SETTINGS_THEME.accent }}
           >
-            <span>daybreakerx/DayNote</span>
+            <span>{t("settings.about.githubIssuesAction")}</span>
             <ExternalLink className="h-3 w-3 shrink-0" />
           </button>
         </div>
@@ -633,11 +737,11 @@ export function AboutSettingsPanel({
           <span className="font-medium">Microsoft Store</span>
           <button
             type="button"
-            onClick={() => handleOpenExternal(STORE_URL)}
+            onClick={handleOpenStoreReview}
             className="inline-flex items-center gap-1 text-[12px] font-medium transition hover:underline"
             style={{ color: SETTINGS_THEME.accent }}
           >
-            <span>{t("settings.about.storeAppName")}</span>
+            <span>{t("settings.about.storeReviewAction")}</span>
             <ExternalLink className="h-3 w-3 shrink-0" />
           </button>
         </div>
@@ -720,6 +824,11 @@ export function AboutSettingsPanel({
           </div>
         </div>
       </section>
+
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+      />
     </div>
   );
 }

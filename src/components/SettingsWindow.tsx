@@ -104,6 +104,7 @@ export function SettingsWindow() {
     null
   );
   const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
+  const [isSubModalOpen, setIsSubModalOpen] = useState(false);
 
   const closeWindow = useCallback(() => {
     fireAndForget(settingsBridge.closeWindow());
@@ -224,9 +225,9 @@ export function SettingsWindow() {
     };
   }, []);
 
-  // Escape closes the settings window only when not recording a shortcut.
+  // Escape closes the settings window only when not recording a shortcut or showing a modal.
   useEffect(() => {
-    if (isRecordingShortcut) return;
+    if (isRecordingShortcut || isSubModalOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -234,10 +235,11 @@ export function SettingsWindow() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeWindow, isRecordingShortcut]);
+  }, [closeWindow, isRecordingShortcut, isSubModalOpen]);
 
   const handleSelectSection = useCallback((nextSection: SettingsSectionId) => {
     setIsRecordingShortcut(false);
+    setIsSubModalOpen(false);
     setActiveSection(nextSection);
   }, []);
 
@@ -442,6 +444,7 @@ export function SettingsWindow() {
                     settings={settings}
                     onSettingsChange={setSettings}
                     updateStatus={updateStatus}
+                    onModalOpenChange={setIsSubModalOpen}
                   />
                 )}
               </>

@@ -3,6 +3,27 @@ use serde::Serialize;
 pub const UPDATER_WINDOW_LABEL: &str = "updater";
 pub const UPDATER_STATE_EVENT: &str = "daynote://updater-state";
 
+pub const STABLE_UPDATE_ENDPOINTS: &[&str] = &[
+    "https://releases-note.daybreaker.cn/latest.json",
+    "https://github.com/daybreakerx/DayNote/releases/latest/download/latest.json",
+];
+pub const BETA_UPDATE_ENDPOINTS: &[&str] = &[
+    "https://releases-note.daybreaker.cn/beta.json",
+    "https://daybreakerx.github.io/DayNote/beta.json",
+    "https://releases-note.daybreaker.cn/latest.json",
+];
+
+pub fn resolve_updater_endpoints(receive_beta: bool) -> Vec<url::Url> {
+    let raw = if receive_beta {
+        BETA_UPDATE_ENDPOINTS
+    } else {
+        STABLE_UPDATE_ENDPOINTS
+    };
+    raw.iter()
+        .filter_map(|endpoint| url::Url::parse(endpoint).ok())
+        .collect()
+}
+
 pub const AUTO_CHECK_INTERVAL_SECS: u64 = 6 * 3600;
 #[cfg_attr(debug_assertions, allow(dead_code))]
 pub const STARTUP_CHECK_DELAY_SECS: u64 = 6;

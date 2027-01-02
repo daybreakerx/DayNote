@@ -677,6 +677,24 @@ pub fn open_microsoft_store_page() -> Result<(), String> {
     Ok(())
 }
 
+/// Opens the Microsoft Store review dialog for DayNote (falls back to web Store page off Windows).
+pub fn open_microsoft_store_review() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::open_microsoft_store_review();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::open_microsoft_store_review();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::open_microsoft_store_review();
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
 pub fn detect_system_language_is_chinese() -> bool {
     #[cfg(target_os = "windows")]
     {

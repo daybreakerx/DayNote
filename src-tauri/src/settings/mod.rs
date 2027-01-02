@@ -265,6 +265,14 @@ impl SettingsManager {
             .unwrap_or(false)
     }
 
+    pub fn receive_beta_updates(&self) -> bool {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.receive_beta_updates)
+            .unwrap_or(false)
+    }
+
     pub fn telemetry_enabled(&self) -> bool {
         self.config
             .lock()
@@ -328,6 +336,19 @@ impl SettingsManager {
     ) -> Result<SettingsSnapshot, String> {
         self.mutate_config(|next| {
             next.auto_download_updates = Some(enabled);
+        })?;
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub fn set_receive_beta_updates(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+    ) -> Result<SettingsSnapshot, String> {
+        self.mutate_config(|next| {
+            next.receive_beta_updates = Some(enabled);
         })?;
         let snapshot = self.snapshot(app);
         let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
@@ -711,6 +732,7 @@ impl SettingsManager {
             resolved_language: crate::i18n::resolve_language(config.language.unwrap_or_default()),
             auto_check_updates: config.auto_check_updates.unwrap_or(true),
             auto_download_updates: config.auto_download_updates.unwrap_or(false),
+            receive_beta_updates: config.receive_beta_updates.unwrap_or(false),
             notified_update_version: config
                 .notified_update_version
                 .as_deref()

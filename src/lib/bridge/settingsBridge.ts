@@ -7,6 +7,7 @@ import {
   clampDocumentFontSize,
   clampNoteFontSize,
   type DirectorySwitchMode,
+  type FeedbackContextPayload,
   MAX_DOCK_HANDLE_LENGTH,
   MAX_DOCK_PEEK_WIDTH,
   MAX_DOCK_STRIP_WIDTH,
@@ -20,6 +21,8 @@ import {
   type ShortcutAction,
   type ShortcutCheckResult,
   type ShortcutConfig,
+  type SubmitFeedbackInput,
+  type SubmitFeedbackResponse,
   type TrashAssetsResult,
   type UnreadableFile,
   type UnreferencedAssetsScan,
@@ -331,6 +334,43 @@ export const settingsBridge = {
     const next = { ...loadMockSettings(), autoDownloadUpdates: enabled };
     saveMockSettings(next);
     return toSettingsSnapshot(next);
+  },
+
+  async setReceiveBetaUpdates(enabled: boolean): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("set_receive_beta_updates", { enabled });
+    }
+    const next = { ...loadMockSettings(), receiveBetaUpdates: enabled };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async getFeedbackContext(): Promise<FeedbackContextPayload> {
+    if (isTauriRuntime()) {
+      return invoke<FeedbackContextPayload>("get_feedback_context");
+    }
+    const current = loadMockSettings();
+    return {
+      appVersion: "0.2.6",
+      platform: "windows",
+      osVersion: "windows_11_26100",
+      installChannel: "nsis",
+      locale: current.language === "en" ? "en" : "zh-CN",
+      receiveBetaUpdates: current.receiveBetaUpdates,
+      hasCrashLog: false,
+      crashLogExcerpt: null,
+      defaultContact: null,
+    };
+  },
+
+  async submitFeedback(input: SubmitFeedbackInput): Promise<SubmitFeedbackResponse> {
+    if (isTauriRuntime()) {
+      return invoke<SubmitFeedbackResponse>("submit_feedback", { input });
+    }
+    return {
+      id: "mock-feedback-id",
+      createdAt: new Date().toISOString(),
+    };
   },
 
   async skipUpdateVersion(version: string | null): Promise<SettingsSnapshot> {

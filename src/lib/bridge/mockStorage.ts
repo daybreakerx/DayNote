@@ -170,6 +170,7 @@ export interface MockSettingsState {
   language: AppLanguage;
   autoCheckUpdates: boolean;
   autoDownloadUpdates: boolean;
+  receiveBetaUpdates: boolean;
   notifiedUpdateVersion: string | null;
   skippedUpdateVersion: string | null;
   welcomeCloudGuideDismissed: boolean;
@@ -193,6 +194,7 @@ export function defaultMockSettings(): MockSettingsState {
     language: "system",
     autoCheckUpdates: true,
     autoDownloadUpdates: false,
+    receiveBetaUpdates: false,
     notifiedUpdateVersion: null,
     skippedUpdateVersion: null,
     welcomeCloudGuideDismissed: false,
@@ -282,6 +284,7 @@ export function loadMockSettings(): MockSettingsState {
       autoCheckUpdates:
         parsed.autoCheckUpdates !== undefined ? Boolean(parsed.autoCheckUpdates) : true,
       autoDownloadUpdates: Boolean(parsed.autoDownloadUpdates),
+      receiveBetaUpdates: Boolean(parsed.receiveBetaUpdates),
       notifiedUpdateVersion:
         typeof parsed.notifiedUpdateVersion === "string" &&
         parsed.notifiedUpdateVersion.trim().length > 0
@@ -348,6 +351,7 @@ export function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
     resolvedLanguage: resolveMockLanguage(state.language),
     autoCheckUpdates: state.autoCheckUpdates,
     autoDownloadUpdates: state.autoDownloadUpdates,
+    receiveBetaUpdates: state.receiveBetaUpdates,
     notifiedUpdateVersion: state.notifiedUpdateVersion,
     skippedUpdateVersion: state.skippedUpdateVersion,
     welcomeCloudGuideDismissed: state.welcomeCloudGuideDismissed,

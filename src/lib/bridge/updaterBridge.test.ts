@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  formatPrereleaseBadge,
+  isPrereleaseVersion,
   isUpdateVersionSkipped,
   shouldShowAboutUpdateDot,
   type UpdateStatusPayload,
@@ -152,5 +154,22 @@ describe("updaterBridge & updater state helpers", () => {
 
     const cleared = await settingsBridge.skipUpdateVersion(null);
     expect(cleared.skippedUpdateVersion).toBeNull();
+
+    expect(initial.receiveBetaUpdates).toBe(false);
+    const toggledBeta = await settingsBridge.setReceiveBetaUpdates(true);
+    expect(toggledBeta.receiveBetaUpdates).toBe(true);
+  });
+
+  it("identifies prerelease versions and formats RC vs Beta badges", () => {
+    expect(isPrereleaseVersion("0.2.7")).toBe(false);
+    expect(isPrereleaseVersion("0.2.7-rc.1")).toBe(true);
+    expect(isPrereleaseVersion("0.2.7-beta.2")).toBe(true);
+    expect(isPrereleaseVersion(null)).toBe(false);
+
+    expect(formatPrereleaseBadge("0.2.7")).toBeNull();
+    expect(formatPrereleaseBadge("0.2.7-rc.1")).toBe("RC");
+    expect(formatPrereleaseBadge("0.2.7-RC2")).toBe("RC");
+    expect(formatPrereleaseBadge("0.2.7-beta.1")).toBe("Beta");
+    expect(formatPrereleaseBadge("0.2.7-alpha.1")).toBe("Beta");
   });
 });

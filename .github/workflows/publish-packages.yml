@@ -42,13 +42,13 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
+          gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "latest.json" --dir /tmp --clobber
           RELEASE_BODY="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body')"
           if [ -z "${RELEASE_BODY//[$' \t\r\n']/}" ]; then
             echo "Release body is empty; keeping existing latest.json notes."
             exit 0
           fi
 
-          gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "latest.json" --dir /tmp --clobber
           RELEASE_BODY="${RELEASE_BODY}" node -e '
             const fs = require("node:fs");
             const file = "/tmp/latest.json";
@@ -58,6 +58,23 @@ jobs:
           '
           gh release upload "${RELEASE_TAG}" /tmp/latest.json --repo "${GITHUB_REPOSITORY}" --clobber
           echo "Synced release notes into latest.json for ${RELEASE_TAG}."
+
+      - name: Stage GitHub-hosted beta.json for gh-pages fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p gh-pages-beta
+          cp /tmp/latest.json gh-pages-beta/beta.json
+
+      - name: Sync beta.json fallback to gh-pages
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: ./gh-pages-beta
+          keep_files: true
+          enable_jekyll: false
+          commit_message: "chore: sync beta.json updater manifest for ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}"
 
   sync-r2-mirror:
     name: Sync Updater Assets & latest.json to R2 Mirror
@@ -85,6 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          IS_PRERELEASE: ${{ (github.event_name == 'release' && github.event.release.prerelease == true) || contains(github.event_name == 'release' && github.event.release.tag_name || inputs.tag, '-') }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_RELEASES_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASES_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -178,16 +196,29 @@ jobs:
             --cache-control "public, max-age=300"
 
           aws s3 cp "${WORK_DIR}/latest.mirror.json" \
-            "s3://${R2_BUCKET}/latest.json" \
+            "s3://${R2_BUCKET}/beta.json" \
             --endpoint-url "${R2_ENDPOINT}" \
             --content-type "application/json; charset=utf-8" \
             --cache-control "public, max-age=60, must-revalidate"
 
-          echo "Synced ${RELEASE_TAG} updater assets and latest.json to ${R2_PUBLIC_ORIGIN}."
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            echo "Prerelease ${RELEASE_TAG}: updated beta.json only (stable latest.json untouched)."
+          else
+            aws s3 cp "${WORK_DIR}/latest.mirror.json" \
+              "s3://${R2_BUCKET}/latest.json" \
+              --endpoint-url "${R2_ENDPOINT}" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=60, must-revalidate"
+            echo "Stable release ${RELEASE_TAG}: updated both latest.json and beta.json."
+          fi
+
+          echo "Synced ${RELEASE_TAG} updater assets to ${R2_PUBLIC_ORIGIN}."
 
   update-scoop:
     name: Update Scoop Manifest
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'scoop'
+    if: >-
+      (github.event_name != 'workflow_dispatch' && github.event.release.prerelease != true && !contains(github.event.release.tag_name, '-')) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'scoop') && !contains(inputs.tag, '-'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main
@@ -232,7 +263,9 @@ jobs:
 
   publish-winget:
     name: Publish to WinGet
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'winget'
+    if: >-
+      (github.event_name != 'workflow_dispatch' && github.event.release.prerelease != true && !contains(github.event.release.tag_name, '-')) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'winget') && !contains(inputs.tag, '-'))
     runs-on: windows-latest
     steps:
       - name: Check WINGET_TOKEN
@@ -259,7 +292,9 @@ jobs:
 
   publish-msstore:
     name: Publish MSIX to Microsoft Store
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'msstore'
+    if: >-
+      (github.event_name != 'workflow_dispatch' && github.event.release.prerelease != true && !contains(github.event.release.tag_name, '-')) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'msstore') && !contains(inputs.tag, '-'))
     runs-on: windows-latest
     concurrency:
       group: msstore-9P3XSNWM5Q2J
