@@ -1140,8 +1140,11 @@ pub fn restore_note_blocking(app: &AppHandle, id: &str) -> Result<(), String> {
     let label = open_note_window(app, &note, false)?;
     focus_or_defer_reveal(app, &label);
     if note.meta.dock_edge.is_some() {
-        app.state::<DockManager>()
-            .expand_window_if_hidden(app, &label);
+        app.state::<DockManager>().expand_window_if_hidden(
+            app,
+            &label,
+            crate::telemetry::DockExpandTrigger::Tray,
+        );
     }
     emit_tray_refresh(app);
     Ok(())
@@ -1183,8 +1186,11 @@ pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String>
             }
             crate::watcher::mark_internal_write(app);
             let _ = emit_window_tabs_changed(app, &label);
-            app.state::<DockManager>()
-                .expand_window_if_hidden(app, &label);
+            app.state::<DockManager>().expand_window_if_hidden(
+                app,
+                &label,
+                crate::telemetry::DockExpandTrigger::Tray,
+            );
             focus_or_defer_reveal(app, &label);
             emit_tray_refresh(app);
             return Ok(());
@@ -1208,8 +1214,11 @@ pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String>
         let label = open_group_window(app, &updated_group, false)?;
         focus_or_defer_reveal(app, &label);
         if updated_group.dock_edge.is_some() {
-            app.state::<DockManager>()
-                .expand_window_if_hidden(app, &label);
+            app.state::<DockManager>().expand_window_if_hidden(
+                app,
+                &label,
+                crate::telemetry::DockExpandTrigger::Tray,
+            );
         }
         emit_tray_refresh(app);
         return Ok(());
@@ -1226,8 +1235,11 @@ pub fn focus_note_blocking(app: &AppHandle, note_id: &str) -> Result<(), String>
 
     let label = open_note_window(app, &note, false)?;
     if note.meta.dock_edge.is_some() {
-        app.state::<DockManager>()
-            .expand_window_if_hidden(app, &label);
+        app.state::<DockManager>().expand_window_if_hidden(
+            app,
+            &label,
+            crate::telemetry::DockExpandTrigger::Tray,
+        );
     }
     focus_or_defer_reveal(app, &label);
     Ok(())

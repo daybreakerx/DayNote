@@ -9,7 +9,7 @@
 1. **核心逻辑下沉**：Markdown 解析、Frontmatter 序列化、原子写盘、`.daynote/meta.json` 外部元数据与重命名追踪必须留在 `crates/daynote-core`，严禁引入任何 Tauri / GTK / Win32 依赖。
 2. **平台差异隔离**：Windows / macOS / Linux 专属系统调用与窗口行为必须放在 `src-tauri/src/platform/` 下，按 `#[cfg(target_os = "...")]` 隔离。
 3. **前端 IPC 统一走桥接层**：组件不得直接散落调用 `@tauri-apps/api`，统一经 `src/lib/bridge/`，保证浏览器 Mock 预览、Vitest 单测与 L2 E2E 可用。
-4. **本地 `.md` 零损耗与离线优先**：便签正文以原始纯文本 Markdown 保存，禁止引入会改写用户语法的富文本序列化层；云同步为显式可选能力，未登录时不发起任何云同步或账号请求。
+4. **本地 `.md` 零损耗与离线优先**：便签正文以原始纯文本 Markdown 保存，禁止引入会改写用户语法的富文本序列化层；云同步为显式可选能力，未登录时不发起任何云同步或账号请求（匿名产品遥测独立于云同步，默认开启、无账号/便签数据且可在「设置 → 常规」一键关闭，关闭时同步停发云同步性能诊断）。
 5. **跨端同步边界**：云端后端位于同级私有仓库 `../DayNote-Cloud`（协议契约以 `../DayNote-Cloud/packages/shared/src/schemas.ts` 为准）。仅同步便签内容、`starred`、`mcp_visible`、`color` 与 WebP 图片；窗口几何、`pinned` 与折叠态仅保留在本地 `.daynote/meta.json`。
 
 ---

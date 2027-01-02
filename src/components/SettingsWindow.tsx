@@ -88,6 +88,10 @@ export function SettingsWindow() {
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
 
+  const [isFirstRunOnboarding] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("onboarding") === "1";
+  });
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(() => {
     if (typeof window === "undefined") return "general";
     const param = new URLSearchParams(window.location.search).get("section");
@@ -394,6 +398,7 @@ export function SettingsWindow() {
                     sync={syncSnapshot}
                     onSyncChange={setSyncSnapshot}
                     onNavigateGeneral={() => handleSelectSection("general")}
+                    isFirstRunOnboarding={isFirstRunOnboarding}
                   />
                 )}
 

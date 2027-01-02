@@ -9,6 +9,7 @@ pub mod note;
 pub mod settings;
 pub mod sync;
 pub mod tab;
+pub mod telemetry;
 pub mod window;
 
 pub use document::*;
@@ -16,6 +17,7 @@ pub use note::*;
 pub use settings::*;
 pub use sync::*;
 pub use tab::*;
+pub use telemetry::*;
 pub use window::*;
 
 pub struct AppState {

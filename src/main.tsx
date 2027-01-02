@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { RootErrorBoundary } from "./components/RootErrorBoundary";
-import { recoveryBridge } from "./lib/bridge";
+import { recoveryBridge, telemetryBridge } from "./lib/bridge";
 import { isWin10CssFrame } from "./lib/windowFrame";
 // 共享编辑器样式必须先于 index.css 引入：
 // index.css 的主题桥接依赖 `.dme-root` 的默认变量声明顺序。
@@ -43,6 +43,10 @@ if (typeof window !== "undefined") {
       err?.message || event.message || "Unhandled window error";
     const stack = err?.stack || (location ? `at ${location}` : null);
     void recoveryBridge.reportFrontendError("window.onerror", message, stack);
+    void telemetryBridge.recordFrontendError(
+      "frontend_render_error",
+      `window.onerror:${message.slice(0, 80)}`
+    );
   });
 
   window.addEventListener("unhandledrejection", (event) => {
@@ -51,6 +55,10 @@ if (typeof window !== "undefined") {
       "window.unhandledrejection",
       message,
       stack
+    );
+    void telemetryBridge.recordFrontendError(
+      "frontend_unhandled_rejection",
+      `window.unhandledrejection:${message.slice(0, 80)}`
     );
   });
 }
@@ -66,6 +74,10 @@ createRoot(document.getElementById("root")!, {
       "react.onUncaughtError",
       message,
       combinedStack || null
+    );
+    void telemetryBridge.recordFrontendError(
+      "frontend_render_error",
+      `react.onUncaughtError:${message.slice(0, 80)}`
     );
   },
   onCaughtError(error, errorInfo) {

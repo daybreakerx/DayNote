@@ -345,7 +345,11 @@ fn spawn_file_watcher(
     Some(watcher)
 }
 
-pub fn open_document_window(app: &AppHandle, raw_path: PathBuf) -> Result<String, String> {
+pub fn open_document_window(
+    app: &AppHandle,
+    raw_path: PathBuf,
+    source: crate::telemetry::DocumentOpenSource,
+) -> Result<String, String> {
     if !raw_path.is_file() {
         return Err(crate::i18n::pick("找不到指定的 Markdown 文件", "Markdown file not found").to_string());
     }
@@ -449,9 +453,21 @@ pub fn open_document_window(app: &AppHandle, raw_path: PathBuf) -> Result<String
         Ok(w) => w,
         Err(err) => {
             manager.remove_session(&label);
+            crate::telemetry::record_error(
+                app,
+                crate::telemetry::ErrorDomain::Window,
+                crate::telemetry::TelemetryErrorCode::WindowCreateFailed,
+            );
             return Err(err.to_string());
         }
     };
+
+    crate::telemetry::record_event(
+        app,
+        crate::telemetry::TelemetryEvent::DocumentOpened(
+            crate::telemetry::DocumentOpenedProps { source },
+        ),
+    );
 
     if !win10_frame {
         platform::apply_rounded_window_corners(&window);

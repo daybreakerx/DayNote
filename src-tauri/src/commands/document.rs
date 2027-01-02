@@ -61,7 +61,11 @@ pub async fn open_document_file(app: AppHandle, path: String) -> Result<String, 
     let app_handle = app.clone();
     let target = PathBuf::from(path.trim());
     tauri::async_runtime::spawn_blocking(move || {
-        crate::document::open_document_window(&app_handle, target)
+        crate::document::open_document_window(
+            &app_handle,
+            target,
+            crate::telemetry::DocumentOpenSource::Picker,
+        )
     })
     .await
     .map_err(|e| e.to_string())?

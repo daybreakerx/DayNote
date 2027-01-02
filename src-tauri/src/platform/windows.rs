@@ -404,23 +404,55 @@ static DOCK_HANDLE_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static NATIVE_TOOLTIP_STATE: OnceLock<Mutex<NativeTooltipState>> = OnceLock::new();
 static NATIVE_TOOLTIP_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static IS_WINDOWS_11_OR_LATER: OnceLock<bool> = OnceLock::new();
+static WINDOWS_OS_VERSION_STRING: OnceLock<String> = OnceLock::new();
+
+fn read_windows_version_info() -> Option<(u32, u32, u32)> {
+    let mut info = OsVersionInfoW {
+        dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 {
+        Some((
+            info.dw_major_version,
+            info.dw_minor_version,
+            info.dw_build_number,
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn format_windows_os_version(major: u32, minor: u32, build: u32) -> String {
+    if major == 10 && build >= 22000 {
+        format!("windows_11_{build}")
+    } else if major == 10 {
+        format!("windows_10_{build}")
+    } else if major > 10 {
+        format!("windows_{major}_{build}")
+    } else {
+        format!("windows_{major}.{minor}_{build}")
+    }
+}
+
+pub fn os_version_string() -> String {
+    WINDOWS_OS_VERSION_STRING
+        .get_or_init(|| match read_windows_version_info() {
+            Some((major, minor, build)) => format_windows_os_version(major, minor, build),
+            None => "windows_unknown".to_string(),
+        })
+        .clone()
+}
 
 pub fn is_windows_11_or_later() -> bool {
     *IS_WINDOWS_11_OR_LATER.get_or_init(|| {
-        let mut info = OsVersionInfoW {
-            dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
-            dw_major_version: 0,
-            dw_minor_version: 0,
-            dw_build_number: 0,
-            dw_platform_id: 0,
-            sz_csd_version: [0; 128],
-        };
-        let status = unsafe { RtlGetVersion(&mut info) };
-        if status == 0 {
-            info.dw_major_version > 10
-                || (info.dw_major_version == 10 && info.dw_build_number >= 22000)
-        } else {
-            true
+        match read_windows_version_info() {
+            Some((major, _minor, build)) => major > 10 || (major == 10 && build >= 22000),
+            None => true,
         }
     })
 }

@@ -342,7 +342,11 @@ pub fn insert_markdown_into_last_note_blocking(
     let target = get_cheatsheet_target(app).ok_or_else(|| crate::i18n::no_open_note_error().to_string())?;
 
     if let Some(dock) = app.try_state::<DockManager>() {
-        dock.expand_window_if_hidden(app, &target.window_label);
+        dock.expand_window_if_hidden(
+            app,
+            &target.window_label,
+            crate::telemetry::DockExpandTrigger::Toolbar,
+        );
     }
 
     app.emit_to(&target.window_label, INSERT_MARKDOWN_EVENT, &payload)

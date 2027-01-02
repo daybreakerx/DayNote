@@ -38,6 +38,7 @@ import {
   noteBridge,
   settingsBridge,
   syncBridge,
+  telemetryBridge,
 } from "../lib/bridge";
 import { useEditorFontZoom } from "../lib/fontZoom";
 import {
@@ -768,6 +769,22 @@ export function DocumentWindow() {
     }
   }, [mode]);
 
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  const handleChangeMode = useCallback((nextMode: EditorMode) => {
+    if (modeRef.current === nextMode) return;
+    modeRef.current = nextMode;
+    setMode(nextMode);
+    void telemetryBridge.recordDocumentModeToggled(
+      nextMode === "live" ? "edit" : "read"
+    );
+  }, []);
+
+  const handleToggleMode = useCallback(() => {
+    handleChangeMode(modeRef.current === "live" ? "reading" : "live");
+  }, [handleChangeMode]);
+
   const outlineItems = useMemo(() => buildDocumentOutline(content), [content]);
   const activeOutlineIdx = useMemo(
     () => findActiveOutlineIndex(outlineItems, visibleTopLine),
@@ -806,12 +823,12 @@ export function DocumentWindow() {
         openFindBar(true);
       } else if (key === "e") {
         event.preventDefault();
-        setMode((prev) => (prev === "live" ? "reading" : "live"));
+        handleToggleMode();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmCloseOpen, handleSave, openFindBar]);
+  }, [confirmCloseOpen, handleSave, handleToggleMode, openFindBar]);
 
   const extraExtensions = useMemo(
     () => [createViewCaptureExtension(viewRef), createSearchHighlightExtension()],
@@ -1117,7 +1134,7 @@ export function DocumentWindow() {
                 <button
                   type="button"
                   aria-pressed={mode === "live"}
-                  onClick={() => setMode("live")}
+                  onClick={() => handleChangeMode("live")}
                   className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] transition ${
                     mode === "live"
                       ? "bg-[#FDFCF8] font-semibold text-[#23201A] ring-1 ring-[#D6CEB8]/90 shadow-[0_1px_2px_rgba(35,32,26,0.14)]"
@@ -1136,7 +1153,7 @@ export function DocumentWindow() {
                 <button
                   type="button"
                   aria-pressed={mode === "reading"}
-                  onClick={() => setMode("reading")}
+                  onClick={() => handleChangeMode("reading")}
                   className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] transition ${
                     mode === "reading"
                       ? "bg-[#FDFCF8] font-semibold text-[#23201A] ring-1 ring-[#D6CEB8]/90 shadow-[0_1px_2px_rgba(35,32,26,0.14)]"

@@ -10,10 +10,12 @@
 
 感谢使用 **DayNote**。我们高度重视您的隐私，并坚持本地优先、透明克制的数据处理原则。
 
-### 1. 默认离线运行，未登录时零云端网络请求
+### 1. 默认离线运行与可关闭的匿名使用统计
 - DayNote 默认以**纯本地离线模式**运行，**无需注册或登录账号**即可免费使用全部本地便签功能。
-- 未登录 DayNote Cloud 时，应用不会向云端同步服务器发起任何网络请求。
-- 我们**不收集、不存储、不出售**您的任何使用行为统计（遥测/埋点）、设备广告标识符或第三方追踪数据。
+- 未登录 DayNote Cloud 时，应用不会发起任何云端同步、账号或远端用户配置请求。
+- **匿名使用统计与异常诊断（默认开启，可随时关闭）**：为改进软件稳定性与功能体验，DayNote 会向自建官方服务端发送少量匿名统计数据，不含账号身份、不接入任何第三方广告或追踪 SDK。您可随时在「设置 → 常规 → 隐私与诊断」关闭该开关；关闭后立即清空本地待发缓冲、停止全部匿名统计与同步性能诊断请求。
+  - **仅采集**：按服务区独立生成的随机 UUID 安装标识（不读取硬件指纹）、应用版本号、操作系统大版本/构建号、安装渠道、界面语言、云同步登录状态布尔值、聚合功能使用频次（贴边、独立文档、全局快捷键、多标签）、云同步转化漏斗计数、非正常退出/Panic 计数及脱敏错误类型枚举。
+  - **绝不采集**：便签标题、正文内容、文件名、本地路径、Frontmatter、剪贴板内容、外链 URL、账号邮箱/UserID、登录凭据/Cookie 或原始堆栈文本。
 
 ### 2. 便签数据与配置的本地存储
 - 您在 DayNote 中创建、编辑的所有便签内容均以纯净 Markdown（`.md`）文件形式保存在您的本地设备，粘贴的剪贴板图片保存在数据目录下的 `assets/` 文件夹中，窗口位置与样式元数据保存在数据目录的隐藏文件夹 `.daynote/meta.json` 中（Windows 默认目录为 `%APPDATA%\com.daybreaker.daynote\notes\`，您也可以在「设置 → 常规 → 数据存储目录」或通过 `DAYNOTE_DIR` 环境变量自由更改）。
@@ -25,7 +27,7 @@
 - **主动开启才启用**：云同步、Web/PWA 工作台与个人云端 MCP 均为**可选能力**，仅在您在「设置 → 账号」中主动选择服务区并完成登录后才会启用。
 - **隐私政策适用范围**：主动开启 DayNote Cloud 同步后，您同步至云端的便签正文、引用图片（经 WebP 转换去重）、账号信息及 MCP 接入数据将受 **DayNote Cloud 隐私政策**保护（可在对应服务区网页端查阅：中国大陆版 [https://note.daybreaker.cn](https://note.daybreaker.cn) / 国际版 [https://note-global.daybreaker.cn](https://note-global.daybreaker.cn)）。
 - **本地凭据与控制权**：登录会话凭据安全保存在本机操作系统凭据管理器（OS Keyring）中，不会以明文写入便签目录；头像缓存保存在本地应用配置目录中并在退出登录时清理。您可随时在「设置 → 账号」暂停同步或退出登录，或前往网页端导出全部数据与注销账号。退出后云端传输立即停止，本地所有 `.md` 文件完整保留。
-- **同步性能诊断（仅开启云同步时）**：在您已登录且开启云同步期间，客户端会低频汇总上报纯数值同步耗时指标（总耗时、拉取/推送/图片阶段耗时、操作数量、平台与版本号及脱敏错误类型）至 DayNote Cloud，用于监测同步延迟与优化网络体验；上报数据**不包含任何便签标题、正文内容、文件名或本地路径**。未登录或暂停同步时不采集也不发送。
+- **同步性能诊断（仅开启云同步且未关闭统计开关时）**：在您已登录、开启云同步且「匿名使用统计与异常诊断」处于开启状态期间，客户端会低频汇总上报纯数值同步耗时指标（总耗时、拉取/推送/图片阶段耗时、操作数量、平台与版本号及脱敏错误类型）至 DayNote Cloud，用于监测同步延迟与优化网络体验；上报数据**不包含任何便签标题、正文内容、文件名或本地路径**。未登录、暂停同步或在「设置 → 常规 → 隐私与诊断」关闭统计开关时均不采集也不发送。
 
 ### 4. 其他明确场景的网络请求
 除您主动开启的 DayNote Cloud 同步外，DayNote 仅在以下明确场景发起网络请求：
@@ -47,10 +49,12 @@
 
 Thank you for using **DayNote**. We respect your privacy and follow a local-first, transparent approach to your data.
 
-### 1. Offline by Default, Zero Cloud Requests When Signed Out
+### 1. Offline by Default & Opt-Out Anonymous Diagnostics
 - DayNote runs in **pure local offline mode** by default and requires **no account or sign-in** to use all local sticky note features for free.
-- When you are not signed in to DayNote Cloud, the app makes **zero cloud sync network requests**.
-- We do **not** collect, store, or sell telemetry, usage analytics, advertising identifiers, or third-party tracking data.
+- When you are not signed in to DayNote Cloud, the app makes **zero cloud sync, account, or user configuration requests**.
+- **Anonymous Usage Statistics & Diagnostics (Enabled by Default, Opt-Out Anytime)**: To improve reliability and feature quality, DayNote sends minimal anonymous telemetry directly to our own DayNote service without user identities, advertising identifiers, or third-party tracking SDKs. You can turn this off at any time under *Settings → General → Privacy & Diagnostics*, which immediately clears any buffered events and stops both anonymous telemetry and sync latency diagnostics.
+  - **Collected only**: Per-region random UUID install identifier (never derived from hardware IDs), app version, sanitized OS major/build version, install channel, UI locale, cloud sign-in boolean, aggregated feature usage counts (edge dock, standalone document mode, global shortcuts, tabs), cloud onboarding funnel counts, unclean-exit/panic counts, and fixed bucketed error codes.
+  - **Never collected**: Note titles, content, filenames, local paths, YAML frontmatter, clipboard contents, external URLs, account emails/UserIDs, tokens/cookies, or raw stack traces.
 
 ### 2. Local Storage of Your Notes & Preferences
 - All notes you create in DayNote are stored on your local device as plain Markdown (`.md`) files, pasted clipboard images are saved in the local `assets/` folder, and window geometry/appearance metadata is kept in `.daynote/meta.json` inside your notes directory (by default under `%APPDATA%\com.daybreaker.daynote\notes\`, or any custom folder selected in *Settings → General → Notes folder* or via the `DAYNOTE_DIR` environment variable).
@@ -62,7 +66,7 @@ Thank you for using **DayNote**. We respect your privacy and follow a local-firs
 - **Strictly Opt-In**: Cloud sync, the Web/PWA workspace, and personal Cloud MCP are completely optional and remain inactive until you explicitly choose a service region and sign in under *Settings → Account*.
 - **Governing Privacy Policy**: Once you opt in to DayNote Cloud sync, synced note content, referenced images (compressed and deduplicated as WebP), account data, and MCP access are governed by the **DayNote Cloud Privacy Policy**, available on your chosen regional portal ([https://note-global.daybreaker.cn](https://note-global.daybreaker.cn) for Global / [https://note.daybreaker.cn](https://note.daybreaker.cn) for China Mainland).
 - **Credentials & Control**: Session credentials are stored securely in your operating system's credential manager (OS Keyring), never as plaintext in your notes folder; cached avatars are stored in the local app config directory and cleared on sign-out. You can pause sync or sign out at any time, or export all data and delete your account from the web portal. Signing out immediately stops cloud requests while leaving all local `.md` files intact.
-- **Sync Performance Diagnostics (Only When Cloud Sync Is Active)**: While signed in with cloud sync enabled, the app periodically submits sanitized numeric sync timing metrics (total duration, pull/push/asset stage timings, operation counts, OS platform, app version, and bucketed error codes) to DayNote Cloud to monitor latency and reliability. These metrics **never include note titles, content, filenames, or local paths**, and are never collected or sent when signed out or paused.
+- **Sync Performance Diagnostics (Only When Cloud Sync & Diagnostics Are Enabled)**: While signed in with cloud sync active and *Anonymous usage statistics & diagnostics* enabled, the app periodically submits sanitized numeric sync timing metrics (total duration, pull/push/asset stage timings, operation counts, OS platform, app version, and bucketed error codes) to DayNote Cloud to monitor latency and reliability. These metrics **never include note titles, content, filenames, or local paths**, and are never collected or sent when signed out, paused, or opted out under *Settings → General → Privacy & Diagnostics*.
 
 ### 4. Other Explicit Network Activity
 Outside of opt-in DayNote Cloud sync, DayNote initiates network requests only in these limited cases:

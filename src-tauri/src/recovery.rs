@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,6 +29,7 @@ const RECOVERY_WINDOW_HEIGHT: f64 = 560.0;
 
 static CRASH_LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static BOOT_GUARD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static OBSERVED_PANIC_THIS_PROCESS: AtomicBool = AtomicBool::new(false);
 
 fn crash_log_lock() -> &'static Mutex<()> {
     CRASH_LOG_LOCK.get_or_init(|| Mutex::new(()))
@@ -48,11 +50,22 @@ pub enum RecoveryReason {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BootGuardState {
+    pub boot_id: String,
     pub version: String,
     pub consecutive_crashes: u32,
     pub last_start_epoch_secs: u64,
     pub last_crash_message: Option<String>,
     pub last_clean_exit: bool,
+    pub observed_panic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviousBootSnapshot {
+    pub boot_id: String,
+    pub version: String,
+    pub had_unclean_exit: bool,
+    pub had_panic: bool,
+    pub consecutive_crashes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +74,7 @@ pub struct RecoveryBootDecision {
     pub reason: Option<RecoveryReason>,
     pub consecutive_crashes: u32,
     pub last_crash_message: Option<String>,
+    pub previous_boot: Option<PreviousBootSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -280,7 +294,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn atomic_write_json(path: &Path, contents: &str) -> Result<(), String> {
+pub(crate) fn atomic_write_json(path: &Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -328,6 +342,30 @@ pub fn evaluate_startup_boot_guard(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let stored = load_boot_guard(config_dir);
+    let previous_boot = stored.as_ref().map(|prev| {
+        let had_unclean_exit = !prev.last_clean_exit;
+        let had_panic = prev.observed_panic;
+        let boot_id = if !prev.boot_id.trim().is_empty() {
+            prev.boot_id.clone()
+        } else {
+            format!("legacy-{}-{}", prev.version, prev.last_start_epoch_secs)
+        };
+        let crashes = if had_unclean_exit {
+            prev.consecutive_crashes
+                .saturating_add(1)
+                .min(MAX_CONSECUTIVE_CRASHES)
+        } else {
+            prev.consecutive_crashes
+        };
+        PreviousBootSnapshot {
+            boot_id,
+            version: prev.version.clone(),
+            had_unclean_exit,
+            had_panic,
+            consecutive_crashes: crashes,
+        }
+    });
+
     let (consecutive_crashes, last_crash_message) = match stored {
         Some(prev) => {
             if prev.version != current_version {
@@ -358,11 +396,13 @@ pub fn evaluate_startup_boot_guard(
     let safe_mode = reason.is_some();
 
     let updated = BootGuardState {
+        boot_id: uuid::Uuid::new_v4().to_string(),
         version: current_version.to_string(),
         consecutive_crashes,
         last_start_epoch_secs: current_epoch_secs(),
         last_crash_message: last_crash_message.clone(),
         last_clean_exit: false,
+        observed_panic: false,
     };
     let _ = save_boot_guard_locked(config_dir, &updated);
 
@@ -371,6 +411,7 @@ pub fn evaluate_startup_boot_guard(
         reason,
         consecutive_crashes,
         last_crash_message,
+        previous_boot,
     }
 }
 
@@ -381,15 +422,30 @@ pub fn mark_boot_healthy(config_dir: &Path, current_version: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let prev = load_boot_guard(config_dir);
+    let (boot_id, last_start_epoch_secs, prev_panic) = match prev {
+        Some(p) => (
+            if p.boot_id.trim().is_empty() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                p.boot_id
+            },
+            if p.last_start_epoch_secs > 0 {
+                p.last_start_epoch_secs
+            } else {
+                current_epoch_secs()
+            },
+            p.observed_panic,
+        ),
+        None => (uuid::Uuid::new_v4().to_string(), current_epoch_secs(), false),
+    };
     let next = BootGuardState {
+        boot_id,
         version: current_version.to_string(),
         consecutive_crashes: 0,
-        last_start_epoch_secs: prev
-            .map(|p| p.last_start_epoch_secs)
-            .filter(|&ts| ts > 0)
-            .unwrap_or_else(current_epoch_secs),
+        last_start_epoch_secs,
         last_crash_message: None,
         last_clean_exit: true,
+        observed_panic: prev_panic || OBSERVED_PANIC_THIS_PROCESS.load(Ordering::Acquire),
     };
     let _ = save_boot_guard_locked(config_dir, &next);
 }
@@ -401,15 +457,30 @@ pub fn mark_clean_exit(config_dir: &Path, current_version: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let prev = load_boot_guard(config_dir);
+    let (boot_id, last_start_epoch_secs, prev_panic) = match prev {
+        Some(p) => (
+            if p.boot_id.trim().is_empty() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                p.boot_id
+            },
+            if p.last_start_epoch_secs > 0 {
+                p.last_start_epoch_secs
+            } else {
+                current_epoch_secs()
+            },
+            p.observed_panic,
+        ),
+        None => (uuid::Uuid::new_v4().to_string(), current_epoch_secs(), false),
+    };
     let next = BootGuardState {
+        boot_id,
         version: current_version.to_string(),
         consecutive_crashes: 0,
-        last_start_epoch_secs: prev
-            .map(|p| p.last_start_epoch_secs)
-            .filter(|&ts| ts > 0)
-            .unwrap_or_else(current_epoch_secs),
+        last_start_epoch_secs,
         last_crash_message: None,
         last_clean_exit: true,
+        observed_panic: prev_panic || OBSERVED_PANIC_THIS_PROCESS.load(Ordering::Acquire),
     };
     let _ = save_boot_guard_locked(config_dir, &next);
 }
@@ -417,17 +488,40 @@ pub fn mark_clean_exit(config_dir: &Path, current_version: &str) {
 /// Records `last_crash_message` into `boot-guard.json` (and ensures `last_clean_exit = false`)
 /// so the next launch's Safe Mode UI can surface the failure cause.
 pub fn record_last_crash_message(config_dir: &Path, current_version: &str, message: &str) {
+    record_crash_state_locked(config_dir, current_version, message, false);
+}
+
+/// Atomically marks that a Rust panic was observed in the current process and persists
+/// `observed_panic = true` into `boot-guard.json` without transmitting stack traces to telemetry.
+pub fn record_panic_observed(config_dir: &Path, current_version: &str, message: &str) {
+    OBSERVED_PANIC_THIS_PROCESS.store(true, Ordering::Release);
+    record_crash_state_locked(config_dir, current_version, message, true);
+}
+
+fn record_crash_state_locked(
+    config_dir: &Path,
+    current_version: &str,
+    message: &str,
+    mark_panic: bool,
+) {
     let _guard = boot_guard_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let prev = load_boot_guard(config_dir).unwrap_or_else(|| BootGuardState {
+        boot_id: uuid::Uuid::new_v4().to_string(),
         version: current_version.to_string(),
         consecutive_crashes: 0,
         last_start_epoch_secs: current_epoch_secs(),
         last_crash_message: None,
         last_clean_exit: false,
+        observed_panic: false,
     });
     let next = BootGuardState {
+        boot_id: if prev.boot_id.trim().is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            prev.boot_id
+        },
         version: if prev.version.is_empty() {
             current_version.to_string()
         } else {
@@ -437,6 +531,7 @@ pub fn record_last_crash_message(config_dir: &Path, current_version: &str, messa
         last_start_epoch_secs: prev.last_start_epoch_secs,
         last_crash_message: Some(truncate_chars(message.trim(), MAX_CRASH_MESSAGE_CHARS)),
         last_clean_exit: false,
+        observed_panic: prev.observed_panic || mark_panic,
     };
     let _ = save_boot_guard_locked(config_dir, &next);
 }
@@ -613,7 +708,7 @@ pub fn install_panic_hook(config_dir: PathBuf, version: String) {
         );
 
         let _ = append_crash_log_entry(&config_dir, &entry);
-        record_last_crash_message(&config_dir, &version, &summary);
+        record_panic_observed(&config_dir, &version, &summary);
 
         previous(info);
     }));
@@ -937,5 +1032,63 @@ mod tests {
 
         let _ = fs::remove_dir_all(&config_dir);
         let _ = fs::remove_dir_all(&notes_dir);
+    }
+
+    #[test]
+    fn boot_guard_preserves_previous_boot_snapshot_across_upgrade_and_panic_flag() {
+        let dir = temp_dir("daynote-boot-guard-previous-boot");
+
+        // Legacy boot-guard.json without bootId / observedPanic deserializes cleanly
+        let legacy_json = r#"{"version":"0.2.4","consecutiveCrashes":1,"lastStartEpochSecs":1700000000,"lastCrashMessage":null,"lastCleanExit":false}"#;
+        fs::write(boot_guard_path_for(&dir), legacy_json).unwrap();
+        let legacy_loaded = load_boot_guard(&dir).expect("legacy boot guard parses");
+        assert_eq!(legacy_loaded.boot_id, "");
+        assert!(!legacy_loaded.observed_panic);
+
+        let d_legacy = evaluate_startup_boot_guard(&dir, "0.2.5", false, false);
+        assert!(!d_legacy.safe_mode);
+        let prev_legacy = d_legacy.previous_boot.expect("previous_boot captured");
+        assert_eq!(prev_legacy.version, "0.2.4");
+        assert!(prev_legacy.had_unclean_exit);
+        assert!(!prev_legacy.had_panic);
+        assert_eq!(prev_legacy.consecutive_crashes, 2);
+        assert!(!prev_legacy.boot_id.is_empty());
+
+        // Current boot has a freshly generated UUID boot_id
+        let state_025 = load_boot_guard(&dir).unwrap();
+        assert!(uuid::Uuid::parse_str(&state_025.boot_id).is_ok());
+        assert!(!state_025.observed_panic);
+
+        // Simulate panic during 0.2.5 then upgrade to 0.2.6
+        record_crash_state_locked(&dir, "0.2.5", "[panic] simulated", true);
+        let after_panic = load_boot_guard(&dir).unwrap();
+        assert_eq!(after_panic.boot_id, state_025.boot_id);
+        assert!(after_panic.observed_panic);
+        assert!(!after_panic.last_clean_exit);
+
+        let d_upgrade = evaluate_startup_boot_guard(&dir, "0.2.6", false, false);
+        assert!(!d_upgrade.safe_mode);
+        assert_eq!(d_upgrade.consecutive_crashes, 0);
+        let prev_upgrade = d_upgrade.previous_boot.expect("previous_boot across upgrade");
+        assert_eq!(prev_upgrade.boot_id, state_025.boot_id);
+        assert_eq!(prev_upgrade.version, "0.2.5");
+        assert!(prev_upgrade.had_unclean_exit);
+        assert!(prev_upgrade.had_panic);
+        assert_eq!(prev_upgrade.consecutive_crashes, 1);
+
+        let state_026 = load_boot_guard(&dir).unwrap();
+        assert_ne!(state_026.boot_id, state_025.boot_id);
+        assert!(!state_026.observed_panic);
+
+        // Clean exit followed by manual CLI Safe Mode produces no crash evidence
+        mark_clean_exit(&dir, "0.2.6");
+        let d_cli = evaluate_startup_boot_guard(&dir, "0.2.6", true, false);
+        assert!(d_cli.safe_mode);
+        assert_eq!(d_cli.reason, Some(RecoveryReason::CliFlag));
+        let prev_clean = d_cli.previous_boot.expect("clean previous_boot");
+        assert!(!prev_clean.had_unclean_exit);
+        assert!(!prev_clean.had_panic);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

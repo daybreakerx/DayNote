@@ -136,7 +136,7 @@ scoop install daynote/daynote
 
 - **Default Windows Folder**: `%APPDATA%\com.daybreaker.daynote\notes\` (pasted images in `assets/`, window metadata in `.daynote/meta.json`).
 - **Custom Folder**: Pick any folder in *Settings → General → Notes folder*, or set the `DAYNOTE_DIR` environment variable.
-- **Privacy Commitment**: No cloud sync or account requests and zero telemetry when signed out. If you opt in to DayNote Cloud sync, synced data and sanitized sync latency diagnostics are governed by the DayNote Cloud Privacy Policy. See [PRIVACY.md](PRIVACY.md) for details.
+- **Privacy Commitment**: Runs locally offline with zero cloud sync or account requests when signed out. Sends opt-out anonymous usage and crash diagnostics (never note content, paths, or account identifiers) which can be disabled anytime under *Settings → General → Privacy & Diagnostics*. If you opt in to DayNote Cloud sync, synced data is governed by the DayNote Cloud Privacy Policy. See [PRIVACY.md](PRIVACY.md) for details.
 
 ---
 

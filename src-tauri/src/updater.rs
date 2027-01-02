@@ -669,6 +669,11 @@ impl UpdaterManager {
             Err((raw_error, message)) => {
                 let is_net_err = is_network_error(&raw_error);
                 self.record_scheduler_outcome(false, is_net_err);
+                crate::telemetry::record_error(
+                    app,
+                    crate::telemetry::ErrorDomain::Updater,
+                    crate::telemetry::classify_updater_error_code("check", &raw_error),
+                );
 
                 if trigger.is_auto() {
                     // Silent background check failures restore previous status without disturbing
@@ -814,7 +819,13 @@ impl UpdaterManager {
             Err(error) => {
                 // Preserve Update instance so the user can retry downloading directly without re-checking.
                 *self.pending_update.lock().await = Some(update);
-                let message = localize_updater_error(&error.to_string());
+                let raw_err = error.to_string();
+                crate::telemetry::record_error(
+                    app,
+                    crate::telemetry::ErrorDomain::Updater,
+                    crate::telemetry::classify_updater_error_code("download", &raw_err),
+                );
+                let message = localize_updater_error(&raw_err);
                 if silent_background && app.get_webview_window(UPDATER_WINDOW_LABEL).is_none() {
                     self.set_and_emit(
                         app,
@@ -930,10 +941,20 @@ impl UpdaterManager {
             );
         })
         .await;
-        if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
-            sync.flush_before_exit(app, std::time::Duration::from_secs(3))
-                .await;
-        }
+        let sync_flush = async {
+            if let Some(sync) = app.try_state::<crate::sync::SyncManager>() {
+                sync.flush_before_exit(app, std::time::Duration::from_secs(3))
+                    .await;
+            }
+        };
+        let telemetry_flush = async {
+            if let Some(telemetry) = app.try_state::<crate::telemetry::TelemetryManager>() {
+                telemetry
+                    .flush_before_exit(std::time::Duration::from_millis(800))
+                    .await;
+            }
+        };
+        tokio::join!(sync_flush, telemetry_flush);
         crate::tray::remove_tray_icon(app);
 
         match ready.update.install(ready.bytes) {
@@ -948,7 +969,13 @@ impl UpdaterManager {
             }
             Err(error) => {
                 *self.pending_update.lock().await = Some(ready.update);
-                let message = localize_updater_error(&error.to_string());
+                let raw_err = error.to_string();
+                crate::telemetry::record_error(
+                    app,
+                    crate::telemetry::ErrorDomain::Updater,
+                    crate::telemetry::classify_updater_error_code("install", &raw_err),
+                );
+                let message = localize_updater_error(&raw_err);
                 self.set_and_emit(
                     app,
                     UpdateStatusPayload::Error {

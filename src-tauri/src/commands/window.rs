@@ -362,9 +362,21 @@ pub async fn tray_quit_app(app: AppHandle) -> Result<(), String> {
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            let sync = app_handle.state::<crate::sync::SyncManager>();
-            sync.flush_before_exit(&app_handle, std::time::Duration::from_secs(4))
-                .await;
+            let sync_flush = async {
+                let sync = app_handle.state::<crate::sync::SyncManager>();
+                sync.flush_before_exit(&app_handle, std::time::Duration::from_secs(4))
+                    .await;
+            };
+            let telemetry_flush = async {
+                if let Some(telemetry) =
+                    app_handle.try_state::<crate::telemetry::TelemetryManager>()
+                {
+                    telemetry
+                        .flush_before_exit(std::time::Duration::from_millis(800))
+                        .await;
+                }
+            };
+            tokio::join!(sync_flush, telemetry_flush);
             app_handle.exit(0);
         });
         return Ok(());

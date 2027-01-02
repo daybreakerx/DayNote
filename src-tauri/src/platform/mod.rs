@@ -1040,6 +1040,25 @@ pub fn is_packaged_msix() -> bool {
     false
 }
 
+/// Returns a sanitized OS major/build version token matching `^[a-z0-9_.-]{1,48}$`
+/// (e.g. `windows_11_26100` or `windows_10_19045`).
+pub fn os_version_string() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        return windows::os_version_string();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos::os_version_string();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux::os_version_string();
+    }
+    #[allow(unreachable_code)]
+    "unknown".to_string()
+}
+
 /// Opens the OS "startup apps" settings page where supported.
 pub fn open_system_startup_settings() -> Result<(), String> {
     #[cfg(target_os = "windows")]

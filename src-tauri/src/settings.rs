@@ -237,6 +237,10 @@ fn default_auto_check_updates() -> bool {
     true
 }
 
+fn default_telemetry_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshot {
@@ -271,6 +275,8 @@ pub struct SettingsSnapshot {
     pub skipped_update_version: Option<String>,
     #[serde(default)]
     pub welcome_cloud_guide_dismissed: bool,
+    #[serde(default = "default_telemetry_enabled")]
+    pub telemetry_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrupt_settings_notice: Option<String>,
 }
@@ -339,6 +345,8 @@ struct PersistedSettings {
     onboarding_account_shown: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     welcome_cloud_guide_dismissed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telemetry_enabled: Option<bool>,
 }
 
 /// Resolves initial onboarding & welcome-cloud-guide flags cleanly without disturbing
@@ -803,6 +811,27 @@ impl SettingsManager {
             .unwrap_or(false)
     }
 
+    pub fn telemetry_enabled(&self) -> bool {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|guard| guard.telemetry_enabled)
+            .unwrap_or(true)
+    }
+
+    pub fn set_telemetry_enabled(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+    ) -> Result<SettingsSnapshot, String> {
+        self.mutate_config(|next| {
+            next.telemetry_enabled = Some(enabled);
+        })?;
+        let snapshot = self.snapshot(app);
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, &snapshot);
+        Ok(snapshot)
+    }
+
     pub fn notified_update_version(&self) -> Option<String> {
         self.config.lock().ok().and_then(|guard| {
             guard
@@ -1241,6 +1270,7 @@ impl SettingsManager {
                 .filter(|v| !v.is_empty())
                 .map(ToString::to_string),
             welcome_cloud_guide_dismissed: config.welcome_cloud_guide_dismissed.unwrap_or(true),
+            telemetry_enabled: config.telemetry_enabled.unwrap_or(true),
             corrupt_settings_notice: self.corrupt_backup_file.as_ref().map(|backup| {
                 if crate::i18n::is_en() {
                     format!(
@@ -1690,6 +1720,9 @@ fn open_settings_window_with_offset(
         url.push_str("&section=");
         url.push_str(sec);
     }
+    if stagger_for_onboarding {
+        url.push_str("&onboarding=1");
+    }
 
     let pending_gen = crate::utility_reveal::mark_pending(SETTINGS_WINDOW_LABEL);
     let win_w = 720.0 + 2.0 * pad;
@@ -1825,6 +1858,7 @@ mod tests {
             notified_update_version: Some("0.2.4".to_string()),
             skipped_update_version: Some("0.2.3".to_string()),
             welcome_cloud_guide_dismissed: true,
+            telemetry_enabled: true,
             corrupt_settings_notice: None,
         };
         let value = serde_json::to_value(&snapshot).expect("serialize settings snapshot");
@@ -1981,6 +2015,7 @@ mod tests {
             skipped_update_version: Some("0.2.4".to_string()),
             onboarding_account_shown: Some(true),
             welcome_cloud_guide_dismissed: Some(false),
+            telemetry_enabled: Some(false),
         };
         let json = serde_json::to_string_pretty(&persisted).unwrap();
         atomic_write_text(&path, &json).expect("atomic write settings");

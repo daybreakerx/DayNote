@@ -1368,6 +1368,15 @@ impl DockManager {
             Err(_) => return,
         };
 
+        crate::telemetry::record_event(
+            app,
+            crate::telemetry::TelemetryEvent::DockHideModeChanged(
+                crate::telemetry::DockHideModeChangedProps {
+                    hide_mode: crate::telemetry::TelemetryDockHideMode::from(mode),
+                },
+            ),
+        );
+
         let now = Instant::now();
         match mode {
             DockHideMode::Strip => {
@@ -2006,7 +2015,12 @@ impl DockManager {
             };
 
             if should_expand_on_focus(visual_state, Some(edge), cursor_in_trigger) {
-                manager.expand_docked_window(&app_handle, &label_owned, edge);
+                manager.expand_docked_window(
+                    &app_handle,
+                    &label_owned,
+                    edge,
+                    crate::telemetry::DockExpandTrigger::Hover,
+                );
             }
         });
     }
@@ -2283,7 +2297,12 @@ impl DockManager {
         };
         if should_expand_after_pause_toggle(&payload) {
             if let Some(edge) = payload.dock_edge {
-                self.expand_docked_window(app, window_label, edge);
+                self.expand_docked_window(
+                    app,
+                    window_label,
+                    edge,
+                    crate::telemetry::DockExpandTrigger::PauseToggle,
+                );
                 return self.get_dock_state(window_label);
             }
         }
@@ -2301,22 +2320,42 @@ impl DockManager {
         let Some(win) = app.get_webview_window(window_label) else {
             return Ok(());
         };
-        let (prev_edge, prev_visual_state, pinned, saved_expanded, saved_hidden_work) = self
+        let (hide_mode, prev_edge, prev_visual_state, pinned, saved_expanded, saved_hidden_work) = self
             .inner
             .lock()
             .ok()
-            .and_then(|g| {
-                g.windows.get(window_label).map(|rt| {
-                    (
-                        rt.dock_edge,
-                        rt.visual_state,
-                        rt.pinned,
-                        rt.expanded_rect,
-                        rt.hidden_work_area,
-                    )
-                })
+            .map(|g| {
+                let hide_mode = g.hide_mode;
+                let rt_tuple = g
+                    .windows
+                    .get(window_label)
+                    .map(|rt| {
+                        (
+                            rt.dock_edge,
+                            rt.visual_state,
+                            rt.pinned,
+                            rt.expanded_rect,
+                            rt.hidden_work_area,
+                        )
+                    })
+                    .unwrap_or((None, DockVisualState::Normal, false, None, None));
+                (
+                    hide_mode,
+                    rt_tuple.0,
+                    rt_tuple.1,
+                    rt_tuple.2,
+                    rt_tuple.3,
+                    rt_tuple.4,
+                )
             })
-            .unwrap_or((None, DockVisualState::Normal, false, None, None));
+            .unwrap_or((
+                DockHideMode::default(),
+                None,
+                DockVisualState::Normal,
+                false,
+                None,
+                None,
+            ));
 
         let (win_rect, work_rect, scale) = match read_window_and_work_area(&win) {
             Some(tuple) => tuple,
@@ -2449,6 +2488,36 @@ impl DockManager {
                 }
             }
         }
+
+        if target_edge != prev_edge {
+            match (target_edge, prev_edge) {
+                (Some(edge), _) => {
+                    crate::telemetry::record_event(
+                        app,
+                        crate::telemetry::TelemetryEvent::DockToggled(
+                            crate::telemetry::DockToggledProps {
+                                action: crate::telemetry::DockToggleAction::Docked,
+                                edge: crate::telemetry::DockToggleEdge::from(edge),
+                                hide_mode: crate::telemetry::TelemetryDockHideMode::from(hide_mode),
+                            },
+                        ),
+                    );
+                }
+                (None, Some(old_edge)) => {
+                    crate::telemetry::record_event(
+                        app,
+                        crate::telemetry::TelemetryEvent::DockToggled(
+                            crate::telemetry::DockToggledProps {
+                                action: crate::telemetry::DockToggleAction::Undocked,
+                                edge: crate::telemetry::DockToggleEdge::from(old_edge),
+                                hide_mode: crate::telemetry::TelemetryDockHideMode::from(hide_mode),
+                            },
+                        ),
+                    );
+                }
+                (None, None) => {}
+            }
+        }
         Ok(())
     }
 
@@ -2495,7 +2564,12 @@ impl DockManager {
     }
 
     /// Expands a single docked window if it is currently in the hidden state.
-    pub fn expand_window_if_hidden(&self, app: &AppHandle, window_label: &str) {
+    pub fn expand_window_if_hidden(
+        &self,
+        app: &AppHandle,
+        window_label: &str,
+        trigger: crate::telemetry::DockExpandTrigger,
+    ) {
         let edge = self
             .inner
             .lock()
@@ -2512,7 +2586,7 @@ impl DockManager {
         let Some(edge) = edge else {
             return;
         };
-        self.expand_docked_window(app, window_label, edge);
+        self.expand_docked_window(app, window_label, edge, trigger);
     }
 
     /// Expands all currently hidden docked windows (e.g. when user clicks "Show All Notes" in tray).
@@ -2536,7 +2610,12 @@ impl DockManager {
             .unwrap_or_default();
 
         for (window_label, edge) in targets {
-            self.expand_docked_window(app, &window_label, edge);
+            self.expand_docked_window(
+                app,
+                &window_label,
+                edge,
+                crate::telemetry::DockExpandTrigger::ShowAll,
+            );
         }
     }
 
@@ -2647,23 +2726,35 @@ impl DockManager {
 
     /// Transitions a hidden docked window back to `Expanded`, removing any native edge handle
     /// and restoring its exact `expanded_rect`.
-    fn expand_docked_window(&self, app: &AppHandle, window_label: &str, edge: DockEdge) {
+    fn expand_docked_window(
+        &self,
+        app: &AppHandle,
+        window_label: &str,
+        edge: DockEdge,
+        trigger: crate::telemetry::DockExpandTrigger,
+    ) {
         let Some(win) = app.get_webview_window(window_label) else {
             return;
         };
-        let (hide_mode, saved_exp, saved_hidden_work) = self
+        let (hide_mode, was_hidden, saved_exp, saved_hidden_work) = self
             .inner
             .lock()
             .ok()
             .map(|g| {
-                let pair = g
+                let triple = g
                     .windows
                     .get(window_label)
-                    .map(|rt| (rt.expanded_rect, rt.hidden_work_area))
-                    .unwrap_or((None, None));
-                (g.hide_mode, pair.0, pair.1)
+                    .map(|rt| {
+                        (
+                            rt.visual_state == DockVisualState::Hidden,
+                            rt.expanded_rect,
+                            rt.hidden_work_area,
+                        )
+                    })
+                    .unwrap_or((false, None, None));
+                (g.hide_mode, triple.0, triple.1, triple.2)
             })
-            .unwrap_or((DockHideMode::default(), None, None));
+            .unwrap_or((DockHideMode::default(), false, None, None));
 
         let (win_rect, work_rect, scale) = match read_window_and_work_area(&win) {
             Some(tuple) => tuple,
@@ -2741,6 +2832,17 @@ impl DockManager {
                 Some(edge),
                 DockVisualState::Expanded,
             );
+            if was_hidden {
+                crate::telemetry::record_event(
+                    app,
+                    crate::telemetry::TelemetryEvent::DockExpanded(
+                        crate::telemetry::DockExpandedProps {
+                            hide_mode: crate::telemetry::TelemetryDockHideMode::from(hide_mode),
+                            trigger,
+                        },
+                    ),
+                );
+            }
             return;
         }
 
@@ -2813,23 +2915,57 @@ impl DockManager {
                 DockVisualState::Expanded,
             );
             self.recompute_stagger_slots(app, Some(edge));
+            if was_hidden {
+                crate::telemetry::record_event(
+                    app,
+                    crate::telemetry::TelemetryEvent::DockExpanded(
+                        crate::telemetry::DockExpandedProps {
+                            hide_mode: crate::telemetry::TelemetryDockHideMode::from(hide_mode),
+                            trigger,
+                        },
+                    ),
+                );
+            }
         }
 
         #[cfg(not(target_os = "windows"))]
         {
             platform::remove_dock_handle(app, window_label);
-            if let Ok(mut guard) = self.inner.lock() {
+            let valid = if let Ok(mut guard) = self.inner.lock() {
                 if let Some(rt) = guard.windows.get_mut(window_label) {
-                    rt.expanded_rect = Some(target_exp);
-                    rt.hidden_work_area = None;
-                    rt.handle_metrics = None;
-                    rt.applied_handle_visual = None;
-                    rt.hover_entered_at = None;
-                    rt.selection_hold = false;
+                    if rt.dock_edge != Some(edge) {
+                        false
+                    } else {
+                        rt.expanded_rect = Some(target_exp);
+                        rt.hidden_work_area = None;
+                        rt.handle_metrics = None;
+                        rt.applied_handle_visual = None;
+                        rt.hover_entered_at = None;
+                        rt.selection_hold = false;
+                        true
+                    }
+                } else {
+                    false
                 }
+            } else {
+                false
+            };
+            if !valid {
+                return;
             }
             self.animate_to(app, window_label, ex, ey, Some(edge), DockVisualState::Expanded);
             self.recompute_stagger_slots(app, Some(edge));
+            if was_hidden {
+                crate::telemetry::record_event(
+                    app,
+                    crate::telemetry::TelemetryEvent::DockExpanded(
+                        crate::telemetry::DockExpandedProps {
+                            hide_mode: crate::telemetry::TelemetryDockHideMode::from(hide_mode),
+                            trigger,
+                        },
+                    ),
+                );
+            }
         }
     }
 
@@ -3704,7 +3840,12 @@ impl DockManager {
                         );
                     if in_trigger {
                         if mouse_down {
-                            manager.expand_docked_window(&app, &window_label, edge);
+                            manager.expand_docked_window(
+                                &app,
+                                &window_label,
+                                edge,
+                                crate::telemetry::DockExpandTrigger::Hover,
+                            );
                         } else {
                             let entered_at = match rt.hover_entered_at {
                                 Some(t) => t,
@@ -3720,7 +3861,12 @@ impl DockManager {
                             if now.duration_since(entered_at)
                                 >= Duration::from_millis(HOVER_EXPAND_DEBOUNCE_MS)
                             {
-                                manager.expand_docked_window(&app, &window_label, edge);
+                                manager.expand_docked_window(
+                                    &app,
+                                    &window_label,
+                                    edge,
+                                    crate::telemetry::DockExpandTrigger::Hover,
+                                );
                             }
                         }
                     } else if rt.hover_entered_at.is_some() {
@@ -3755,7 +3901,12 @@ impl DockManager {
                             is_dragging_note_window,
                             in_trigger,
                         ) {
-                            manager.expand_docked_window(&app, &window_label, edge);
+                            manager.expand_docked_window(
+                                &app,
+                                &window_label,
+                                edge,
+                                crate::telemetry::DockExpandTrigger::Hover,
+                            );
                         }
                     }
                     continue;
@@ -3967,7 +4118,12 @@ impl DockManager {
                             }
                         };
                         if now.duration_since(entered_at) >= Duration::from_millis(debounce_ms) {
-                            manager.expand_docked_window(&app, &window_label, edge);
+                            manager.expand_docked_window(
+                                &app,
+                                &window_label,
+                                edge,
+                                crate::telemetry::DockExpandTrigger::Hover,
+                            );
                         }
                     } else if rt.hover_entered_at.is_some() {
                         if let Ok(mut guard) = manager.inner.lock() {
@@ -4117,6 +4273,18 @@ impl DockManager {
                     },
                 );
                 self.recompute_stagger_slots(app, Some(edge));
+                crate::telemetry::record_event(
+                    app,
+                    crate::telemetry::TelemetryEvent::DockToggled(
+                        crate::telemetry::DockToggledProps {
+                            action: crate::telemetry::DockToggleAction::Undocked,
+                            edge: crate::telemetry::DockToggleEdge::from(edge),
+                            hide_mode: crate::telemetry::TelemetryDockHideMode::from(
+                                self.hide_mode(),
+                            ),
+                        },
+                    ),
+                );
             } else {
                 // Still docked: align flush to edge and persist expanded geometry.
                 let (ex, ey) = compute_expanded_position(win_rect, work_rect, edge);
@@ -4187,6 +4355,16 @@ impl DockManager {
                 DockVisualState::Expanded,
             );
             self.recompute_stagger_slots(app, Some(edge));
+            crate::telemetry::record_event(
+                app,
+                crate::telemetry::TelemetryEvent::DockToggled(
+                    crate::telemetry::DockToggledProps {
+                        action: crate::telemetry::DockToggleAction::Docked,
+                        edge: crate::telemetry::DockToggleEdge::from(edge),
+                        hide_mode: crate::telemetry::TelemetryDockHideMode::from(self.hide_mode()),
+                    },
+                ),
+            );
         } else {
             // Normal window move/resize -> persist logical geometry and update baseline rect.
             if let Ok(mut guard) = self.inner.lock() {

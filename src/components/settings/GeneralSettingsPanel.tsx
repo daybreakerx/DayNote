@@ -10,6 +10,7 @@ import type {
 } from "../../types/settings";
 import { MarkdownFileAssocCard } from "../MarkdownFileAssocCard";
 import { UnreferencedAssetsPanel } from "../UnreferencedAssetsPanel";
+import { PrivacySettingsSection } from "./PrivacySettingsSection";
 import {
   fireAndForget,
   getErrorMessage,
@@ -524,6 +525,11 @@ export function GeneralSettingsPanel({
           </div>
         )}
       </section>
+
+      <PrivacySettingsSection
+        settings={settings}
+        onSettingsChange={onSettingsChange}
+      />
     </div>
   );
 }

@@ -75,6 +75,12 @@ pub async fn create_tab_in_window(
         registry.set_group_members(&group.id, group.note_ids.clone());
         let payload = emit_window_tabs_changed(&app_handle, &label)?;
         tray::emit_tray_refresh(&app_handle);
+        crate::telemetry::record_event(
+            &app_handle,
+            crate::telemetry::TelemetryEvent::TabAction(crate::telemetry::TabActionProps {
+                action: crate::telemetry::TabActionKind::NewInGroup,
+            }),
+        );
         Ok(payload)
     })
     .await
@@ -96,17 +102,34 @@ pub async fn switch_window_tab(
         .host_for_label(&label)
         .ok_or_else(|| format!("window not registered: {label}"))?;
 
-    if let WindowHost::Group(group_id) = host {
+    let switched = if let WindowHost::Group(group_id) = host {
         let state = app.state::<AppState>();
         let store = state.store.lock().map_err(|e| e.to_string())?;
+        let prev_active_id = store
+            .get_tab_group(&group_id)
+            .ok()
+            .map(|g| g.active_note_id);
         let updated = store
             .activate_group_tab_with_slots(&group_id, &note_id, visible_slots)
             .map_err(|e| e.to_string())?;
+        let changed = prev_active_id.as_deref() != Some(updated.active_note_id.as_str());
         registry.set_group_members(&updated.id, updated.note_ids);
         watcher::mark_internal_write(&app);
-    }
+        changed
+    } else {
+        false
+    };
 
-    emit_window_tabs_changed(&app, &label)
+    let payload = emit_window_tabs_changed(&app, &label)?;
+    if switched {
+        crate::telemetry::record_event(
+            &app,
+            crate::telemetry::TelemetryEvent::TabAction(crate::telemetry::TabActionProps {
+                action: crate::telemetry::TabActionKind::Switch,
+            }),
+        );
+    }
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -183,6 +206,12 @@ pub async fn detach_tab_to_window(
 
         let payload = emit_window_tabs_changed(&app_handle, &label)?;
         tray::emit_tray_refresh(&app_handle);
+        crate::telemetry::record_event(
+            &app_handle,
+            crate::telemetry::TelemetryEvent::TabAction(crate::telemetry::TabActionProps {
+                action: crate::telemetry::TabActionKind::Detach,
+            }),
+        );
         Ok(payload)
     })
     .await
@@ -385,6 +414,12 @@ pub async fn merge_all_into_window(
 
         let payload = emit_window_tabs_changed(&app_handle, &target_label)?;
         tray::emit_tray_refresh(&app_handle);
+        crate::telemetry::record_event(
+            &app_handle,
+            crate::telemetry::TelemetryEvent::TabAction(crate::telemetry::TabActionProps {
+                action: crate::telemetry::TabActionKind::Merge,
+            }),
+        );
         Ok(payload)
     })
     .await

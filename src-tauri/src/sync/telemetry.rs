@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -165,13 +167,15 @@ impl SyncTelemetryBuffer {
 }
 
 /// Best-effort silent telemetry upload. Never retries and never propagates errors.
+/// Checks `enabled` immediately before sending so opt-out stops transmission immediately.
 pub async fn send_telemetry_batch(
     client: reqwest::Client,
     origin: String,
     access_token: String,
     samples: Vec<SyncTelemetrySample>,
+    enabled: Arc<AtomicBool>,
 ) {
-    if samples.is_empty() || access_token.trim().is_empty() {
+    if !enabled.load(Ordering::Acquire) || samples.is_empty() || access_token.trim().is_empty() {
         return;
     }
     let url = format!("{}/v1/telemetry/sync", origin.trim_end_matches('/'));
@@ -271,6 +275,50 @@ mod tests {
         assert_eq!(
             classify_telemetry_error_code("some private path /home/alice/secret.md failed"),
             "SYNC_ERROR"
+        );
+    }
+
+    #[test]
+    fn clear_empties_buffered_samples_on_opt_out() {
+        let mut buf = SyncTelemetryBuffer::new();
+        let t0 = Instant::now();
+        assert!(buf.record_at(sample(100, SyncTelemetryOutcome::Ok), t0).is_none());
+        assert!(buf.record_at(sample(120, SyncTelemetryOutcome::Ok), t0 + Duration::from_secs(1)).is_none());
+        buf.clear();
+        // After clear, recording a slow sample should only return that single new sample (no stale ones).
+        let batch = buf
+            .record_at(sample(3500, SyncTelemetryOutcome::Ok), t0 + Duration::from_secs(2))
+            .expect("slow sample flushes");
+        assert_eq!(batch.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn send_telemetry_batch_skips_network_when_disabled() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hit = Arc::new(AtomicBool::new(false));
+        let hit_clone = Arc::clone(&hit);
+        let server = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                hit_clone.store(true, Ordering::Release);
+            }
+        });
+
+        let enabled = Arc::new(AtomicBool::new(false));
+        send_telemetry_batch(
+            reqwest::Client::new(),
+            format!("http://127.0.0.1:{port}"),
+            "dummy-token".to_string(),
+            vec![sample(200, SyncTelemetryOutcome::Ok)],
+            enabled,
+        )
+        .await;
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        server.abort();
+        assert!(
+            !hit.load(Ordering::Acquire),
+            "sync telemetry must not send any HTTP request when disabled"
         );
     }
 }

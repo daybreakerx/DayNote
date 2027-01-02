@@ -181,6 +181,14 @@ export const en: Record<TranslationKey, string> = {
   "settings.general.languageSystem": "System",
   "settings.general.languageZhCn": "简体中文",
   "settings.general.languageEn": "English",
+  "settings.general.privacyGroup": "Privacy & Diagnostics",
+  "settings.general.telemetryTitle": "Anonymous usage statistics & diagnostics",
+  "settings.general.telemetryDesc": "Send anonymous usage metrics, crash diagnostics, and sync latency stats to help improve reliability. Turning this off immediately stops collection and transmission.",
+  "settings.general.telemetryCollectedLabel": "Includes only:",
+  "settings.general.telemetryCollectedItems": "Random install ID, app & OS version, install channel, UI language, feature usage counts, and bucketed error codes.",
+  "settings.general.telemetryNeverCollectedLabel": "Never collected:",
+  "settings.general.telemetryNeverCollectedItems": "Note titles, content, filenames, local paths, clipboard data, account email, tokens, or raw stack traces.",
+  "settings.general.privacyPolicyLink": "Read Privacy Policy",
 
   // Settings - Note & Tabs
   "settings.note.newNoteGroup": "New Note",

@@ -8,6 +8,7 @@ mod platform;
 mod recovery;
 mod settings;
 mod sync;
+mod telemetry;
 mod tray;
 mod updater;
 mod utility_reveal;
@@ -164,12 +165,31 @@ pub(crate) fn spawn_new_note(app: &AppHandle) {
 }
 
 fn handle_shortcut_action(app: &AppHandle, action: ShortcutAction) {
+    telemetry::record_event(
+        app,
+        telemetry::TelemetryEvent::GlobalShortcutTriggered(
+            telemetry::GlobalShortcutTriggeredProps {
+                action: telemetry::GlobalShortcutAction::from(action),
+            },
+        ),
+    );
     match action {
         ShortcutAction::NewNote => spawn_new_note(app),
         ShortcutAction::ShowAll => tray::show_all_notes(app),
         ShortcutAction::HideAll => tray::hide_all_notes(app),
         ShortcutAction::CheatSheet => cheatsheet::open_cheatsheet_window_async(app),
     }
+}
+
+fn has_autostart_flag<I>(args: I) -> bool
+where
+    I: IntoIterator<Item = OsString>,
+{
+    args.into_iter().skip(1).any(|arg| {
+        arg.to_str()
+            .map(|s| s.eq_ignore_ascii_case("--autostart") || s.eq_ignore_ascii_case("--hidden"))
+            .unwrap_or(false)
+    })
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -241,7 +261,11 @@ pub fn run() {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     for file in files {
-                        let _ = document::open_document_window(&app_handle, file);
+                        let _ = document::open_document_window(
+                            &app_handle,
+                            file,
+                            telemetry::DocumentOpenSource::CliFileAssoc,
+                        );
                     }
                 });
             } else {
@@ -289,8 +313,19 @@ pub fn run() {
             let initial_strip_width = settings_manager.dock_strip_width() as f64;
             let initial_peek_width = settings_manager.dock_peek_width() as f64;
             let initial_handle_length = settings_manager.dock_handle_length() as f64;
+            let initial_telemetry_enabled = settings_manager.telemetry_enabled();
+            let has_corrupt_settings_notice =
+                settings_manager.snapshot(&handle).corrupt_settings_notice.is_some();
+
+            let telemetry_manager = telemetry::TelemetryManager::new(
+                config_dir.clone(),
+                initial_telemetry_enabled,
+                app_version.clone(),
+            );
+            let telemetry_enabled_flag = telemetry_manager.enabled_flag();
 
             app.manage(settings_manager);
+            app.manage(telemetry_manager);
             app.manage(updater::UpdaterManager::new(&handle));
             app.manage(recovery::RecoveryState::new(
                 &setup_boot_decision,
@@ -301,11 +336,49 @@ pub fn run() {
             ));
 
             if setup_boot_decision.safe_mode {
+                let telemetry_state = handle.state::<telemetry::TelemetryManager>();
+                if let Some(safe_ctx) =
+                    telemetry_state.build_context_for_app(&handle, Some(None))
+                {
+                    if let Some(ref prev) = setup_boot_decision.previous_boot {
+                        telemetry_state.consume_previous_boot(prev, safe_ctx.clone());
+                    }
+                    telemetry_state.record_with_context(
+                        safe_ctx,
+                        telemetry::TelemetryEvent::AppLaunch(telemetry::AppLaunchProps {
+                            launch_mode: telemetry::LaunchMode::SafeMode,
+                            safe_mode_reason: setup_boot_decision
+                                .reason
+                                .map(telemetry::SafeModeReason::from),
+                            note_count_bucket: None,
+                            has_docked_notes: None,
+                        }),
+                    );
+                    if telemetry_state.is_enabled() {
+                        telemetry_state
+                            .spawn_fire_and_forget_flush(std::time::Duration::from_secs(5));
+                    }
+                }
                 recovery::open_recovery_window(&handle)?;
                 return Ok(());
             }
 
             let store = NoteStore::new(notes_dir).map_err(|e| e.to_string())?;
+            let (note_count_bucket, has_docked_notes) = match store.list_notes() {
+                Ok(notes) => {
+                    let count = notes.len();
+                    let docked_single = notes.iter().any(|n| n.meta.dock_edge.is_some());
+                    let docked_group = store
+                        .list_tab_groups()
+                        .map(|groups| groups.iter().any(|g| g.dock_edge.is_some()))
+                        .unwrap_or(false);
+                    (
+                        Some(telemetry::NoteCountBucket::from_count(count)),
+                        Some(docked_single || docked_group),
+                    )
+                }
+                Err(_) => (None, None),
+            };
             app.manage(AppState {
                 store: Mutex::new(store),
                 buffer_save_seqs: Mutex::new(std::collections::HashMap::new()),
@@ -321,7 +394,7 @@ pub fn run() {
                 initial_handle_length,
             );
             app.manage(dock_manager);
-            app.manage(sync::SyncManager::new(&handle));
+            app.manage(sync::SyncManager::new(&handle, telemetry_enabled_flag));
             app.manage(tray::TrayMenuState::new());
             app.manage(note_popup::NotePopupManager::new());
             app.manage(cheatsheet::LastFocusedNoteState::new());
@@ -349,13 +422,56 @@ pub fn run() {
                 std::env::args_os(),
                 std::env::current_dir().ok().as_deref(),
             );
+            let launch_mode = if !startup_files.is_empty() {
+                telemetry::LaunchMode::DocumentOnly
+            } else if has_autostart_flag(std::env::args_os()) {
+                telemetry::LaunchMode::Autostart
+            } else {
+                telemetry::LaunchMode::Normal
+            };
+            {
+                let telemetry_state = handle.state::<telemetry::TelemetryManager>();
+                if let Some(launch_ctx) = telemetry_state.build_context_for_app(&handle, None) {
+                    if let Some(ref prev) = setup_boot_decision.previous_boot {
+                        telemetry_state.consume_previous_boot(prev, launch_ctx.clone());
+                    }
+                    if has_corrupt_settings_notice {
+                        telemetry_state.record_with_context(
+                            launch_ctx.clone(),
+                            telemetry::TelemetryEvent::ErrorOccurred(
+                                telemetry::ErrorOccurredProps {
+                                    domain: telemetry::ErrorDomain::Storage,
+                                    error_code: telemetry::TelemetryErrorCode::StorageParse,
+                                },
+                            ),
+                        );
+                    }
+                    let launch_edition = launch_ctx.edition;
+                    telemetry_state.record_with_context(
+                        launch_ctx,
+                        telemetry::TelemetryEvent::AppLaunch(telemetry::AppLaunchProps {
+                            launch_mode,
+                            safe_mode_reason: None,
+                            note_count_bucket,
+                            has_docked_notes,
+                        }),
+                    );
+                    telemetry_state.mark_active_today(launch_edition, chrono::Utc::now());
+                }
+                telemetry_state.start_background_tasks(handle.clone());
+            }
+
             if startup_files.is_empty() {
                 ensure_sticky_subsystem_started(&handle);
             } else {
                 let doc_handle = handle.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     for file in startup_files {
-                        let _ = document::open_document_window(&doc_handle, file);
+                        let _ = document::open_document_window(
+                            &doc_handle,
+                            file,
+                            telemetry::DocumentOpenSource::CliFileAssoc,
+                        );
                     }
                 });
             }
@@ -405,6 +521,8 @@ pub fn run() {
             commands::get_settings,
             commands::set_auto_check_updates,
             commands::set_auto_download_updates,
+            commands::set_telemetry_enabled,
+            commands::record_telemetry_event,
             commands::pick_notes_directory,
             commands::change_notes_directory,
             commands::reset_notes_directory,

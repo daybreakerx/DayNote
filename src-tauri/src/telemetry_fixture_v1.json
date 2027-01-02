@@ -1,0 +1,452 @@
+{
+  "schemaVersion": 1,
+  "description": "Cross-repo contract fixture for DayNote desktop anonymous telemetry v1 (shared between DayNote-Cloud Vitest and DayNote Rust unit tests).",
+  "valid": [
+    {
+      "id": "all_16_events_full_batch",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "msix_store",
+        "locale": "zh-CN",
+        "isCloudLoggedIn": true,
+        "events": [
+          {
+            "name": "app_launch",
+            "props": {
+              "launchMode": "normal",
+              "noteCountBucket": "6-20",
+              "hasDockedNotes": true
+            },
+            "count": 1
+          },
+          {
+            "name": "daily_heartbeat",
+            "props": {},
+            "count": 1
+          },
+          {
+            "name": "cloud_onboarding_shown",
+            "props": {
+              "entry": "first_run_settings"
+            },
+            "count": 1
+          },
+          {
+            "name": "cloud_login_started",
+            "props": {
+              "region": "cn"
+            },
+            "count": 1
+          },
+          {
+            "name": "cloud_login_result",
+            "props": {
+              "region": "cn",
+              "outcome": "ok"
+            },
+            "count": 1
+          },
+          {
+            "name": "cloud_sync_state_changed",
+            "props": {
+              "action": "enabled"
+            },
+            "count": 1
+          },
+          {
+            "name": "unclean_exit_detected",
+            "props": {
+              "consecutiveCrashes": "2",
+              "previousVersion": "0.2.5"
+            },
+            "count": 1
+          },
+          {
+            "name": "panic_observed",
+            "props": {
+              "previousVersion": "0.2.5"
+            },
+            "count": 1
+          },
+          {
+            "name": "error_occurred",
+            "props": {
+              "domain": "sync",
+              "errorCode": "sync_timeout"
+            },
+            "count": 3
+          },
+          {
+            "name": "dock_toggled",
+            "props": {
+              "action": "docked",
+              "edge": "right",
+              "hideMode": "strip"
+            },
+            "count": 2
+          },
+          {
+            "name": "dock_hide_mode_changed",
+            "props": {
+              "hideMode": "tag"
+            },
+            "count": 1
+          },
+          {
+            "name": "dock_expanded",
+            "props": {
+              "hideMode": "tag",
+              "trigger": "hover"
+            },
+            "count": 5
+          },
+          {
+            "name": "document_opened",
+            "props": {
+              "source": "cli_file_assoc"
+            },
+            "count": 2
+          },
+          {
+            "name": "document_mode_toggled",
+            "props": {
+              "mode": "read"
+            },
+            "count": 4
+          },
+          {
+            "name": "global_shortcut_triggered",
+            "props": {
+              "action": "show_all"
+            },
+            "count": 6
+          },
+          {
+            "name": "tab_action",
+            "props": {
+              "action": "merge"
+            },
+            "count": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "safe_mode_omits_optional_state",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "22222222-2222-4222-8222-222222222222",
+        "appVersion": "0.2.6-beta.1",
+        "platform": "windows",
+        "osVersion": "windows_10_19045",
+        "installChannel": "nsis",
+        "locale": "en",
+        "events": [
+          {
+            "name": "app_launch",
+            "props": {
+              "launchMode": "safe_mode",
+              "safeModeReason": "crash_loop"
+            },
+            "count": 1
+          },
+          {
+            "name": "unclean_exit_detected",
+            "props": {
+              "consecutiveCrashes": "3+"
+            },
+            "count": 1
+          },
+          {
+            "name": "panic_observed",
+            "props": {},
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "login_error_and_scoop_channel",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "33333333-3333-4333-8333-333333333333",
+        "appVersion": "1.0.0+build.42",
+        "platform": "macos",
+        "osVersion": "macos_15.3.1",
+        "installChannel": "scoop",
+        "locale": "en",
+        "isCloudLoggedIn": false,
+        "events": [
+          {
+            "name": "cloud_login_result",
+            "props": {
+              "region": "global",
+              "outcome": "error",
+              "errorCode": "oauth_denied"
+            },
+            "count": 1
+          },
+          {
+            "name": "error_occurred",
+            "props": {
+              "domain": "frontend",
+              "errorCode": "frontend_render_error"
+            },
+            "count": 10000
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "id": "unknown_event_name",
+      "reason": "Unknown event name outside discriminated union",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "note_content_edited",
+            "props": {},
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "extra_unknown_prop_on_event",
+      "reason": "Strict object rejects unknown keys in props",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "document_opened",
+            "props": {
+              "source": "picker",
+              "filePath": "C:\\secret\\notes.md"
+            },
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "extra_unknown_top_level_field",
+      "reason": "Strict batch schema rejects unknown top-level keys (e.g. email or userId)",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "email": "leak@example.com",
+        "events": [
+          {
+            "name": "daily_heartbeat",
+            "props": {},
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "oversized_count",
+      "reason": "count > 10000 rejected",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "tab_action",
+            "props": {
+              "action": "switch"
+            },
+            "count": 10001
+          }
+        ]
+      }
+    },
+    {
+      "id": "zero_count",
+      "reason": "count < 1 rejected",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "daily_heartbeat",
+            "props": {},
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "invalid_os_version",
+      "reason": "osVersion with uppercase/spaces/special chars rejected",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "Windows 11 Pro Build 26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "daily_heartbeat",
+            "props": {},
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "free_form_error_code",
+      "reason": "Free-form error strings/stack traces in error_occurred rejected",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "error_occurred",
+            "props": {
+              "domain": "storage",
+              "errorCode": "Failed to open C:/Users/Alice/secret.md"
+            },
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "empty_events_array",
+      "reason": "events must contain at least 1 item",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": []
+      }
+    },
+    {
+      "id": "wrong_schema_version",
+      "reason": "schemaVersion must be literal 1",
+      "payload": {
+        "schemaVersion": 2,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "daily_heartbeat",
+            "props": {},
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "invalid_install_id",
+      "reason": "installId must be a valid UUID",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "not-a-uuid",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "daily_heartbeat",
+            "props": {},
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "invalid_app_version",
+      "reason": "appVersion must be valid SemVer <= 32 chars",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "v0.2.6-not-semver!",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "daily_heartbeat",
+            "props": {},
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "extra_prop_on_daily_heartbeat",
+      "reason": "daily_heartbeat requires empty props object",
+      "payload": {
+        "schemaVersion": 1,
+        "installId": "11111111-1111-4111-8111-111111111111",
+        "appVersion": "0.2.6",
+        "platform": "windows",
+        "osVersion": "windows_11_26100",
+        "installChannel": "nsis",
+        "locale": "zh-CN",
+        "events": [
+          {
+            "name": "daily_heartbeat",
+            "props": {
+              "extra": true
+            },
+            "count": 1
+          }
+        ]
+      }
+    }
+  ]
+}

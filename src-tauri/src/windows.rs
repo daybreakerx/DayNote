@@ -507,7 +507,11 @@ pub fn reveal_window_once(app: &AppHandle, label_or_note_id: &str, focus: bool) 
     let should_focus = focus || pending_focus;
 
     if should_focus && dock_manager.is_docked_hidden(&label) {
-        dock_manager.expand_window_if_hidden(app, &label);
+        dock_manager.expand_window_if_hidden(
+            app,
+            &label,
+            crate::telemetry::DockExpandTrigger::Toolbar,
+        );
     }
 
     if !already_revealed || should_focus {
@@ -963,6 +967,12 @@ pub fn merge_windows_into_target(
     }
     crate::cheatsheet::on_note_window_focused(app, target_label);
     crate::tray::emit_tray_refresh(app);
+    crate::telemetry::record_event(
+        app,
+        crate::telemetry::TelemetryEvent::TabAction(crate::telemetry::TabActionProps {
+            action: crate::telemetry::TabActionKind::Merge,
+        }),
+    );
 
     Ok(payload)
 }

@@ -136,7 +136,7 @@ scoop install daynote/daynote
 
 - **Windows 默认数据目录**：`%APPDATA%\com.daybreaker.daynote\notes\`（粘贴图片存放在 `assets/`，窗口状态存放在 `.daynote/meta.json`）。
 - **自定义目录**：在「设置 → 常规 → 数据存储目录」中直接选择目标文件夹，也可通过系统环境变量 `DAYNOTE_DIR` 指定。
-- **隐私承诺**：未登录时纯本地运行，不发起云同步与账号相关请求、无遥测埋点；主动开启 DayNote Cloud 云同步后，同步数据与脱敏同步耗时诊断指标受 DayNote Cloud 隐私政策保护。详见 [隐私策略（PRIVACY.md）](PRIVACY.md)。
+- **隐私承诺**：未登录时纯本地运行，不发起云同步与账号相关请求；默认发送可随时关闭的匿名使用统计与异常诊断（绝不采集便签正文、路径或账号信息，可在「设置 → 常规 → 隐私与诊断」一键关闭）。主动开启 DayNote Cloud 云同步后，同步数据受 DayNote Cloud 隐私政策保护。详见 [隐私策略（PRIVACY.md）](PRIVACY.md)。
 
 ---
 

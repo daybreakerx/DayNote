@@ -53,6 +53,7 @@ export interface SettingsSnapshot {
   notifiedUpdateVersion: string | null;
   skippedUpdateVersion: string | null;
   welcomeCloudGuideDismissed?: boolean;
+  telemetryEnabled?: boolean;
   corruptSettingsNotice?: string | null;
 }
 

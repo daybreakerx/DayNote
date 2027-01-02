@@ -62,6 +62,7 @@ import {
 export { isWin10CssFrame } from "../windowFrame";
 export { documentBridge } from "./documentBridge";
 export { notePopupBridge } from "./notePopupBridge";
+export { telemetryBridge } from "./telemetryBridge";
 export { UPDATER_STATE_EVENT, updaterBridge };
 
 export interface WindowBootstrapPayload {
@@ -273,6 +274,7 @@ interface MockSettingsState {
   notifiedUpdateVersion: string | null;
   skippedUpdateVersion: string | null;
   welcomeCloudGuideDismissed: boolean;
+  telemetryEnabled: boolean;
 }
 
 const DEFAULT_MOCK_DIR = "C:\\Users\\Preview\\AppData\\Roaming\\com.daybreaker.daynote\\notes";
@@ -297,6 +299,7 @@ function defaultMockSettings(): MockSettingsState {
     notifiedUpdateVersion: null,
     skippedUpdateVersion: null,
     welcomeCloudGuideDismissed: false,
+    telemetryEnabled: true,
   };
 }
 
@@ -407,6 +410,10 @@ function loadMockSettings(): MockSettingsState {
           ? parsed.skippedUpdateVersion.trim()
           : null,
       welcomeCloudGuideDismissed: Boolean(parsed.welcomeCloudGuideDismissed),
+      telemetryEnabled:
+        parsed.telemetryEnabled !== undefined
+          ? Boolean(parsed.telemetryEnabled)
+          : true,
     };
   } catch {
     return defaultMockSettings();
@@ -455,6 +462,7 @@ function toSettingsSnapshot(state: MockSettingsState): SettingsSnapshot {
     notifiedUpdateVersion: state.notifiedUpdateVersion,
     skippedUpdateVersion: state.skippedUpdateVersion,
     welcomeCloudGuideDismissed: state.welcomeCloudGuideDismissed,
+    telemetryEnabled: state.telemetryEnabled,
   };
 }
 
@@ -1582,6 +1590,15 @@ export const settingsBridge = {
       return invoke<SettingsSnapshot>("dismiss_welcome_cloud_guide");
     }
     const next = { ...loadMockSettings(), welcomeCloudGuideDismissed: true };
+    saveMockSettings(next);
+    return toSettingsSnapshot(next);
+  },
+
+  async setTelemetryEnabled(enabled: boolean): Promise<SettingsSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<SettingsSnapshot>("set_telemetry_enabled", { enabled });
+    }
+    const next = { ...loadMockSettings(), telemetryEnabled: enabled };
     saveMockSettings(next);
     return toSettingsSnapshot(next);
   },

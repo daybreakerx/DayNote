@@ -179,6 +179,14 @@ export const zhCN = {
   "settings.general.languageSystem": "跟随系统",
   "settings.general.languageZhCn": "简体中文",
   "settings.general.languageEn": "English",
+  "settings.general.privacyGroup": "隐私与诊断",
+  "settings.general.telemetryTitle": "匿名使用统计与异常诊断",
+  "settings.general.telemetryDesc": "发送匿名产品使用统计、崩溃诊断与云同步耗时指标，帮助改进稳定性与体验。关闭后立即停止采集与发送。",
+  "settings.general.telemetryCollectedLabel": "仅包含：",
+  "settings.general.telemetryCollectedItems": "随机安装标识、应用与系统版本、安装渠道、界面语言、功能使用频次及脱敏错误类型。",
+  "settings.general.telemetryNeverCollectedLabel": "绝不采集：",
+  "settings.general.telemetryNeverCollectedItems": "便签标题、正文、文件名、本地路径、剪贴板内容、账号邮箱、凭据或原始堆栈文本。",
+  "settings.general.privacyPolicyLink": "查看隐私策略",
 
   // Settings - Note & Tabs
   "settings.note.newNoteGroup": "新建便签",

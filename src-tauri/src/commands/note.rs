@@ -175,10 +175,21 @@ pub fn create_note_and_open_with_options(
                 registry.set_host(&target_label, WindowHost::Group(group.id.clone()));
                 registry.set_group_members(&group.id, group.note_ids.clone());
                 let _ = emit_window_tabs_changed(app, &target_label);
-                app.state::<DockManager>()
-                    .expand_window_if_hidden(app, &target_label);
+                app.state::<DockManager>().expand_window_if_hidden(
+                    app,
+                    &target_label,
+                    crate::telemetry::DockExpandTrigger::Toolbar,
+                );
                 focus_or_defer_reveal(app, &target_label);
                 tray::emit_tray_refresh(app);
+                crate::telemetry::record_event(
+                    app,
+                    crate::telemetry::TelemetryEvent::TabAction(
+                        crate::telemetry::TabActionProps {
+                            action: crate::telemetry::TabActionKind::NewInGroup,
+                        },
+                    ),
+                );
                 return Ok(note);
             }
         }

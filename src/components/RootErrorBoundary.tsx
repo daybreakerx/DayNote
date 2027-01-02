@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { noteBridge, recoveryBridge } from "../lib/bridge";
+import { noteBridge, recoveryBridge, telemetryBridge } from "../lib/bridge";
 
 interface RootErrorBoundaryProps {
   children: ReactNode;
@@ -28,6 +28,10 @@ export class RootErrorBoundary extends Component<
       "RootErrorBoundary",
       error.message || String(error),
       stackParts.length > 0 ? stackParts.join("\n\nComponent Stack:\n") : null
+    );
+    void telemetryBridge.recordFrontendError(
+      "frontend_render_error",
+      `RootErrorBoundary:${error.name || "Error"}:${(error.message || "").slice(0, 80)}`
     );
   }
 

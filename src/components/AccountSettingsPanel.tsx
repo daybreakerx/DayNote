@@ -15,7 +15,7 @@ import {
   formatMinorAmount,
   pickCatalogAnchorPlan,
 } from "../lib/billingHelpers";
-import { noteBridge, syncBridge } from "../lib/bridge";
+import { noteBridge, syncBridge, telemetryBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey, type TranslationParams } from "../lib/i18n";
 import {
   dismissSubscriptionNotice,
@@ -270,12 +270,14 @@ interface AccountSettingsPanelProps {
   sync: SyncSnapshot | null;
   onSyncChange: (next: SyncSnapshot) => void;
   onNavigateGeneral: () => void;
+  isFirstRunOnboarding?: boolean;
 }
 
 export function AccountSettingsPanel({
   sync,
   onSyncChange,
   onNavigateGeneral,
+  isFirstRunOnboarding = false,
 }: AccountSettingsPanelProps) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -328,6 +330,15 @@ export function AccountSettingsPanel({
   // Fetch public catalog price anchor for logged-out conversion banner
   const region = sync?.region ?? "cn";
   const isLoggedIn = Boolean(sync?.loggedIn);
+  const syncReady = sync !== null;
+
+  useEffect(() => {
+    if (!syncReady || isLoggedIn) return;
+    void telemetryBridge.recordCloudOnboardingShown(
+      isFirstRunOnboarding ? "first_run_settings" : "account_tab"
+    );
+  }, [syncReady, isLoggedIn, isFirstRunOnboarding]);
+
   useEffect(() => {
     if (isLoggedIn) return;
     let active = true;

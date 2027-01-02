@@ -197,10 +197,12 @@ pub struct SyncManager {
     local_change_notify: Arc<Notify>,
     urgent_change_notify: Arc<Notify>,
     exiting: Arc<AtomicBool>,
+    telemetry_enabled: Arc<AtomicBool>,
+    telemetry_send_abort: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
 }
 
 impl SyncManager {
-    pub fn new(app: &AppHandle) -> Self {
+    pub fn new(app: &AppHandle, telemetry_enabled: Arc<AtomicBool>) -> Self {
         let config_dir = app
             .try_state::<crate::settings::SettingsManager>()
             .map(|m| m.config_dir())
@@ -298,6 +300,35 @@ impl SyncManager {
             local_change_notify: Arc::new(Notify::new()),
             urgent_change_notify: Arc::new(Notify::new()),
             exiting: Arc::new(AtomicBool::new(false)),
+            telemetry_enabled,
+            telemetry_send_abort: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Lock-free telemetry region & login lookup for `TelemetryManager` context pinning.
+    pub fn telemetry_region_and_login_state(
+        &self,
+        resolved_lang: crate::i18n::ResolvedLanguage,
+    ) -> (CloudRegion, bool) {
+        if let Ok(guard) = self.inner.lock() {
+            let edition =
+                crate::telemetry::resolve_edition_for_context(&guard.config, resolved_lang);
+            (edition, guard.config.account_id.is_some())
+        } else {
+            (CloudRegion::for_language(resolved_lang), false)
+        }
+    }
+
+    /// Called when the user disables telemetry: clears buffered sync telemetry samples and
+    /// aborts any in-flight sync telemetry HTTP upload task.
+    pub fn on_telemetry_disabled(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.telemetry.clear();
+        }
+        if let Ok(mut abort_guard) = self.telemetry_send_abort.lock() {
+            if let Some(handle) = abort_guard.take() {
+                handle.abort();
+            }
         }
     }
 
@@ -753,11 +784,13 @@ impl SyncManager {
     }
 
     pub fn set_sync_enabled(&self, app: &AppHandle, enabled: bool) -> Result<SyncSnapshot, String> {
-        {
+        let state_action = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
+            let prev_enabled = guard.config.sync_enabled;
+            let logged_in = guard.config.account_id.is_some();
             guard.config.sync_enabled = enabled;
             guard.config.save(&self.config_dir)?;
-            if guard.config.account_id.is_some() {
+            if logged_in {
                 if !enabled {
                     guard.status = SyncStatusKind::Paused;
                     guard.consecutive_error_count = 0;
@@ -768,7 +801,26 @@ impl SyncManager {
                         guard.status = SyncStatusKind::Idle;
                     }
                 }
+                if prev_enabled != enabled {
+                    Some(if enabled {
+                        crate::telemetry::SyncStateAction::Resumed
+                    } else {
+                        crate::telemetry::SyncStateAction::Paused
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some(action) = state_action {
+            crate::telemetry::record_event(
+                app,
+                crate::telemetry::TelemetryEvent::CloudSyncStateChanged(
+                    crate::telemetry::CloudSyncStateChangedProps { action },
+                ),
+            );
         }
         self.emit_changed(app);
         if enabled {
@@ -825,7 +877,7 @@ impl SyncManager {
     }
 
     pub fn start_login(&self, app: &AppHandle) -> Result<SyncSnapshot, String> {
-        let (origin, cancel_rx) = {
+        let (region, origin, cancel_rx) = {
             let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
             if let Some(prev) = guard.login_cancel_tx.take() {
                 let _ = prev.send(());
@@ -834,8 +886,16 @@ impl SyncManager {
             guard.login_cancel_tx = Some(tx);
             guard.status = SyncStatusKind::Authorizing;
             guard.last_error = None;
-            (guard.config.region.resolve_origin(), rx)
+            (guard.config.region, guard.config.region.resolve_origin(), rx)
         };
+        crate::telemetry::record_event(
+            app,
+            crate::telemetry::TelemetryEvent::CloudLoginStarted(
+                crate::telemetry::CloudLoginStartedProps {
+                    region: crate::telemetry::TelemetryRegion::from(region),
+                },
+            ),
+        );
         self.emit_changed(app);
 
         let app_handle = app.clone();
@@ -844,6 +904,7 @@ impl SyncManager {
         let inner = Arc::clone(&self.inner);
         let config_dir = self.config_dir.clone();
         let trigger = Arc::clone(&self.sync_trigger);
+        let telemetry_region = crate::telemetry::TelemetryRegion::from(region);
 
         tauri::async_runtime::spawn(async move {
             let result = run_loopback_pkce_login(&http, &origin, &app_version, cancel_rx, move |url| {
@@ -920,6 +981,37 @@ impl SyncManager {
                     } else {
                         false
                     };
+                    if login_saved {
+                        crate::telemetry::record_event(
+                            &app_handle,
+                            crate::telemetry::TelemetryEvent::CloudLoginResult(
+                                crate::telemetry::CloudLoginResultProps {
+                                    region: telemetry_region,
+                                    outcome: crate::telemetry::LoginOutcome::Ok,
+                                    error_code: None,
+                                },
+                            ),
+                        );
+                        crate::telemetry::record_event(
+                            &app_handle,
+                            crate::telemetry::TelemetryEvent::CloudSyncStateChanged(
+                                crate::telemetry::CloudSyncStateChangedProps {
+                                    action: crate::telemetry::SyncStateAction::Enabled,
+                                },
+                            ),
+                        );
+                    } else {
+                        crate::telemetry::record_event(
+                            &app_handle,
+                            crate::telemetry::TelemetryEvent::CloudLoginResult(
+                                crate::telemetry::CloudLoginResultProps {
+                                    region: telemetry_region,
+                                    outcome: crate::telemetry::LoginOutcome::Error,
+                                    error_code: Some(crate::telemetry::LoginErrorCode::Unknown),
+                                },
+                            ),
+                        );
+                    }
                     let mgr = app_handle.state::<SyncManager>();
                     if login_saved {
                         if let Some(settings_mgr) =
@@ -938,6 +1030,9 @@ impl SyncManager {
                     trigger.notify_one();
                 }
                 Err(err) => {
+                    let cancelled = crate::i18n::is_login_cancelled_error(&err);
+                    let error_code = (!cancelled)
+                        .then(|| crate::telemetry::classify_login_error_code(&err));
                     if let Ok(mut guard) = inner.lock() {
                         guard.login_cancel_tx = None;
                         guard.status = if guard.config.account_id.is_some() {
@@ -947,12 +1042,26 @@ impl SyncManager {
                         } else {
                             SyncStatusKind::LoggedOut
                         };
-                        if !crate::i18n::is_login_cancelled_error(&err) {
+                        if !cancelled {
                             guard.last_error = Some(err);
                         } else if guard.status == SyncStatusKind::AuthExpired {
                             guard.last_error = guard.config.auth_expired_reason.clone();
                         }
                     }
+                    crate::telemetry::record_event(
+                        &app_handle,
+                        crate::telemetry::TelemetryEvent::CloudLoginResult(
+                            crate::telemetry::CloudLoginResultProps {
+                                region: telemetry_region,
+                                outcome: if cancelled {
+                                    crate::telemetry::LoginOutcome::Cancelled
+                                } else {
+                                    crate::telemetry::LoginOutcome::Error
+                                },
+                                error_code,
+                            },
+                        ),
+                    );
                     app_handle.state::<SyncManager>().emit_changed(&app_handle);
                 }
             }
@@ -997,6 +1106,14 @@ impl SyncManager {
 
         // Revoke token on server & delete from OS Keyring, while NEVER deleting `.daynote/sync-state.json`.
         if let Some(aid) = account_id {
+            crate::telemetry::record_event(
+                app,
+                crate::telemetry::TelemetryEvent::CloudSyncStateChanged(
+                    crate::telemetry::CloudSyncStateChangedProps {
+                        action: crate::telemetry::SyncStateAction::LoggedOut,
+                    },
+                ),
+            );
             avatar_cache::clear_cached_avatar(&self.config_dir, &aid);
             let mem_rt = pending_rt
                 .and_then(|(pending_aid, tok)| if pending_aid == aid { Some(tok) } else { None });
@@ -1577,10 +1694,14 @@ impl SyncManager {
                 }
             };
             let flush_payload = if let Some(sample) = telemetry_sample {
-                if let Some(batch) = guard.telemetry.record(sample) {
-                    guard.access_token.clone().map(|tok| {
-                        (guard.config.region.resolve_origin(), tok, batch)
-                    })
+                if self.telemetry_enabled.load(Ordering::Acquire) {
+                    if let Some(batch) = guard.telemetry.record(sample) {
+                        guard.access_token.clone().map(|tok| {
+                            (guard.config.region.resolve_origin(), tok, batch)
+                        })
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -1597,10 +1718,24 @@ impl SyncManager {
         };
 
         if let Some((origin, token, batch)) = telemetry_flush {
-            let client = self.http.clone();
-            tauri::async_runtime::spawn(async move {
-                telemetry::send_telemetry_batch(client, origin, token, batch).await;
-            });
+            if self.telemetry_enabled.load(Ordering::Acquire) {
+                let client = self.http.clone();
+                let enabled = Arc::clone(&self.telemetry_enabled);
+                let task = tauri::async_runtime::spawn(async move {
+                    telemetry::send_telemetry_batch(client, origin, token, batch, enabled).await;
+                });
+                if let Ok(mut abort_guard) = self.telemetry_send_abort.lock() {
+                    *abort_guard = Some(task.inner().abort_handle());
+                }
+            }
+        }
+
+        if let Some(ref err) = err_to_return {
+            crate::telemetry::record_error(
+                app,
+                crate::telemetry::ErrorDomain::Sync,
+                crate::telemetry::classify_sync_error_code(err),
+            );
         }
 
         // Emit OUTSIDE self.inner mutex lock to avoid non-reentrant deadlock via snapshot().

@@ -1,4 +1,6 @@
 import { Sparkles, X } from "lucide-react";
+import { useEffect } from "react";
+import { telemetryBridge } from "../../lib/bridge";
 import { useI18n } from "../../lib/i18n";
 import type { NoteTheme } from "../../types/note";
 import { Tooltip } from "../Tooltip";
@@ -18,6 +20,10 @@ export function NoteWelcomeGuideCard({
 }: NoteWelcomeGuideCardProps) {
   const { t } = useI18n();
   const hoverBg = theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8";
+
+  useEffect(() => {
+    void telemetryBridge.recordCloudOnboardingShown("note_welcome_card");
+  }, []);
 
   return (
     <div

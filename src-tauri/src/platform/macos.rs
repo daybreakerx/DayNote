@@ -126,6 +126,10 @@ pub fn is_packaged_msix() -> bool {
     false
 }
 
+pub fn os_version_string() -> String {
+    "macos_unknown".to_string()
+}
+
 pub fn open_system_startup_settings() -> Result<(), String> {
     Ok(())
 }
