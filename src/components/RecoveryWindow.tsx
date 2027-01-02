@@ -91,11 +91,16 @@ export function RecoveryWindow() {
     } catch (error) {
       installTriggeredRef.current = false;
       if (mountedRef.current) {
-        setUpdateStatus((prev) => ({
-          status: "error",
-          currentVersion: prev.currentVersion,
-          message: getErrorMessage(error),
-        }));
+        setUpdateStatus((prev) =>
+          prev.status === "error"
+            ? prev
+            : {
+                status: "error",
+                currentVersion: prev.currentVersion,
+                message: getErrorMessage(error),
+                canRetryDownload: true,
+              },
+        );
       }
     } finally {
       if (mountedRef.current) {

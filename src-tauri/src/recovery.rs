@@ -619,25 +619,47 @@ pub fn format_fatal_build_error_dialog(
     }
 }
 
+fn redact_user_home_paths(input: &str) -> String {
+    let mut out = input.to_string();
+    for var in ["USERPROFILE", "HOME"] {
+        if let Ok(home) = std::env::var(var) {
+            let trimmed = home.trim_end_matches(['\\', '/']);
+            if trimmed.len() >= 3 {
+                out = out.replace(trimmed, "~");
+                let slash_variant = trimmed.replace('\\', "/");
+                if slash_variant != trimmed {
+                    out = out.replace(&slash_variant, "~");
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn extract_recent_crash_excerpt(
     config_dir: &Path,
     fallback_message: Option<&str>,
 ) -> Option<String> {
     let log_path = crash_log_path_for(config_dir);
-    if let Ok(raw) = fs::read_to_string(&log_path) {
+    if let Ok(bytes) = fs::read(&log_path) {
+        let raw = String::from_utf8_lossy(&bytes);
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let slice = match trimmed.rfind(CRASH_ENTRY_MARKER) {
                 Some(idx) => &trimmed[idx..],
                 None => trimmed,
             };
-            return Some(truncate_chars(slice.trim(), MAX_EXCERPT_CHARS));
+            let redacted = redact_user_home_paths(slice.trim());
+            return Some(truncate_chars(&redacted, MAX_EXCERPT_CHARS));
         }
     }
     fallback_message
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| truncate_chars(s, MAX_EXCERPT_CHARS))
+        .map(|s| {
+            let redacted = redact_user_home_paths(s);
+            truncate_chars(&redacted, MAX_EXCERPT_CHARS)
+        })
 }
 
 fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {

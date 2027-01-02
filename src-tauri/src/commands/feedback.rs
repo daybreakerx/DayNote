@@ -18,6 +18,8 @@ const FEEDBACK_MIN_CONTENT_CHARS: usize = 5;
 const FEEDBACK_MAX_CONTENT_CHARS: usize = 2000;
 const FEEDBACK_MAX_CONTACT_CHARS: usize = 160;
 const FEEDBACK_MAX_CRASH_EXCERPT_CHARS: usize = 2500;
+/// Safe upper bound below server's body limit so worst-case CJK + escaped crash logs never hit 413.
+const FEEDBACK_MAX_WIRE_BYTES: usize = 15_500;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,13 +240,15 @@ pub async fn submit_feedback(
     let origin = resolve_feedback_origin(&app);
     let url = format!("{origin}/v1/feedback");
 
-    let wire = FeedbackWireRequest {
+    let mut wire = FeedbackWireRequest {
         category,
         content,
         contact,
         diagnostics,
         crash_log_excerpt,
     };
+
+    fit_wire_payload_bytes(&mut wire, FEEDBACK_MAX_WIRE_BYTES);
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(FEEDBACK_TIMEOUT_SECS))
@@ -267,18 +271,24 @@ pub async fn submit_feedback(
         )
         .to_string());
     }
+    if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        return Err(crate::i18n::pick(
+            "提交内容体积超出限制，请精简描述或取消附带日志后重试",
+            "Feedback payload is too large. Please shorten the text or uncheck the crash log.",
+        )
+        .to_string());
+    }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
+        let detail = extract_server_error_message(&body);
         return Err(format!(
             "{} (HTTP {}){}",
             crate::i18n::pick("提交反馈失败", "Failed to submit feedback"),
             status.as_u16(),
-            if body.trim().is_empty() {
-                String::new()
-            } else {
-                format!(": {}", truncate_chars(body.trim(), 160))
-            }
+            detail
+                .map(|m| format!(": {}", truncate_chars(&m, 160)))
+                .unwrap_or_default()
         ));
     }
 
@@ -289,4 +299,51 @@ pub async fn submit_feedback(
         )
         .to_string()
     })
+}
+
+fn fit_wire_payload_bytes(wire: &mut FeedbackWireRequest, max_bytes: usize) {
+    let current_len = serde_json::to_vec(wire).map(|v| v.len()).unwrap_or(0);
+    if current_len <= max_bytes {
+        return;
+    }
+    let Some(mut excerpt) = wire.crash_log_excerpt.take() else {
+        return;
+    };
+    let mut char_limit = excerpt.chars().count();
+    while char_limit > 0 {
+        char_limit = char_limit.saturating_sub(256);
+        if char_limit == 0 {
+            wire.crash_log_excerpt = None;
+            return;
+        }
+        excerpt = truncate_chars(&excerpt, char_limit);
+        wire.crash_log_excerpt = Some(excerpt.clone());
+        if serde_json::to_vec(wire)
+            .map(|v| v.len() <= max_bytes)
+            .unwrap_or(true)
+        {
+            return;
+        }
+    }
+    wire.crash_log_excerpt = None;
+}
+
+fn extract_server_error_message(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(msg) = json
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(msg.to_string());
+        }
+        return None;
+    }
+    Some(trimmed.to_string())
 }

@@ -35,6 +35,9 @@ jobs:
     name: Sync Release Notes to latest.json
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'r2'
     runs-on: ubuntu-latest
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
     steps:
       - name: Update latest.json notes from published release body
         env:
@@ -43,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "latest.json" --dir /tmp --clobber
-          RELEASE_BODY="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body')"
+          RELEASE_BODY="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body // ""')"
           if [ -z "${RELEASE_BODY//[$' \t\r\n']/}" ]; then
             echo "Release body is empty; keeping existing latest.json notes."
             exit 0

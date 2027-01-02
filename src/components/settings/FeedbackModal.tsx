@@ -83,7 +83,7 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
 
   if (!open) return null;
 
-  const trimmedLen = content.trim().length;
+  const trimmedLen = [...content.trim()].length;
   const canSubmit =
     !submitting &&
     trimmedLen >= MIN_CONTENT_CHARS &&

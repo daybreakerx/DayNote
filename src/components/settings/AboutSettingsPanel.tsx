@@ -204,7 +204,8 @@ export function AboutSettingsPanel({
       onSettingsChange(updated);
       if (
         nextEnabled ||
-        (updateStatus?.status === "available" &&
+        ((updateStatus?.status === "available" ||
+          updateStatus?.status === "readyToInstall") &&
           isPrereleaseVersion(updateStatus.version))
       ) {
         fireAndForget(updaterBridge.checkForUpdates());
@@ -693,17 +694,9 @@ export function AboutSettingsPanel({
       <div className={GROUP_TITLE_CLASS}>{t("settings.about.linksGroup")}</div>
       <section className={SECTION_CARD_CLASS} style={SECTION_CARD_STYLE}>
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
-          <div className="min-w-0 flex-1">
-            <div className="font-medium">
-              {t("settings.about.inAppFeedbackLabel")}
-            </div>
-            <p
-              className="mt-0.5 text-[11px] leading-snug"
-              style={{ color: SETTINGS_THEME.muted }}
-            >
-              {t("settings.about.inAppFeedbackDesc")}
-            </p>
-          </div>
+          <span className="font-medium">
+            {t("settings.about.inAppFeedbackLabel")}
+          </span>
           <button
             type="button"
             onClick={() => setFeedbackOpen(true)}
