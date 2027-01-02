@@ -1,6 +1,6 @@
-import { ExternalLink, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { noteBridge, settingsBridge } from "../../lib/bridge";
+import { settingsBridge } from "../../lib/bridge";
 import { useI18n } from "../../lib/i18n";
 import type { SettingsSnapshot } from "../../types/settings";
 import {
@@ -11,9 +11,6 @@ import {
   SETTINGS_THEME,
   SettingsSwitch,
 } from "./settingsUi";
-
-const PRIVACY_POLICY_URL =
-  "https://github.com/daybreakerx/DayNote/blob/main/PRIVACY.md";
 
 interface PrivacySettingsSectionProps {
   settings: SettingsSnapshot;
@@ -54,10 +51,6 @@ export function PrivacySettingsSection({
     }
   };
 
-  const handleOpenPrivacyPolicy = () => {
-    void noteBridge.openExternalUrl(PRIVACY_POLICY_URL).catch(() => {});
-  };
-
   return (
     <>
       <div className={GROUP_TITLE_CLASS}>{t("settings.general.privacyGroup")}</div>
@@ -85,45 +78,6 @@ export function PrivacySettingsSection({
               disabled={busy}
               onClick={() => void handleToggle()}
             />
-          </div>
-
-          <div
-            className="mt-2.5 space-y-1.5 rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed"
-            style={{
-              backgroundColor: "rgba(255, 255, 255, 0.45)",
-              borderColor: SETTINGS_THEME.border,
-              color: SETTINGS_THEME.muted,
-            }}
-          >
-            <p>
-              <span
-                className="font-semibold"
-                style={{ color: SETTINGS_THEME.text }}
-              >
-                {t("settings.general.telemetryCollectedLabel")}
-              </span>{" "}
-              {t("settings.general.telemetryCollectedItems")}
-            </p>
-            <p>
-              <span
-                className="font-semibold"
-                style={{ color: SETTINGS_THEME.text }}
-              >
-                {t("settings.general.telemetryNeverCollectedLabel")}
-              </span>{" "}
-              {t("settings.general.telemetryNeverCollectedItems")}
-            </p>
-            <div className="pt-0.5">
-              <button
-                type="button"
-                onClick={handleOpenPrivacyPolicy}
-                className="inline-flex items-center gap-1 text-[11px] font-medium transition hover:underline"
-                style={{ color: SETTINGS_THEME.accent }}
-              >
-                <span>{t("settings.general.privacyPolicyLink")}</span>
-                <ExternalLink className="h-3 w-3 shrink-0" />
-              </button>
-            </div>
           </div>
 
           {error && (

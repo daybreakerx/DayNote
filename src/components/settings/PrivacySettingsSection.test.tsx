@@ -47,7 +47,7 @@ function makeSettings(telemetryEnabled: boolean): SettingsSnapshot {
 }
 
 describe("PrivacySettingsSection", () => {
-  it("renders switch state, collected/never-collected disclosure, privacy link, and zero native title= in zh-CN & en", () => {
+  it("renders switch state, simplified title/description, and zero native title= in zh-CN & en", () => {
     setLocale("zh-CN");
     const zhHtml = renderToStaticMarkup(
       <PrivacySettingsSection
@@ -58,8 +58,12 @@ describe("PrivacySettingsSection", () => {
     expect(zhHtml).toContain('role="switch"');
     expect(zhHtml).toContain('aria-checked="true"');
     expect(zhHtml).toContain("隐私与诊断");
-    expect(zhHtml).toContain("绝不采集：");
-    expect(zhHtml).toContain("查看隐私策略");
+    expect(zhHtml).toContain("改进用户体验");
+    expect(zhHtml).toContain(
+      "发送匿名产品使用统计、崩溃诊断与云同步耗时指标，帮助改进稳定性与体验。"
+    );
+    expect(zhHtml).not.toContain("关闭后立即停止采集与发送");
+    expect(zhHtml).not.toContain("绝不采集");
     expect(zhHtml).not.toMatch(/\btitle=/);
 
     setLocale("en");
@@ -71,8 +75,12 @@ describe("PrivacySettingsSection", () => {
     );
     expect(enHtml).toContain('aria-checked="false"');
     expect(enHtml).toContain("Privacy &amp; Diagnostics");
-    expect(enHtml).toContain("Never collected:");
-    expect(enHtml).toContain("Read Privacy Policy");
+    expect(enHtml).toContain("Improve user experience");
+    expect(enHtml).toContain(
+      "Send anonymous usage metrics, crash diagnostics, and sync latency stats to help improve reliability."
+    );
+    expect(enHtml).not.toContain("immediately stops");
+    expect(enHtml).not.toContain("Never collected");
     expect(enHtml).not.toMatch(/\btitle=/);
 
     setLocale("zh-CN");
