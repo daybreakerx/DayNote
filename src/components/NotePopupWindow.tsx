@@ -1,17 +1,4 @@
-import {
-  AlertCircle,
-  BookOpen,
-  ChevronDown,
-  ExternalLink,
-  Merge,
-  Pencil,
-  Plus,
-  Settings,
-  Sparkles,
-  SquarePlus,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   notePopupBridge,
@@ -21,7 +8,7 @@ import {
   type OverflowTabsPopupPayload,
   type SyncAlertPopupPayload,
 } from "../lib/bridge/notePopupBridge";
-import { getNoteColorLabel, useI18n } from "../lib/i18n";
+import { useI18n } from "../lib/i18n";
 import { formatShortcutLabel } from "../types/settings";
 import {
   isWin10CssFrame,
@@ -29,18 +16,18 @@ import {
   WIN10_FRAME_CARD_CLASSES,
   Win10FrameWrapper,
 } from "../lib/windowFrame";
-import { NOTE_COLORS, NOTE_THEMES, type NoteColor } from "../types/note";
-import { Tooltip } from "./Tooltip";
+import { NOTE_THEMES, type NoteColor } from "../types/note";
+import { NoteMoreMenuContent } from "./note/NoteMoreMenuContent";
+import { NoteSyncAlertCard } from "./note/NoteSyncAlertCard";
+import { NoteWelcomeGuideCard } from "./note/NoteWelcomeGuideCard";
 
 export function NotePopupWindow() {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const win10Frame = isWin10CssFrame();
   useWin10TransparentDocument(win10Frame);
 
   const [state, setState] = useState<NotePopupStatePayload | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [hoveredColor, setHoveredColor] = useState<NoteColor | null>(null);
-  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [stateVersion, setStateVersion] = useState(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const lastRequestedHeightRef = useRef<number | null>(null);
 
@@ -57,12 +44,7 @@ export function NotePopupWindow() {
     void notePopupBridge
       .subscribeState((next) => {
         if (!active) return;
-        setConfirmDelete(false);
-        setHoveredColor(null);
-        if (confirmTimerRef.current) {
-          clearTimeout(confirmTimerRef.current);
-          confirmTimerRef.current = null;
-        }
+        setStateVersion((v) => v + 1);
         setState(next);
       })
       .then((fn) => {
@@ -73,9 +55,6 @@ export function NotePopupWindow() {
     return () => {
       active = false;
       unsub?.();
-      if (confirmTimerRef.current) {
-        clearTimeout(confirmTimerRef.current);
-      }
     };
   }, []);
 
@@ -157,162 +136,31 @@ export function NotePopupWindow() {
   const renderContent = () => {
     if (state.kind === "more-menu") {
       const payload = state.payload as MoreMenuPopupPayload;
-      const handleDeleteClick = () => {
-        if (!confirmDelete) {
-          setConfirmDelete(true);
-          if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
-          confirmTimerRef.current = setTimeout(() => {
-            confirmTimerRef.current = null;
-            setConfirmDelete(false);
-          }, 3000);
-          return;
-        }
-        setConfirmDelete(false);
-        sendAction({ type: "delete-note", noteId: payload.noteId });
-      };
-
       return (
-        <div className="flex flex-col p-2">
-          <div
-            className="flex items-center justify-between gap-2 px-1 pb-1.5 text-[10px] font-medium"
-            style={{ color: theme.muted }}
-          >
-            <span className="shrink-0">{t("note.themeColor")}</span>
-            <span
-              data-testid="note-popup-color-label"
-              className="min-w-0 truncate text-right font-medium transition-colors"
-              style={{ color: hoveredColor ? theme.text : theme.muted }}
-            >
-              {getNoteColorLabel(hoveredColor ?? payload.color, locale)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-1 px-1 pb-2">
-            {NOTE_COLORS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                aria-label={getNoteColorLabel(c, locale)}
-                aria-pressed={c === payload.color}
-                onMouseEnter={() => setHoveredColor(c)}
-                onMouseLeave={() =>
-                  setHoveredColor((prev) => (prev === c ? null : prev))
-                }
-                onFocus={() => setHoveredColor(c)}
-                onBlur={() =>
-                  setHoveredColor((prev) => (prev === c ? null : prev))
-                }
-                onClick={() => sendAction({ type: "change-color", color: c })}
-                className="h-5 w-5 rounded-full transition hover:scale-110"
-                style={{
-                  backgroundColor: NOTE_THEMES[c].swatch,
-                  outline: c === payload.color ? `2px solid ${theme.text}` : "none",
-                  outlineOffset: "1px",
-                }}
-              />
-            ))}
-          </div>
-          <div className="my-1 h-px" style={{ backgroundColor: theme.border }} />
-          <button
-            type="button"
-            onClick={() => sendAction({ type: "rename" })}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${hoverBg}`}
-            style={{ color: theme.text }}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <Pencil className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t("note.rename")}</span>
-            </span>
-            <kbd className="shrink-0 font-mono text-[10px]" style={{ color: theme.muted }}>
-              F2
-            </kbd>
-          </button>
-          <button
-            type="button"
-            onClick={() => sendAction({ type: "new-tab" })}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${hoverBg}`}
-            style={{ color: theme.text }}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <SquarePlus className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t("note.newTab")}</span>
-            </span>
-            <kbd className="shrink-0 font-mono text-[10px]" style={{ color: theme.muted }}>
-              {payload.newNoteTabShortcut}
-            </kbd>
-          </button>
-          {payload.isMultiTab && (
-            <>
-              <button
-                type="button"
-                onClick={() => sendAction({ type: "toggle-collapse" })}
-                className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${hoverBg}`}
-                style={{ color: theme.text }}
-              >
-                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{t("note.expandNote")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  sendAction({ type: "detach-tab", noteId: payload.noteId })
-                }
-                className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${hoverBg}`}
-                style={{ color: theme.text }}
-              >
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{t("note.detachToWindow")}</span>
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => sendAction({ type: "merge-all" })}
-            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${hoverBg}`}
-            style={{ color: theme.text }}
-          >
-            <Merge className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{t("note.mergeAllNotes")}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => sendAction({ type: "open-cheatsheet" })}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${hoverBg}`}
-            style={{ color: theme.text }}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <BookOpen className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t("note.openCheatSheet")}</span>
-            </span>
-            <kbd className="shrink-0 font-mono text-[10px]" style={{ color: theme.muted }}>
-              {payload.cheatSheetShortcut}
-            </kbd>
-          </button>
-          <button
-            type="button"
-            onClick={() => sendAction({ type: "open-settings" })}
-            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${hoverBg}`}
-            style={{ color: theme.text }}
-          >
-            <Settings className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{t("note.openSettings")}</span>
-          </button>
-          <div className="my-1 h-px" style={{ backgroundColor: theme.border }} />
-          <button
-            type="button"
-            onClick={handleDeleteClick}
-            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-              confirmDelete
-                ? "bg-red-500/15 text-red-500 hover:bg-red-500/20"
-                : hoverBg
-            }`}
-            style={{ color: confirmDelete ? "#EF4444" : theme.text }}
-          >
-            <Trash2 className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">
-              {confirmDelete ? t("note.confirmDeleteAgain") : t("note.deleteNote")}
-            </span>
-          </button>
-        </div>
+        <NoteMoreMenuContent
+          color={payload.color}
+          theme={theme}
+          isMultiTab={payload.isMultiTab}
+          collapsed={payload.collapsed}
+          newNoteTabShortcut={payload.newNoteTabShortcut}
+          cheatSheetShortcut={payload.cheatSheetShortcut}
+          resetKey={`${stateVersion}:${payload.noteId}`}
+          colorLabelTestId="note-popup-color-label"
+          className="p-2"
+          onSelectColor={(c) => sendAction({ type: "change-color", color: c })}
+          onRename={() => sendAction({ type: "rename" })}
+          onNewTab={() => sendAction({ type: "new-tab" })}
+          onToggleCollapse={() => sendAction({ type: "toggle-collapse" })}
+          onDetachTab={() =>
+            sendAction({ type: "detach-tab", noteId: payload.noteId })
+          }
+          onMergeAll={() => sendAction({ type: "merge-all" })}
+          onOpenCheatSheet={() => sendAction({ type: "open-cheatsheet" })}
+          onOpenSettings={() => sendAction({ type: "open-settings" })}
+          onConfirmDelete={() =>
+            sendAction({ type: "delete-note", noteId: payload.noteId })
+          }
+        />
       );
     }
 
@@ -409,119 +257,29 @@ export function NotePopupWindow() {
 
     if (state.kind === "welcome-guide") {
       return (
-        <div className="flex flex-col justify-between p-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex min-w-0 items-start gap-1.5">
-              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E8844E]" />
-              <div className="min-w-0">
-                <div className="text-[12px] font-semibold leading-tight">
-                  {t("note.welcomeGuide.title")}
-                </div>
-                <p
-                  className="mt-1 line-clamp-3 text-[11px] leading-snug"
-                  style={{ color: theme.muted }}
-                >
-                  {t("note.welcomeGuide.desc")}
-                </p>
-              </div>
-            </div>
-            <Tooltip content={t("note.welcomeGuide.dismiss")} align="end">
-              <button
-                type="button"
-                aria-label={t("note.welcomeGuide.dismiss")}
-                onClick={() => sendAction({ type: "welcome-guide-dismiss" })}
-                className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${hoverBg}`}
-                style={{ color: theme.muted }}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={() => sendAction({ type: "welcome-guide-login" })}
-              className="inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
-            >
-              {t("note.welcomeGuide.action")}
-            </button>
-            <button
-              type="button"
-              onClick={() => sendAction({ type: "welcome-guide-dismiss" })}
-              className={`inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition ${hoverBg}`}
-              style={{ color: theme.muted }}
-            >
-              {t("note.welcomeGuide.dismiss")}
-            </button>
-          </div>
-        </div>
+        <NoteWelcomeGuideCard
+          theme={theme}
+          className="p-2.5"
+          onLogin={() => sendAction({ type: "welcome-guide-login" })}
+          onDismiss={() => sendAction({ type: "welcome-guide-dismiss" })}
+        />
       );
     }
 
     const payload = state.payload as SyncAlertPopupPayload;
-    const { alert } = payload;
     return (
-      <div className="flex flex-col justify-between p-2.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-start gap-1.5">
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
-            <div className="min-w-0">
-              <div className="text-[12px] font-semibold leading-tight">
-                {alert.title}
-              </div>
-              <p
-                className="mt-1 line-clamp-2 text-[11px] leading-snug"
-                style={{ color: theme.muted }}
-              >
-                {alert.description}
-              </p>
-            </div>
-          </div>
-          <Tooltip content={t("note.syncAlert.dismiss")} align="end">
-            <button
-              type="button"
-              aria-label={t("note.syncAlert.dismiss")}
-              onClick={() =>
-                sendAction({
-                  type: "sync-alert-dismiss",
-                  alertKey: alert.alertKey,
-                })
-              }
-              className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${hoverBg}`}
-              style={{ color: theme.muted }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </Tooltip>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <button
-            type="button"
-            onClick={() =>
-              sendAction({
-                type: "sync-alert-primary",
-                action: alert.primaryAction,
-              })
-            }
-            className="inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
-          >
-            {alert.primaryActionLabel}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              sendAction({
-                type: "sync-alert-dismiss",
-                alertKey: alert.alertKey,
-              })
-            }
-            className={`inline-flex h-6 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] font-medium transition ${hoverBg}`}
-            style={{ color: theme.muted }}
-          >
-            {t("note.syncAlert.dismiss")}
-          </button>
-        </div>
-      </div>
+      <NoteSyncAlertCard
+        alert={payload.alert}
+        theme={theme}
+        descriptionClamp={2}
+        className="p-2.5"
+        onPrimaryAction={(action) =>
+          sendAction({ type: "sync-alert-primary", action })
+        }
+        onDismiss={(alertKey) =>
+          sendAction({ type: "sync-alert-dismiss", alertKey })
+        }
+      />
     );
   };
 

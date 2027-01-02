@@ -10,6 +10,7 @@ import type {
   AlipayWebPayCheckoutInfo,
   SubscriptionSummary,
 } from "../types/sync";
+import { ModalShell } from "./ModalShell";
 
 interface DesktopAlipayWebPayModalProps {
   checkout: AlipayWebPayCheckoutInfo;
@@ -51,17 +52,6 @@ export function DesktopAlipayWebPayModal({
   const onActivatedRef = useRef(onActivated);
   onActivatedRef.current = onActivated;
   const submittedOrderRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
 
   useEffect(() => {
     if (submittedOrderRef.current === checkout.outOrderNo) return;
@@ -200,24 +190,18 @@ export function DesktopAlipayWebPayModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("account.billing.nowpay.title")}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+    <ModalShell
+      open
+      onClose={onClose}
+      ariaLabel={t("account.billing.nowpay.title")}
+      panelClassName="w-full max-w-[360px] rounded-2xl border p-5 shadow-2xl"
+      panelStyle={{
+        backgroundColor: "#FFFDF2",
+        borderColor: "#E7DDB0",
+        color: "#23201A",
       }}
     >
-      <div
-        className="w-full max-w-[360px] rounded-2xl border p-5 shadow-2xl"
-        style={{
-          backgroundColor: "#FFFDF2",
-          borderColor: "#E7DDB0",
-          color: "#23201A",
-        }}
-      >
-        <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#E8844E]/15 text-[#E8844E]">
               <QrCode className="h-4 w-4" />
@@ -336,7 +320,6 @@ export function DesktopAlipayWebPayModal({
             <span>{t("account.billing.nowpay.openWebBilling")}</span>
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

@@ -25,6 +25,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -79,6 +80,7 @@ import {
 } from "../types/settings";
 import { DocumentFindBar } from "./DocumentFindBar";
 import { Tooltip } from "./Tooltip";
+import { ModalShell } from "./ModalShell";
 
 const DOC_THEME = {
   bg: "#FDFCF8",
@@ -155,6 +157,8 @@ export function DocumentWindow() {
     "modified" | "deleted" | null
   >(null);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
+  const unsavedDialogTitleId = useId();
+  const unsavedDialogDescId = useId();
   const [maximized, setMaximized] = useState(false);
 
   // Adjustable centered content width & font size
@@ -788,10 +792,6 @@ export function DocumentWindow() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (confirmCloseOpen) {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          setConfirmCloseOpen(false);
-        }
         return;
       }
       const mod = event.ctrlKey || event.metaKey;
@@ -1300,7 +1300,7 @@ export function DocumentWindow() {
         )}
 
         {/* Body: collapsible left outline sidebar + main document canvas */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
           {outlineOpen && (
             <aside
               aria-label={t("doc.outline.title")}
@@ -1553,65 +1553,67 @@ export function DocumentWindow() {
             </div>
           )}
           </main>
-        </div>
 
-        {/* Unsaved changes close confirmation dialog */}
-        {confirmCloseOpen && (
-          <div
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/25 px-4 backdrop-blur-[1px]"
-            onClick={() => setConfirmCloseOpen(false)}
+          {/* Unsaved changes close confirmation dialog (scoped to document body so titlebar stays accessible) */}
+          <ModalShell
+            open={confirmCloseOpen}
+            onClose={() => setConfirmCloseOpen(false)}
+            positioning="absolute"
+            zIndexClass="z-40"
+            isDismissible={!saving}
+            ariaLabelledBy={unsavedDialogTitleId}
+            ariaDescribedBy={unsavedDialogDescId}
+            panelClassName="w-full max-w-sm rounded-xl border p-4 shadow-xl"
+            panelStyle={{
+              backgroundColor: DOC_THEME.bg,
+              borderColor: DOC_THEME.borderStrong,
+              color: DOC_THEME.text,
+            }}
           >
-            <div
-              className="dn-popover-in w-full max-w-sm rounded-xl border p-4 shadow-xl"
-              style={{
-                backgroundColor: DOC_THEME.bg,
-                borderColor: DOC_THEME.borderStrong,
-                color: DOC_THEME.text,
-              }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="text-[14px] font-semibold">
-                {t("doc.unsavedDialogTitle")}
-              </div>
-              <p
-                className="mt-1.5 text-xs leading-relaxed"
-                style={{ color: DOC_THEME.muted }}
-              >
-                {t("doc.unsavedDialogDesc", {
-                  name: snapshot?.fileName ?? "",
-                })}
-              </p>
-              <div className="mt-4 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmCloseOpen(false)}
-                  className="inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A]"
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDiscardAndClose}
-                  className="inline-flex h-8 items-center rounded-lg border px-3 text-xs font-medium transition hover:bg-black/5"
-                  style={{
-                    borderColor: DOC_THEME.borderStrong,
-                    color: "#B91C1C",
-                  }}
-                >
-                  {t("doc.discardChanges")}
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSaveAndClose()}
-                  className="inline-flex h-8 items-center rounded-lg bg-[#E8844E] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#DD763F] disabled:opacity-60"
-                >
-                  {t("doc.saveAndClose")}
-                </button>
-              </div>
+            <div id={unsavedDialogTitleId} className="text-[14px] font-semibold">
+              {t("doc.unsavedDialogTitle")}
             </div>
-          </div>
-        )}
+            <p
+              id={unsavedDialogDescId}
+              className="mt-1.5 text-xs leading-relaxed"
+              style={{ color: DOC_THEME.muted }}
+            >
+              {t("doc.unsavedDialogDesc", {
+                name: snapshot?.fileName ?? "",
+              })}
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmCloseOpen(false)}
+                className="inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium text-[#7A725A] transition hover:bg-black/5 hover:text-[#23201A] disabled:opacity-50"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleDiscardAndClose}
+                className="inline-flex h-8 items-center rounded-lg border px-3 text-xs font-medium transition hover:bg-black/5 disabled:opacity-50"
+                style={{
+                  borderColor: DOC_THEME.borderStrong,
+                  color: "#B91C1C",
+                }}
+              >
+                {t("doc.discardChanges")}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveAndClose()}
+                className="inline-flex h-8 items-center rounded-lg bg-[#E8844E] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#DD763F] disabled:opacity-60"
+              >
+                {t("doc.saveAndClose")}
+              </button>
+            </div>
+          </ModalShell>
+        </div>
       </div>
     </Win10FrameWrapper>
   );

@@ -8,6 +8,7 @@ import {
 import { noteBridge, syncBridge } from "../lib/bridge";
 import { useI18n, type TranslationKey } from "../lib/i18n";
 import type { NowPayCheckoutInfo, SubscriptionSummary } from "../types/sync";
+import { ModalShell } from "./ModalShell";
 
 interface DesktopNowPayModalProps {
   checkout: NowPayCheckoutInfo;
@@ -46,17 +47,6 @@ export function DesktopNowPayModal({
   onActivatedRef.current = onActivated;
   const qrEpochRef = useRef(0);
   const fallbackAttemptedRef = useRef(false);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
 
   useEffect(() => {
     const epoch = ++qrEpochRef.current;
@@ -258,24 +248,18 @@ export function DesktopNowPayModal({
     !isDirectImageUrl(checkout.checkoutUrl);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("account.billing.nowpay.title")}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#23201A]/45 p-4 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+    <ModalShell
+      open
+      onClose={onClose}
+      ariaLabel={t("account.billing.nowpay.title")}
+      panelClassName="w-full max-w-[330px] rounded-2xl border p-4 shadow-2xl"
+      panelStyle={{
+        backgroundColor: "#FFFDF2",
+        borderColor: "#E7DDB0",
+        color: "#23201A",
       }}
     >
-      <div
-        className="w-full max-w-[330px] rounded-2xl border p-4 shadow-2xl"
-        style={{
-          backgroundColor: "#FFFDF2",
-          borderColor: "#E7DDB0",
-          color: "#23201A",
-        }}
-      >
-        <div className="flex items-start justify-between gap-2">
+      <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[#E8844E]/15 text-[#E8844E]">
               <QrCode className="h-4 w-4" />
@@ -395,7 +379,6 @@ export function DesktopNowPayModal({
             </button>
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

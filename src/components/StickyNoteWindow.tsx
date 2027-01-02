@@ -1,23 +1,14 @@
 import {
-  AlertCircle,
-  BookOpen,
   ChevronDown,
   ChevronUp,
-  ExternalLink,
   Lock,
   LockOpen,
-  Merge,
   MoreHorizontal,
   PanelLeftClose,
   PanelRightClose,
   PanelTopClose,
-  Pencil,
   Pin,
   Plus,
-  Settings,
-  Sparkles,
-  SquarePlus,
-  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -62,7 +53,6 @@ import {
 } from "../lib/imagePaste";
 import { clearBlobUrlCache } from "../lib/resolveImageSrc";
 import {
-  NOTE_COLORS,
   NOTE_THEMES,
   type DockEdge,
   type DockHideMode,
@@ -88,8 +78,11 @@ import {
   type ShortcutConfig,
 } from "../types/settings";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { NoteMoreMenuContent } from "./note/NoteMoreMenuContent";
+import { NoteSyncAlertCard } from "./note/NoteSyncAlertCard";
+import { NoteWelcomeGuideCard } from "./note/NoteWelcomeGuideCard";
 import { Tooltip } from "./Tooltip";
-import { getNoteColorLabel, t as tGlobal, useI18n } from "../lib/i18n";
+import { t as tGlobal, useI18n } from "../lib/i18n";
 import {
   OVERFLOW_POPOVER_WIDTH_PX,
   computeCollapsedOverflowLayout,
@@ -180,7 +173,7 @@ export function StickyNoteWindow({
   initialDockHandleLength,
   initialNoteFontSize,
 }: StickyNoteWindowProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const win10Frame = isWin10CssFrame();
   const effectiveWindowLabel = windowLabel || `note-${initialNote.meta.id}`;
   const initialDockEdge: DockEdge | null =
@@ -264,7 +257,6 @@ export function StickyNoteWindow({
     bridgeLeft: number;
     bridgeWidth: number;
   } | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingTitle, setEditingTitle] = useState(Boolean(autoFocusTitle));
   const [titleDraft, setTitleDraft] = useState(initialNote.meta.title);
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -279,7 +271,6 @@ export function StickyNoteWindow({
 
   const windowRootRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
-  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
@@ -447,14 +438,6 @@ export function StickyNoteWindow({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
-
-  const resetDeleteConfirm = useCallback(() => {
-    setConfirmDelete(false);
-    if (confirmTimerRef.current) {
-      clearTimeout(confirmTimerRef.current);
-      confirmTimerRef.current = null;
-    }
   }, []);
 
   const clearOverflowCloseTimer = useCallback(() => {
@@ -794,7 +777,6 @@ export function StickyNoteWindow({
     suppressPopupReopenKindRef.current = null;
     setMenuOpen(false);
     setSyncAlertOpen(false);
-    resetDeleteConfirm();
     hoverIntentRef.current?.cancel();
     if (collapsedRef.current && isTauriRuntime()) {
       if (suppressed === "overflow-tabs") {
@@ -827,7 +809,6 @@ export function StickyNoteWindow({
     closeOverflow,
     hideCollapsedOverflowPopup,
     openOverflow,
-    resetDeleteConfirm,
     showCollapsedOverflowPopup,
   ]);
 
@@ -1051,7 +1032,6 @@ export function StickyNoteWindow({
         titleEditingRef.current = false;
         setEditingTitle(false);
         setTitleDraft(payload.activeNote.meta.title);
-        resetDeleteConfirm();
         deletingRef.current = false;
       } else if (!titleEditingRef.current) {
         setTitleDraft(payload.activeNote.meta.title);
@@ -1067,7 +1047,7 @@ export function StickyNoteWindow({
         };
       });
     },
-    [effectiveWindowLabel, resetDeleteConfirm, contentSaver]
+    [effectiveWindowLabel, contentSaver]
   );
 
   const refreshNoteTitles = useCallback(async () => {
@@ -1088,7 +1068,6 @@ export function StickyNoteWindow({
     async (targetNoteId: string) => {
       closeOverflow(true);
       setMenuOpen(false);
-      resetDeleteConfirm();
       if (targetNoteId === currentNoteIdRef.current) return;
       const saved = await flushContentSave(true);
       if (!saved) {
@@ -1111,7 +1090,6 @@ export function StickyNoteWindow({
       closeOverflow,
       effectiveWindowLabel,
       flushContentSave,
-      resetDeleteConfirm,
       showTitleError,
     ]
   );
@@ -1119,7 +1097,6 @@ export function StickyNoteWindow({
   const handleCreateTab = useCallback(async () => {
     setMenuOpen(false);
     closeOverflow(true);
-    resetDeleteConfirm();
     const saved = await flushContentSave(false);
     if (!saved) {
       showTitleError(tGlobal("note.unsavedRetry"));
@@ -1150,7 +1127,6 @@ export function StickyNoteWindow({
     flushContentSave,
     note.meta.color,
     refreshNoteTitles,
-    resetDeleteConfirm,
     showTitleError,
   ]);
 
@@ -1158,7 +1134,6 @@ export function StickyNoteWindow({
     async (targetNoteId: string) => {
       setMenuOpen(false);
       closeOverflow(true);
-      resetDeleteConfirm();
       const saved = await flushContentSave(true);
       if (!saved) {
         showTitleError(tGlobal("note.unsavedRetry"));
@@ -1176,7 +1151,6 @@ export function StickyNoteWindow({
       effectiveWindowLabel,
       flushContentSave,
       refreshNoteTitles,
-      resetDeleteConfirm,
       showTitleError,
     ]
   );
@@ -1185,7 +1159,6 @@ export function StickyNoteWindow({
     async (targetNoteId: string, x?: number, y?: number) => {
       setMenuOpen(false);
       closeOverflow(true);
-      resetDeleteConfirm();
       const saved = await flushContentSave(false);
       if (!saved) {
         showTitleError(tGlobal("note.unsavedRetry"));
@@ -1208,7 +1181,6 @@ export function StickyNoteWindow({
       closeOverflow,
       effectiveWindowLabel,
       flushContentSave,
-      resetDeleteConfirm,
       showTitleError,
     ]
   );
@@ -1216,7 +1188,6 @@ export function StickyNoteWindow({
   const handleMergeAll = useCallback(async () => {
     setMenuOpen(false);
     closeOverflow(true);
-    resetDeleteConfirm();
     const saved = await flushContentSave(false);
     if (!saved) {
       showTitleError(tGlobal("note.unsavedRetry"));
@@ -1233,14 +1204,12 @@ export function StickyNoteWindow({
     closeOverflow,
     effectiveWindowLabel,
     flushContentSave,
-    resetDeleteConfirm,
     showTitleError,
   ]);
 
   const handleHideWindow = useCallback(() => {
     setMenuOpen(false);
     closeOverflow(false);
-    resetDeleteConfirm();
     fireAndForget(
       (async () => {
         const saved = await flushContentSave(true);
@@ -1255,7 +1224,6 @@ export function StickyNoteWindow({
     closeOverflow,
     effectiveWindowLabel,
     flushContentSave,
-    resetDeleteConfirm,
     showTitleError,
   ]);
 
@@ -1543,10 +1511,6 @@ export function StickyNoteWindow({
       mountedRef.current = false;
       window.removeEventListener("beforeunload", onBeforeUnload);
       contentSaver.dispose();
-      if (confirmTimerRef.current) {
-        clearTimeout(confirmTimerRef.current);
-        confirmTimerRef.current = null;
-      }
       if (titleErrorTimerRef.current) {
         clearTimeout(titleErrorTimerRef.current);
         titleErrorTimerRef.current = null;
@@ -2279,7 +2243,6 @@ export function StickyNoteWindow({
           closeOverflow(false);
           hideCollapsedOverflowPopup(false);
           setMenuOpen(false);
-          resetDeleteConfirm();
           try {
             windowRootRef.current?.setPointerCapture(pointerId);
             capturedOnRoot = true;
@@ -2375,7 +2338,6 @@ export function StickyNoteWindow({
       handleDetachTab,
       handleSwitchTab,
       hideCollapsedOverflowPopup,
-      resetDeleteConfirm,
     ]
   );
 
@@ -2391,7 +2353,6 @@ export function StickyNoteWindow({
         !moreButtonRef.current?.contains(target)
       ) {
         setMenuOpen(false);
-        resetDeleteConfirm();
       }
       if (
         overflowOpen &&
@@ -2422,7 +2383,6 @@ export function StickyNoteWindow({
           setMenuOpen(false);
           closeOverflow(false);
           hideCollapsedOverflowPopup(false);
-          resetDeleteConfirm();
           beginTitleEdit();
         }
         return;
@@ -2438,7 +2398,6 @@ export function StickyNoteWindow({
       }
       if (menuOpen) {
         setMenuOpen(false);
-        resetDeleteConfirm();
         return;
       }
       if (editingTitle) return;
@@ -2462,7 +2421,6 @@ export function StickyNoteWindow({
     hideCollapsedOverflowPopup,
     menuOpen,
     overflowOpen,
-    resetDeleteConfirm,
   ]);
 
   const cancelTitleEdit = useCallback(() => {
@@ -2596,7 +2554,6 @@ export function StickyNoteWindow({
       updateCollapsedPopupKind(null);
       fireAndForget(notePopupBridge.hide());
     }
-    resetDeleteConfirm();
     const nextCollapsed = !collapsed;
     if (
       nextCollapsed &&
@@ -2623,7 +2580,6 @@ export function StickyNoteWindow({
 
   const handleColorChange = async (color: NoteColor) => {
     setMenuOpen(false);
-    resetDeleteConfirm();
     const updated = await noteBridge.patchNote(note.meta.id, { color });
     setNote((prev) =>
       prev.meta.id === updated.meta.id ? { ...prev, meta: updated.meta } : prev
@@ -2633,19 +2589,9 @@ export function StickyNoteWindow({
     );
   };
 
-  const handleDelete = async () => {
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
-      confirmTimerRef.current = setTimeout(() => {
-        confirmTimerRef.current = null;
-        setConfirmDelete(false);
-      }, 2500);
-      return;
-    }
+  const handleConfirmDelete = async () => {
     deletingRef.current = true;
     contentSaver.discardNote(note.meta.id);
-    resetDeleteConfirm();
     setMenuOpen(false);
     closeOverflow(false);
     try {
@@ -3115,7 +3061,6 @@ export function StickyNoteWindow({
         break;
       case "rename":
         setMenuOpen(false);
-        resetDeleteConfirm();
         beginTitleEdit();
         break;
       case "new-tab":
@@ -3132,18 +3077,15 @@ export function StickyNoteWindow({
         break;
       case "open-cheatsheet":
         setMenuOpen(false);
-        resetDeleteConfirm();
         fireAndForget(cheatsheetBridge.openWindow());
         break;
       case "open-settings":
         setMenuOpen(false);
-        resetDeleteConfirm();
         fireAndForget(settingsBridge.openWindow());
         break;
       case "delete-note": {
         deletingRef.current = true;
         contentSaver.discardNote(action.noteId);
-        resetDeleteConfirm();
         setMenuOpen(false);
         closeOverflow(false);
         void noteBridge
@@ -3875,7 +3817,6 @@ export function StickyNoteWindow({
                 }
                 if (menuOpen) {
                   setMenuOpen(false);
-                  resetDeleteConfirm();
                 } else {
                   setMenuOpen(true);
                 }
@@ -3902,198 +3843,45 @@ export function StickyNoteWindow({
 
           {/* More options popover (expanded state; collapsed state uses external note-popup window) */}
           {menuOpen && !collapsed && (
-              <div
-                ref={menuPopoverRef}
-                onDoubleClick={(e) => e.stopPropagation()}
-                className="dn-popover-in absolute right-0 top-9 z-30 w-[214px] rounded-xl p-2 shadow-xl"
-                style={{
-                  backgroundColor: theme.bg,
-                  border: `1px solid ${theme.border}`,
-                  color: theme.text,
+            <div
+              ref={menuPopoverRef}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="dn-popover-in absolute right-0 top-9 z-30 w-[214px] rounded-xl p-2 shadow-xl"
+              style={{
+                backgroundColor: theme.bg,
+                border: `1px solid ${theme.border}`,
+                color: theme.text,
+              }}
+            >
+              <NoteMoreMenuContent
+                color={note.meta.color}
+                theme={theme}
+                isMultiTab={isMultiTab}
+                collapsed={collapsed}
+                newNoteTabShortcut={newNoteTabShortcut}
+                cheatSheetShortcut={cheatSheetShortcut}
+                resetKey={`${note.meta.id}:${menuOpen}`}
+                onSelectColor={(color) => void handleColorChange(color)}
+                onRename={() => {
+                  setMenuOpen(false);
+                  beginTitleEdit();
                 }}
-              >
-                <div
-                  className="px-1 pb-1.5 text-[10px] font-medium"
-                  style={{ color: theme.muted }}
-                >
-                  {t("note.themeColor")}
-                </div>
-                <div className="flex items-center justify-between gap-1 px-1 pb-2">
-                  {NOTE_COLORS.map((color) => (
-                    <Tooltip
-                      key={color}
-                      content={getNoteColorLabel(color, locale)}
-                      side="top"
-                    >
-                      <button
-                        type="button"
-                        aria-label={getNoteColorLabel(color, locale)}
-                        onClick={() => void handleColorChange(color)}
-                        className="h-5 w-5 rounded-full transition hover:scale-110"
-                        style={{
-                          backgroundColor: NOTE_THEMES[color].swatch,
-                          outline:
-                            color === note.meta.color
-                              ? `2px solid ${theme.text}`
-                              : "none",
-                          outlineOffset: "1px",
-                        }}
-                      />
-                    </Tooltip>
-                  ))}
-                </div>
-                <div
-                  className="my-1 h-px"
-                  style={{ backgroundColor: theme.border }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    resetDeleteConfirm();
-                    beginTitleEdit();
-                  }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                  }`}
-                  style={{ color: theme.text }}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Pencil className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{t("note.rename")}</span>
-                  </span>
-                  <kbd
-                    className="shrink-0 font-mono text-[10px]"
-                    style={{ color: theme.muted }}
-                  >
-                    F2
-                  </kbd>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleCreateTab()}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                  }`}
-                  style={{ color: theme.text }}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <SquarePlus className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{t("note.newTab")}</span>
-                  </span>
-                  <kbd
-                    className="shrink-0 font-mono text-[10px]"
-                    style={{ color: theme.muted }}
-                  >
-                    {newNoteTabShortcut}
-                  </kbd>
-                </button>
-                {isMultiTab && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleCollapse()}
-                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                        theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                      }`}
-                      style={{ color: theme.text }}
-                    >
-                      {collapsed ? (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <ChevronUp className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <span className="truncate">
-                        {collapsed ? t("note.expandNote") : t("note.collapseNote")}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDetachTab(note.meta.id)}
-                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                        theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                      }`}
-                      style={{ color: theme.text }}
-                    >
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{t("note.detachToWindow")}</span>
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleMergeAll()}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                  }`}
-                  style={{ color: theme.text }}
-                >
-                  <Merge className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{t("note.mergeAllNotes")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    resetDeleteConfirm();
-                    fireAndForget(cheatsheetBridge.openWindow());
-                  }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                  }`}
-                  style={{ color: theme.text }}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <BookOpen className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{t("note.openCheatSheet")}</span>
-                  </span>
-                  <kbd
-                    className="shrink-0 font-mono text-[10px]"
-                    style={{ color: theme.muted }}
-                  >
-                    {formatShortcutLabel("CmdOrCtrl+Slash") || "Ctrl+/"}
-                  </kbd>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    resetDeleteConfirm();
-                    fireAndForget(settingsBridge.openWindow());
-                  }}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                    theme.isDark ? "hover:bg-white/10" : "hover:bg-black/8"
-                  }`}
-                  style={{ color: theme.text }}
-                >
-                  <Settings className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{t("note.openSettings")}</span>
-                </button>
-                <div
-                  className="my-1 h-px"
-                  style={{ backgroundColor: theme.border }}
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleDelete()}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition ${
-                    confirmDelete
-                      ? "bg-red-500/15 text-red-500 hover:bg-red-500/20"
-                      : theme.isDark
-                        ? "hover:bg-white/10"
-                        : "hover:bg-black/8"
-                  }`}
-                  style={{
-                    color: confirmDelete ? "#EF4444" : theme.text,
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
-                    {confirmDelete ? t("note.confirmDeleteAgain") : t("note.deleteNote")}
-                  </span>
-                </button>
-              </div>
-            )}
+                onNewTab={() => void handleCreateTab()}
+                onToggleCollapse={() => void handleToggleCollapse()}
+                onDetachTab={() => void handleDetachTab(note.meta.id)}
+                onMergeAll={() => void handleMergeAll()}
+                onOpenCheatSheet={() => {
+                  setMenuOpen(false);
+                  fireAndForget(cheatsheetBridge.openWindow());
+                }}
+                onOpenSettings={() => {
+                  setMenuOpen(false);
+                  fireAndForget(settingsBridge.openWindow());
+                }}
+                onConfirmDelete={() => void handleConfirmDelete()}
+              />
+            </div>
+          )}
         </div>
 
         {/* Interactive sync alert popover (expanded state; collapsed state uses external note-popup window) */}
@@ -4112,50 +3900,13 @@ export function StickyNoteWindow({
               color: theme.text,
             }}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 items-start gap-1.5">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
-                <div className="min-w-0">
-                  <div className="text-[12px] font-semibold leading-tight">
-                    {syncAlert.title}
-                  </div>
-                  <p
-                    className="mt-1 line-clamp-3 text-[11px] leading-snug"
-                    style={{ color: theme.muted }}
-                  >
-                    {syncAlert.description}
-                  </p>
-                </div>
-              </div>
-              <Tooltip content={t("note.syncAlert.dismiss")} align="end">
-                <button
-                  type="button"
-                  aria-label={t("note.syncAlert.dismiss")}
-                  onClick={() => handleSyncAlertDismiss(syncAlert.alertKey)}
-                  className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
-                  style={{ color: theme.muted }}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </Tooltip>
-            </div>
-            <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => handleSyncAlertPrimary(syncAlert.primaryAction)}
-                className="inline-flex h-6 items-center justify-center rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
-              >
-                {syncAlert.primaryActionLabel}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSyncAlertDismiss(syncAlert.alertKey)}
-                className={`inline-flex h-6 items-center justify-center rounded-md px-2 text-[11px] font-medium transition ${btnHoverClass}`}
-                style={{ color: theme.muted }}
-              >
-                {t("note.syncAlert.dismiss")}
-              </button>
-            </div>
+            <NoteSyncAlertCard
+              alert={syncAlert}
+              theme={theme}
+              descriptionClamp={3}
+              onPrimaryAction={handleSyncAlertPrimary}
+              onDismiss={handleSyncAlertDismiss}
+            />
           </div>
         )}
 
@@ -4175,50 +3926,11 @@ export function StickyNoteWindow({
               color: theme.text,
             }}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 items-start gap-1.5">
-                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E8844E]" />
-                <div className="min-w-0">
-                  <div className="text-[12px] font-semibold leading-tight">
-                    {t("note.welcomeGuide.title")}
-                  </div>
-                  <p
-                    className="mt-1 line-clamp-3 text-[11px] leading-snug"
-                    style={{ color: theme.muted }}
-                  >
-                    {t("note.welcomeGuide.desc")}
-                  </p>
-                </div>
-              </div>
-              <Tooltip content={t("note.welcomeGuide.dismiss")} align="end">
-                <button
-                  type="button"
-                  aria-label={t("note.welcomeGuide.dismiss")}
-                  onClick={handleWelcomeGuideDismiss}
-                  className={`grid h-5 w-5 shrink-0 place-items-center rounded-md transition ${btnHoverClass}`}
-                  style={{ color: theme.muted }}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </Tooltip>
-            </div>
-            <div className="mt-2 flex items-center justify-between gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={handleWelcomeGuideLogin}
-                className="inline-flex h-6 items-center justify-center rounded-md bg-[#E8844E] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#DD763F]"
-              >
-                {t("note.welcomeGuide.action")}
-              </button>
-              <button
-                type="button"
-                onClick={handleWelcomeGuideDismiss}
-                className={`inline-flex h-6 items-center justify-center rounded-md px-2 text-[11px] font-medium transition ${btnHoverClass}`}
-                style={{ color: theme.muted }}
-              >
-                {t("note.welcomeGuide.dismiss")}
-              </button>
-            </div>
+            <NoteWelcomeGuideCard
+              theme={theme}
+              onLogin={handleWelcomeGuideLogin}
+              onDismiss={handleWelcomeGuideDismiss}
+            />
           </div>
         )}
 
